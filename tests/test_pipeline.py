@@ -74,10 +74,34 @@ def test_run_pipeline_e2e(tmp_path: pytest.TempPathFactory) -> None:
     for name in feature_stats:
         assert "mean" in feature_stats[name] and "std" in feature_stats[name]
         assert "q25" in feature_stats[name] and "q50" in feature_stats[name] and "q75" in feature_stats[name]
-    assert "Feature importance" in result.short_doc_path.read_text()
+    doc_text = result.short_doc_path.read_text()
+    assert "Feature importance" in doc_text
+    assert "## Data symbols" not in doc_text  # single path, no symbol column
     assert result.train_result.val_accuracy >= 0
     assert result.backtest_result.num_trades >= 0
     assert result.backtest_result.final_equity == result.backtest_result.net_pnl + 100_000.0
+
+
+def test_run_pipeline_multi_symbol_data_paths(tmp_path: pytest.TempPathFactory) -> None:
+    """When data_paths is set, pipeline loads multiple files, adds symbol from stem, and documents in short_doc."""
+    btc_path = tmp_path / "btc.parquet"
+    eth_path = tmp_path / "eth.parquet"
+    _make_synthetic_parquet(str(btc_path), n_rows=80)
+    _make_synthetic_parquet(str(eth_path), n_rows=80)
+    out_dir = tmp_path / "models"
+    config = PipelineConfig(
+        data_path=btc_path,
+        data_paths=[btc_path, eth_path],
+        output_dir=out_dir,
+        model_name="multi_model",
+        min_train=30,
+        min_val=10,
+        min_test=10,
+    )
+    result = run_pipeline(config)
+    doc_text = result.short_doc_path.read_text()
+    assert "## Data symbols" in doc_text
+    assert "btc" in doc_text and "eth" in doc_text
 
 
 def test_run_pipeline_exports_model_version(tmp_path: pytest.TempPathFactory) -> None:

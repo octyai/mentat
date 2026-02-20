@@ -86,6 +86,8 @@ def list_models() -> list[dict[str, Any]]:
         fc = root / f"{base}_feature_config.json"
         doc = root / f"{base}_short_doc.md"
         manifest_path = root / f"{base}_manifest.json"
+        feature_stats_path = root / f"{base}_feature_stats.json"
+        data_manifest_path = root / f"{base}_data_manifest.json"
         version: str | None = None
         if manifest_path.is_file():
             try:
@@ -99,6 +101,9 @@ def list_models() -> list[dict[str, Any]]:
             "onnx": onnx_path.name,
             "feature_config": fc.is_file(),
             "short_doc": doc.is_file(),
+            "feature_stats": feature_stats_path.is_file(),
+            "data_manifest": data_manifest_path.is_file(),
+            "manifest": manifest_path.is_file(),
         }
         if version is not None:
             item["version"] = version

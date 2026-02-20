@@ -14,6 +14,7 @@ def build_data_manifest(
     from_directory: bool,
     df: pd.DataFrame,
     *,
+    data_paths: list[str] | None = None,
     include_checksums: bool = False,
 ) -> dict[str, Any]:
     """Build a manifest dict describing the dataset used for a pipeline run.
@@ -22,16 +23,16 @@ def build_data_manifest(
     timestamp range were loaded so Crank or another process can reproduce the run.
 
     Args:
-        data_path: Path to file or directory (as used in load_snapshots / load_snapshots_from_directory).
+        data_path: Path to file or directory (as used when not using data_paths).
         from_directory: True if data_path is a directory of Parquet files.
         df: Loaded DataFrame (after time/symbol filters); used for timestamp range and row count.
+        data_paths: If set (multi-symbol run), use these paths for manifest instead of data_path.
         include_checksums: If True, add sha256 hex digest per file (slower for large files).
 
     Returns:
         Dict with keys: data_path or data_paths, timestamp_min, timestamp_max, rows_total;
         optionally checksums per path.
     """
-    data_path = Path(data_path)
     manifest: dict[str, Any] = {
         "rows_total": int(len(df)),
     }
@@ -42,13 +43,23 @@ def build_data_manifest(
         manifest["timestamp_min"] = None
         manifest["timestamp_max"] = None
 
-    if from_directory and data_path.is_dir():
-        paths = sorted(data_path.glob("*.parquet"))
-        manifest["data_paths"] = [str(p.resolve()) for p in paths]
+    if data_paths:
+        manifest["data_paths"] = list(data_paths)
         if include_checksums:
             _add_checksums(manifest, manifest["data_paths"])
+    elif from_directory:
+        data_path = Path(data_path)
+        if data_path.is_dir():
+            paths = sorted(data_path.glob("*.parquet"))
+            manifest["data_paths"] = [str(p.resolve()) for p in paths]
+            if include_checksums:
+                _add_checksums(manifest, manifest["data_paths"])
+        else:
+            manifest["data_path"] = str(data_path.resolve())
+            if include_checksums:
+                _add_checksums(manifest, [manifest["data_path"]])
     else:
-        manifest["data_path"] = str(data_path.resolve())
+        manifest["data_path"] = str(Path(data_path).resolve())
         if include_checksums:
             _add_checksums(manifest, [manifest["data_path"]])
     return manifest

@@ -44,7 +44,11 @@ Set **`NEXT_PUBLIC_MENTAT_API_URL`** in Crank Control’s `.env` to the Mentat s
     "name": "my_model",
     "onnx": "my_model.onnx",
     "feature_config": true,
-    "short_doc": true
+    "short_doc": true,
+    "feature_stats": true,
+    "data_manifest": false,
+    "manifest": true,
+    "version": "1.0.0"
   }
 ]
 ```
@@ -53,6 +57,9 @@ Set **`NEXT_PUBLIC_MENTAT_API_URL`** in Crank Control’s `.env` to the Mentat s
 - `onnx`: ONNX filename.
 - `feature_config`: `true` if `{name}_feature_config.json` exists.
 - `short_doc`: `true` if `{name}_short_doc.md` exists.
+- `feature_stats`: `true` if `{name}_feature_stats.json` exists (train-set stats for drift).
+- `data_manifest`: `true` if `{name}_data_manifest.json` exists (data paths, timestamp range).
+- `manifest`: `true` if `{name}_manifest.json` exists (version, created_at).
 - `version`: Optional; present when `{name}_manifest.json` exists and contains a `version` field (set via pipeline `model_version` or `--model-version`).
 
 Models directory is given by `MENTAT_MODELS_DIR` (default: `models`), resolved relative to server cwd.

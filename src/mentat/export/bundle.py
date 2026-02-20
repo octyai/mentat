@@ -17,6 +17,8 @@ def create_bundle(
 
     Copies {model_name}.onnx, {model_name}_feature_config.json, and {model_name}_short_doc.md
     from artifacts_dir into bundle_out (a directory) or bundle_out.zip (a ZIP file).
+    Also includes optional artifacts when present: feature_stats.json, data_manifest.json,
+    manifest.json, feature_importance.json.
 
     Args:
         model_name: Base name of the model (e.g. "my_model").
@@ -43,6 +45,12 @@ def create_bundle(
         if not p.is_file():
             raise FileNotFoundError(f"Bundle artifact not found: {p}")
 
+    # Optional artifacts: include when present (for drift, reproducibility, importance).
+    optional_suffixes = ["_feature_stats.json", "_data_manifest.json", "_manifest.json", "_feature_importance.json"]
+    optional_paths = [artifacts_dir / f"{model_name}{s}" for s in optional_suffixes]
+    files_to_bundle: list[Path] = [onnx_path, feature_config_path, short_doc_path]
+    files_to_bundle.extend(p for p in optional_paths if p.is_file())
+
     if as_zip is None:
         as_zip = bundle_out.suffix.lower() == ".zip"
     if as_zip and bundle_out.suffix.lower() != ".zip":
@@ -50,16 +58,15 @@ def create_bundle(
 
     if as_zip:
         with zipfile.ZipFile(bundle_out, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.write(onnx_path, onnx_path.name)
-            zf.write(feature_config_path, feature_config_path.name)
-            zf.write(short_doc_path, short_doc_path.name)
+            for src in files_to_bundle:
+                zf.write(src, src.name)
         return bundle_out
 
     # Directory bundle: bundle_out is the directory path
     bundle_dir = bundle_out
     bundle_dir.mkdir(parents=True, exist_ok=True)
     import shutil
-    for src in (onnx_path, feature_config_path, short_doc_path):
+    for src in files_to_bundle:
         dest = bundle_dir / src.name
         if dest.resolve() != src.resolve():
             shutil.copy2(src, dest)

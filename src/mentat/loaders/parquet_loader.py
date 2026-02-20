@@ -113,6 +113,55 @@ def load_snapshots_from_directory(
     return out
 
 
+def load_snapshots_from_paths(
+    paths: list[str | Path],
+    *,
+    time_min_ms: Optional[int] = None,
+    time_max_ms: Optional[int] = None,
+    symbol: Optional[str] = None,
+    add_symbol_from_path: bool = True,
+    sort_by_timestamp: bool = True,
+) -> pd.DataFrame:
+    """Load and concatenate snapshots from multiple Parquet files (multi-symbol run).
+
+    Each file is loaded with load_snapshots; optionally a 'symbol' column is added
+    from the file stem (e.g. "btc.parquet" -> "btc") when add_symbol_from_path is True
+    and the file does not already have a 'symbol' column. Used for training on
+    multiple symbols in one pipeline run.
+
+    Args:
+        paths: List of paths to Parquet files.
+        time_min_ms: Optional minimum timestamp (inclusive).
+        time_max_ms: Optional maximum timestamp (inclusive).
+        symbol: Optional symbol filter applied after concat (if 'symbol' column exists).
+        add_symbol_from_path: If True, add column 'symbol' from each file stem when missing.
+        sort_by_timestamp: If True, sort combined rows by timestamp (default True).
+
+    Returns:
+        DataFrame with required columns and optionally 'symbol'; sorted by timestamp if requested.
+    """
+    if not paths:
+        raise ValueError("paths must be non-empty")
+    path_list = [Path(p) for p in paths]
+    dfs = []
+    for p in path_list:
+        df = load_snapshots(
+            p,
+            time_min_ms=time_min_ms,
+            time_max_ms=time_max_ms,
+            symbol=None,
+        )
+        if add_symbol_from_path and "symbol" not in df.columns:
+            df = df.assign(symbol=p.stem)
+        dfs.append(df)
+    out = pd.concat(dfs, ignore_index=True)
+    if symbol is not None and "symbol" in out.columns:
+        out = out[out["symbol"] == symbol]
+    if sort_by_timestamp:
+        out = out.sort_values("timestamp").reset_index(drop=True)
+    return out
+
+
 def _validate_schema(df: pd.DataFrame, path: Path) -> None:
     """Ensure DataFrame has required columns and expected dtypes for Crank compatibility."""
     missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]

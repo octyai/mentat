@@ -23,6 +23,7 @@ def write_short_doc(
     model_version: Optional[str] = None,
     position_sizing: Optional[str] = None,
     backtest_scenarios: Optional[list[tuple[str, Any]]] = None,
+    data_symbols: Optional[list[str]] = None,
 ) -> None:
     """Write short doc for Crank: labeling rule, periods, thresholds. Part of export artifacts.
 
@@ -40,6 +41,7 @@ def write_short_doc(
         model_version: Optional version tag (semver or run id) for registry; adds a Version section.
         position_sizing: Optional description of position sizing (e.g. "fixed_fraction 10% of equity"); when set, adds a Position sizing section.
         backtest_scenarios: Optional list of (scenario_name, BacktestResult) for stress-test runs; adds a Backtest scenarios section.
+        data_symbols: Optional list of symbols used in training (e.g. from multi-symbol run); adds a Data symbols section.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -63,6 +65,14 @@ def write_short_doc(
         f"- Test:  {test_time_range or 'not set'}",
         "- Timestamp unit: same as Parquet data (typically milliseconds; document if seconds).",
         "",
+    ])
+    if data_symbols:
+        lines.extend([
+            "## Data symbols",
+            ", ".join(data_symbols),
+            "",
+        ])
+    lines.extend([
         "## Signal thresholds",
         f"- Buy:  score > {buy_threshold}",
         f"- Sell: score < {sell_threshold}",

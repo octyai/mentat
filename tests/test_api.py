@@ -47,6 +47,9 @@ def test_models_list(client: TestClient, tmp_path: Path, monkeypatch: pytest.Mon
     assert data[0]["onnx"] == "m.onnx"
     assert data[0]["feature_config"] is True
     assert data[0]["short_doc"] is False
+    assert data[0]["feature_stats"] is False
+    assert data[0]["data_manifest"] is False
+    assert data[0]["manifest"] is False
 
 
 def test_backtest_success(

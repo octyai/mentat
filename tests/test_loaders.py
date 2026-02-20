@@ -5,7 +5,11 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from mentat.loaders import load_snapshots, load_snapshots_from_directory
+from mentat.loaders import (
+    load_snapshots,
+    load_snapshots_from_directory,
+    load_snapshots_from_paths,
+)
 from mentat.loaders.parquet_loader import REQUIRED_COLUMNS, _validate_schema
 
 
@@ -90,3 +94,31 @@ class TestLoadSnapshotsFromDirectory:
     def test_no_files_raises(self) -> None:
         with pytest.raises(FileNotFoundError, match="No files matching"):
             load_snapshots_from_directory(FIXTURE_DIR, pattern="no_match_*.parquet")
+
+
+class TestLoadSnapshotsFromPaths:
+    """Multi-symbol load: concatenate files and add symbol from path stem."""
+
+    def test_load_two_paths_adds_symbol(self) -> None:
+        paths = [SNAPSHOTS_PARQUET, SNAPSHOTS_PARQUET]
+        df = load_snapshots_from_paths(paths, add_symbol_from_path=True)
+        for col in REQUIRED_COLUMNS:
+            assert col in df.columns
+        assert "symbol" in df.columns
+        # Stem of path (e.g. "snapshots" from "snapshots.parquet")
+        assert set(df["symbol"].unique()) == {"snapshots"}
+        assert len(df) >= 2
+
+    def test_empty_paths_raises(self) -> None:
+        with pytest.raises(ValueError, match="paths must be non-empty"):
+            load_snapshots_from_paths([])
+
+    def test_symbol_filter_after_concat(self) -> None:
+        # Use same file twice so we have one stem; filter by that stem.
+        paths = [SNAPSHOTS_PARQUET]
+        df_all = load_snapshots_from_paths(paths, add_symbol_from_path=True)
+        stem = SNAPSHOTS_PARQUET.stem
+        df_one = load_snapshots_from_paths(paths, symbol=stem)
+        assert len(df_one) == len(df_all)
+        df_none = load_snapshots_from_paths(paths, symbol="other_symbol")
+        assert len(df_none) == 0

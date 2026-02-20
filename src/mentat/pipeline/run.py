@@ -17,7 +17,7 @@ from mentat.features import compute_feature_importance, export_feature_config, f
 from mentat.features.pipeline import compute_features_batch
 from mentat.labeling import compute_forward_returns, label_direction, time_split
 from mentat.labeling.labels import minimum_samples_ok
-from mentat.loaders import load_snapshots, load_snapshots_from_directory
+from mentat.loaders import load_snapshots, load_snapshots_from_directory, load_snapshots_from_paths
 from mentat.training import train_classifier, train_regressor, TrainResult
 
 
@@ -28,6 +28,7 @@ class PipelineConfig:
     # Data
     data_path: str | Path
     from_directory: bool = False
+    data_paths: Optional[list[str | Path]] = None  # If set, load and concatenate these paths (multi-symbol); adds 'symbol' from filename stem.
     time_min_ms: Optional[int] = None
     time_max_ms: Optional[int] = None
     symbol: Optional[str] = None
@@ -110,8 +111,16 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
     Raises:
         ValueError: If data is too small for the requested splits or no valid labels.
     """
-    # 1. Load data
-    if config.from_directory:
+    # 1. Load data (multi-symbol via data_paths, or single path / directory)
+    if config.data_paths:
+        df = load_snapshots_from_paths(
+            config.data_paths,
+            time_min_ms=config.time_min_ms,
+            time_max_ms=config.time_max_ms,
+            symbol=config.symbol,
+            add_symbol_from_path=True,
+        )
+    elif config.from_directory:
         df = load_snapshots_from_directory(
             config.data_path,
             time_min_ms=config.time_min_ms,
@@ -126,6 +135,9 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             symbol=config.symbol,
         )
     df = df.sort_values("timestamp").reset_index(drop=True)
+    data_symbols: Optional[list[str]] = None
+    if "symbol" in df.columns:
+        data_symbols = sorted(df["symbol"].unique().tolist())
 
     # Optional: write data manifest for reproducibility and parity
     if config.write_data_manifest:
@@ -136,6 +148,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             config.data_path,
             config.from_directory,
             df,
+            data_paths=[str(p) for p in config.data_paths] if config.data_paths else None,
             include_checksums=config.include_data_checksums,
         )
         write_manifest_file(out_dir / f"{config.model_name}_data_manifest.json", manifest)
@@ -361,6 +374,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         model_version=config.model_version,
         position_sizing=position_sizing_desc,
         backtest_scenarios=scenario_results if scenario_results else None,
+        data_symbols=data_symbols,
     )
     # Optional manifest for Crank Control ML panel (version, created_at).
     if config.model_version:

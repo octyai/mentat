@@ -72,7 +72,7 @@ Optional extensions; canonical checklist below. See [docs/FUTURE_OUTLOOK.md](doc
 
 ### Data and ingestion
 
-- [ ] Multiple symbols in one run: pipeline/CLI option to train on multiple symbols (concatenate or per-symbol); document symbol in short doc.
+- [x] Multiple symbols in one run: pipeline/CLI option to train on multiple symbols (concatenate or per-symbol); document symbol in short doc.
 - [ ] Incremental / append load: load new Parquet and append or retrain from checkpoint for walk-forward.
 - [x] Data versioning / manifest: optional manifest (JSON) with Parquet paths, timestamp ranges, optional checksums; pipeline `write_data_manifest` and `--write-data-manifest`.
 - [ ] Compression and format options: document or support alternative encodings (e.g. Zstd) if Crank adopts; schema unchanged.

@@ -114,6 +114,23 @@ model_type = "forest"
         load_config(cfg_path)
 
 
+def test_load_config_data_paths(tmp_path: pytest.TempPathFactory) -> None:
+    """Config can set data_paths for multi-symbol run; data_path becomes first path."""
+    (tmp_path / "a").mkdir(exist_ok=True)
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("""
+[pipeline]
+data_paths = ["a/btc.parquet", "a/eth.parquet"]
+output_dir = "out"
+""")
+    config = load_config(cfg_path)
+    assert config.data_paths is not None
+    assert len(config.data_paths) == 2
+    assert config.data_path == config.data_paths[0]
+    assert config.data_paths[0] == tmp_path / "a" / "btc.parquet"
+    assert config.data_paths[1] == tmp_path / "a" / "eth.parquet"
+
+
 def test_load_config_missing_data_path(tmp_path: pytest.TempPathFactory) -> None:
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text("""

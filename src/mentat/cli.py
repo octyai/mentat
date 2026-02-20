@@ -257,6 +257,12 @@ def main() -> int:
         help="Treat --data as a directory and load all *.parquet files.",
     )
     parser.add_argument(
+        "--data-paths",
+        nargs="+",
+        metavar="PATH",
+        help="Multiple Parquet paths for multi-symbol run (concatenated; symbol from filename stem). Overrides --data.",
+    )
+    parser.add_argument(
         "--output",
         default="models",
         metavar="DIR",
@@ -485,9 +491,13 @@ def main() -> int:
     if args.config:
         config = load_config(Path(args.config))
         # Override with CLI flags when explicitly set (non-default or present)
-        if args.data is not None:
+        if getattr(args, "data_paths", None):
+            config.data_paths = [Path(p) for p in args.data_paths]
+            config.data_path = config.data_paths[0]
+            config.from_directory = False
+        elif args.data is not None:
             config.data_path = Path(args.data)
-        if args.from_dir:
+        if args.from_dir and not getattr(args, "data_paths", None):
             config.from_directory = True
         if args.output != "models":
             config.output_dir = Path(args.output)
@@ -538,11 +548,20 @@ def main() -> int:
         if args.alpha != 1.0:
             config.alpha = args.alpha
     else:
-        if args.data is None:
-            parser.error("--data PATH is required when not using --config")
+        data_paths = getattr(args, "data_paths", None)
+        if data_paths:
+            data_path = Path(data_paths[0])
+            from_dir = False
+        elif args.data is not None:
+            data_path = Path(args.data)
+            from_dir = args.from_dir
+            data_paths = None
+        else:
+            parser.error("--data PATH or --data-paths P1 [P2 ...] is required when not using --config")
         config = PipelineConfig(
-            data_path=Path(args.data),
-            from_directory=args.from_dir,
+            data_path=data_path,
+            from_directory=from_dir,
+            data_paths=[Path(p) for p in data_paths] if data_paths else None,
             output_dir=Path(args.output),
             model_name=args.model_name,
             train_ratio=args.train_ratio,

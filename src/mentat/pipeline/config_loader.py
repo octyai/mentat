@@ -36,11 +36,17 @@ def load_config(path: str | Path) -> PipelineConfig:
     section = data.get("pipeline") or data.get("mentat") or data
     if not isinstance(section, dict):
         raise ValueError(f"Config must have [pipeline] or [mentat] table; got {type(section)}")
-    data_path = section.get("data_path")
-    if data_path is None:
-        raise ValueError("Config must set pipeline.data_path")
-    # Resolve data_path relative to config file directory
-    data_path = path.parent / str(data_path)
+    config_dir = path.parent
+    raw_paths = _list_or_none(section.get("data_paths"))
+    if raw_paths:
+        data_paths = [config_dir / str(p) for p in raw_paths]
+        data_path = data_paths[0]
+    else:
+        data_path = section.get("data_path")
+        if data_path is None:
+            raise ValueError("Config must set pipeline.data_path or pipeline.data_paths")
+        data_path = config_dir / str(data_path)
+        data_paths = None
     def get(key: str, default: Any = None) -> Any:
         return section.get(key, default)
     model_type_val = str(get("model_type", "classifier"))
@@ -49,6 +55,7 @@ def load_config(path: str | Path) -> PipelineConfig:
     return PipelineConfig(
         data_path=data_path,
         from_directory=bool(get("from_directory", False)),
+        data_paths=data_paths,
         time_min_ms=int(get("time_min_ms")) if get("time_min_ms") is not None else None,
         time_max_ms=int(get("time_max_ms")) if get("time_max_ms") is not None else None,
         symbol=str(get("symbol")) if get("symbol") is not None else None,

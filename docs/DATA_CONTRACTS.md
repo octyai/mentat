@@ -19,6 +19,7 @@ Used for historical order-book snapshots. Same schema as Crank’s `BacktestEngi
 - **Timestamp unit:** Use one convention per dataset and document it (e.g. Unix milliseconds or seconds). The loader accepts any UInt64 and does not convert units. For backtest parity, Mentat and Crank must use the same Parquet data with the same interpretation (e.g. both treat values as ms). Prefer milliseconds; state in the short doc or run config if using seconds.
 - Rows can be ordered by `timestamp` for time-series processing.
 - Number of levels per side can vary (e.g. top 5, 20, or full depth); document the depth used for training and backtest.
+- **Optional `symbol` column:** When using multiple Parquet paths in one run (`data_paths`), Mentat adds a `symbol` column from each file’s stem (e.g. `btc.parquet` → `"btc"`). The short doc then includes a “Data symbols” section listing symbols used. Single-file or directory loads do not add this column unless the Parquet already contains it.
 - Crank produces or consumes Parquet with this schema for backtesting; Mentat’s loader must read it without changing column names or types.
 
 ---
