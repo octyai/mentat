@@ -45,6 +45,7 @@ def write_short_doc(
         f"- Train: {train_time_range or 'not set'}",
         f"- Val:   {val_time_range or 'not set'}",
         f"- Test:  {test_time_range or 'not set'}",
+        "- Timestamp unit: same as Parquet data (typically milliseconds; document if seconds).",
         "",
         "## Signal thresholds",
         f"- Buy:  score > {buy_threshold}",

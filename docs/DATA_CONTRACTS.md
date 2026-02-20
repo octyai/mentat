@@ -16,6 +16,7 @@ Used for historical order-book snapshots. Same schema as Crank’s `BacktestEngi
 | `ask_prices`  | List<Float64> | Ask price levels, best ask first (ascending). |
 | `ask_qtys`    | List<Float64> | Quantities at each ask price; same length and order as `ask_prices`. |
 
+- **Timestamp unit:** Use one convention per dataset and document it (e.g. Unix milliseconds or seconds). The loader accepts any UInt64 and does not convert units. For backtest parity, Mentat and Crank must use the same Parquet data with the same interpretation (e.g. both treat values as ms). Prefer milliseconds; state in the short doc or run config if using seconds.
 - Rows can be ordered by `timestamp` for time-series processing.
 - Number of levels per side can vary (e.g. top 5, 20, or full depth); document the depth used for training and backtest.
 - Crank produces or consumes Parquet with this schema for backtesting; Mentat’s loader must read it without changing column names or types.
@@ -43,6 +44,15 @@ Example (conceptual):
 Crank will use this to build the FeaturePipe and to validate that inference input shape is `[1, len(feature_names)]`.
 
 **Normalization (when present):** When Mentat trains with `scale=True`, it exports a `normalization` object with one entry per feature name: `{"mean": float, "std": float}`. These are the training set mean and standard deviation (sklearn `StandardScaler`). Crank should apply the same transform before inference: for each feature, `normalized = (x - mean) / std` when `std > 0`, else `(x - mean)` (constant features have `std == 0`).
+
+**Feature formulas (Crank FeaturePipe must match):** Default feature vector is computed in this order. All use the current snapshot only (window_length = 1). Best bid/ask are the first level in each list (best bid first descending, best ask first ascending).
+
+| Feature        | Formula |
+|----------------|---------|
+| `imbalance`    | At best bid/ask: `(bid_qty - ask_qty) / (bid_qty + ask_qty)`. If sum is 0, yield NaN. Same as Crank `OrderBook::imbalance()`. |
+| `spread_pct`   | `(best_ask - best_bid) / mid * 100` where `mid = (best_bid + best_ask) / 2`. If mid is 0, yield NaN. |
+| `bid_depth_5`  | Sum of quantities at the best 5 bid levels: `sum(bid_qtys[0:5])`. |
+| `ask_depth_5` | Sum of quantities at the best 5 ask levels: `sum(ask_qtys[0:5])`. |
 
 ---
 
