@@ -104,6 +104,31 @@ def test_run_pipeline_multi_symbol_data_paths(tmp_path: pytest.TempPathFactory) 
     assert "btc" in doc_text and "eth" in doc_text
 
 
+def test_run_pipeline_cv_folds(tmp_path: pytest.TempPathFactory) -> None:
+    """When cv_folds is set, pipeline runs walk-forward CV and writes Cross-validation section and cv_report.json."""
+    parquet_path = tmp_path / "data.parquet"
+    _make_synthetic_parquet(str(parquet_path), n_rows=250)
+    out_dir = tmp_path / "models"
+    config = PipelineConfig(
+        data_path=parquet_path,
+        output_dir=out_dir,
+        model_name="cv_model",
+        min_train=40,
+        min_val=20,
+        min_test=20,
+        cv_folds=3,
+    )
+    result = run_pipeline(config)
+    doc_text = result.short_doc_path.read_text()
+    assert "## Cross-validation" in doc_text
+    assert "val_accuracy" in doc_text or "3 folds" in doc_text
+    cv_report_path = out_dir / "cv_model_cv_report.json"
+    assert cv_report_path.is_file()
+    cv_report = json.loads(cv_report_path.read_text())
+    assert cv_report["n_folds"] == 3
+    assert "val_mean" in cv_report and "val_std" in cv_report
+
+
 def test_run_pipeline_exports_model_version(tmp_path: pytest.TempPathFactory) -> None:
     """When model_version is set, pipeline writes manifest and short_doc Version section."""
     parquet_path = tmp_path / "data.parquet"

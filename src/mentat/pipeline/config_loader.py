@@ -86,6 +86,7 @@ def load_config(path: str | Path) -> PipelineConfig:
         min_sharpe_for_export=float(get("min_sharpe_for_export")) if get("min_sharpe_for_export") is not None else None,
         max_drawdown_pct_for_export=float(get("max_drawdown_pct_for_export")) if get("max_drawdown_pct_for_export") is not None else None,
         backtest_scenarios=_list_or_none(section.get("backtest_scenarios")),
+        cv_folds=int(section["cv_folds"]) if section.get("cv_folds") is not None else None,
         feature_names_override=_list_or_none(section.get("feature_names")),
         output_dir=Path(get("output_dir", "models")),
         model_name=str(get("model_name", "model")),

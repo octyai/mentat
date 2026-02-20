@@ -15,7 +15,7 @@ from mentat.export import export_sklearn_to_onnx, write_short_doc
 from mentat.export.onnx_export import ModelDoc
 from mentat.features import compute_feature_importance, export_feature_config, feature_names
 from mentat.features.pipeline import compute_features_batch
-from mentat.labeling import compute_forward_returns, label_direction, time_split
+from mentat.labeling import compute_forward_returns, label_direction, time_split, walk_forward_splits
 from mentat.labeling.labels import minimum_samples_ok
 from mentat.loaders import load_snapshots, load_snapshots_from_directory, load_snapshots_from_paths
 from mentat.training import train_classifier, train_regressor, TrainResult
@@ -70,6 +70,8 @@ class PipelineConfig:
     max_drawdown_pct_for_export: Optional[float] = None  # e.g. 20.0 = 20% max DD allowed; if set, require DD% <= this.
     # Optional stress-test scenarios: run backtest with preset params (e.g. high_slippage) and report in short doc.
     backtest_scenarios: Optional[list[str]] = None  # e.g. ["high_slippage", "low_liquidity"]; see backtest.scenarios.BACKTEST_SCENARIOS.
+    # Optional cross-validation: walk-forward folds, aggregate val metrics; report mean ± std in short doc.
+    cv_folds: Optional[int] = None  # e.g. 5; when set, run walk_forward_splits and aggregate val metrics.
 
     # Features: if set, use this subset (order preserved) for train/backtest/export; must be subset of default feature_names().
     feature_names_override: Optional[list[str]] = None
@@ -195,6 +197,58 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             f"Label distribution too imbalanced: need at least {config.min_samples_per_class} "
             "samples per class (1 and -1). Check data or lower min_samples_per_class."
         )
+
+    # Optional: cross-validation (walk-forward) to report val metrics mean ± std
+    cv_report: Optional[dict] = None
+    if config.cv_folds is not None and config.cv_folds >= 2:
+        n_folds = config.cv_folds
+        if len(df) < config.min_train + n_folds * config.min_val:
+            raise ValueError(
+                f"Not enough rows for {n_folds} CV folds: need at least "
+                f"{config.min_train + n_folds * config.min_val} (min_train={config.min_train}, min_val={config.min_val}); got {len(df)}"
+            )
+        val_metrics: list[float] = []
+        for train_df, val_df, _tr, _vr in walk_forward_splits(
+            df,
+            n_folds=n_folds,
+            min_train=config.min_train,
+            min_val=config.min_val,
+        ):
+            train_end = len(train_df)
+            val_end = train_end + len(val_df)
+            train_mask = (np.arange(len(df)) < train_end) & valid
+            val_mask = (np.arange(len(df)) >= train_end) & (np.arange(len(df)) < val_end) & valid
+            X_cv_train = np.nan_to_num(X[train_mask], nan=0.0)
+            y_cv_train = y[train_mask]
+            X_cv_val = np.nan_to_num(X[val_mask], nan=0.0)
+            y_cv_val = y[val_mask]
+            if len(y_cv_train) < 2 or len(y_cv_val) < 1:
+                continue
+            if config.model_type == "regressor":
+                tr = train_regressor(
+                    X_cv_train, y_cv_train, X_cv_val, y_cv_val,
+                    feature_names=names,
+                    train_time_range=(0, 0), val_time_range=(0, 0),
+                    scale=config.scale, alpha=config.alpha, random_state=config.random_state,
+                )
+                val_metrics.append(tr.val_r2 if tr.val_r2 is not None else 0.0)
+            else:
+                tr = train_classifier(
+                    X_cv_train, y_cv_train, X_cv_val, y_cv_val,
+                    feature_names=names,
+                    train_time_range=(0, 0), val_time_range=(0, 0),
+                    scale=config.scale, C=config.C, max_iter=config.max_iter, random_state=config.random_state,
+                )
+                val_metrics.append(tr.val_accuracy)
+        if val_metrics:
+            mean_m = float(np.mean(val_metrics))
+            std_m = float(np.std(val_metrics)) if len(val_metrics) > 1 else 0.0
+            cv_report = {
+                "n_folds": n_folds,
+                "val_mean": mean_m,
+                "val_std": std_m,
+                "metric": "val_r2" if config.model_type == "regressor" else "val_accuracy",
+            }
 
     # 4. Time split (contiguous by row order)
     splits = time_split(
@@ -345,6 +399,10 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         import json
         with open(out_dir / f"{config.model_name}_feature_importance.json", "w") as f:
             json.dump(importance, f, indent=2)
+    if cv_report is not None:
+        import json as _json
+        with open(out_dir / f"{config.model_name}_cv_report.json", "w") as f:
+            _json.dump(cv_report, f, indent=2)
     short_doc_path = out_dir / f"{config.model_name}_short_doc.md"
     extra: dict = {
         "forward_n_steps": config.forward_n_steps,
@@ -375,6 +433,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         position_sizing=position_sizing_desc,
         backtest_scenarios=scenario_results if scenario_results else None,
         data_symbols=data_symbols,
+        cross_validation=cv_report,
     )
     # Optional manifest for Crank Control ML panel (version, created_at).
     if config.model_version:

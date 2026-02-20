@@ -88,7 +88,7 @@ Optional extensions; canonical checklist below. See [docs/FUTURE_OUTLOOK.md](doc
 
 - [x] Hyperparameter search: CLI/API for grid/random search over C, alpha, forward_n_steps, etc.; save best config and model.
 - [ ] Multiple model types: support additional sklearn or lightweight PyTorch (e.g. RandomForest, MLP) with same ONNX + config + short doc export.
-- [ ] Cross-validation reporting: k-fold or walk-forward with mean ± std of val and backtest metrics; document in short doc or report artifact.
+- [x] Cross-validation reporting: k-fold or walk-forward with mean ± std of val and backtest metrics; document in short doc or report artifact.
 - [ ] Calibration (classifier): optional probability calibration (e.g. Platt); document in short doc for Crank thresholds.
 
 ### Backtesting

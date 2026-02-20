@@ -24,6 +24,7 @@ def write_short_doc(
     position_sizing: Optional[str] = None,
     backtest_scenarios: Optional[list[tuple[str, Any]]] = None,
     data_symbols: Optional[list[str]] = None,
+    cross_validation: Optional[dict[str, Any]] = None,
 ) -> None:
     """Write short doc for Crank: labeling rule, periods, thresholds. Part of export artifacts.
 
@@ -42,6 +43,7 @@ def write_short_doc(
         position_sizing: Optional description of position sizing (e.g. "fixed_fraction 10% of equity"); when set, adds a Position sizing section.
         backtest_scenarios: Optional list of (scenario_name, BacktestResult) for stress-test runs; adds a Backtest scenarios section.
         data_symbols: Optional list of symbols used in training (e.g. from multi-symbol run); adds a Data symbols section.
+        cross_validation: Optional dict with n_folds, val_mean, val_std, metric (e.g. val_accuracy or val_r2); adds Cross-validation section.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -70,6 +72,16 @@ def write_short_doc(
         lines.extend([
             "## Data symbols",
             ", ".join(data_symbols),
+            "",
+        ])
+    if cross_validation:
+        n_f = cross_validation.get("n_folds", 0)
+        mean_m = cross_validation.get("val_mean", 0)
+        std_m = cross_validation.get("val_std", 0)
+        metric = cross_validation.get("metric", "val_accuracy")
+        lines.extend([
+            "## Cross-validation",
+            f"- {metric} ({n_f} folds): {mean_m:.4f} ± {std_m:.4f}",
             "",
         ])
     lines.extend([

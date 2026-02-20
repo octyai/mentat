@@ -114,6 +114,18 @@ model_type = "forest"
         load_config(cfg_path)
 
 
+def test_load_config_cv_folds(tmp_path: pytest.TempPathFactory) -> None:
+    """Config can set cv_folds for walk-forward cross-validation reporting."""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("""
+[pipeline]
+data_path = "data.parquet"
+cv_folds = 5
+""")
+    config = load_config(cfg_path)
+    assert config.cv_folds == 5
+
+
 def test_load_config_data_paths(tmp_path: pytest.TempPathFactory) -> None:
     """Config can set data_paths for multi-symbol run; data_path becomes first path."""
     (tmp_path / "a").mkdir(exist_ok=True)
