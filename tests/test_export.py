@@ -1,9 +1,17 @@
 # Export tests: ONNX load and run; output shape; feature config and short doc.
 
+import json
 import numpy as np
 import pytest
 
-from mentat.export import export_sklearn_to_onnx, ModelDoc, write_short_doc, validate_onnx_feature_config
+from mentat.export import (
+    compute_feature_stats,
+    export_feature_stats,
+    export_sklearn_to_onnx,
+    ModelDoc,
+    write_short_doc,
+    validate_onnx_feature_config,
+)
 from mentat.features import export_feature_config, feature_names
 
 
@@ -105,6 +113,20 @@ def test_validate_onnx_opset(tmp_path: pytest.TempPathFactory) -> None:
     assert opset is not None
     assert validate_onnx_feature_config(onnx_path, feature_config_path, target_opset=opset) is True
     assert validate_onnx_feature_config(onnx_path, feature_config_path, target_opset=99) is False
+
+
+def test_compute_and_export_feature_stats(tmp_path: pytest.TempPathFactory) -> None:
+    """compute_feature_stats and export_feature_stats produce mean, std, quantiles per feature."""
+    names = ["a", "b"]
+    X = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], dtype=np.float64)
+    stats = compute_feature_stats(X, names)
+    assert stats["a"]["mean"] == 3.0
+    assert stats["a"]["std"] == pytest.approx(1.632993161855452)
+    assert "q25" in stats["a"] and "q50" in stats["a"] and "q75" in stats["a"]
+    path = tmp_path / "feature_stats.json"
+    export_feature_stats(path, X, names)
+    loaded = json.loads(path.read_text())
+    assert loaded["b"]["mean"] == 4.0
 
 
 def test_short_doc_feature_importance(tmp_path: pytest.TempPathFactory) -> None:

@@ -82,7 +82,7 @@ Optional extensions; canonical checklist below. See [docs/FUTURE_OUTLOOK.md](doc
 - [ ] Windowed / history features: extend beyond `WINDOW_LENGTH=1` (e.g. rolling mean); document in DATA_CONTRACTS and feature config for Crank FeaturePipe.
 - [x] Feature selection and importance: report feature importance (sklearn |coef_|) in short doc and optional feature_importance.json.
 - [ ] Pluggable feature modules: load feature sets from config or plugin; emit single ordered list and config for Crank.
-- [ ] Feature drift inputs: export train-set summary stats (mean, std, quantiles) per feature for drift monitoring (feature config or `feature_stats.json`).
+- [x] Feature drift inputs: export train-set summary stats (mean, std, quantiles) per feature in `feature_stats.json` for drift monitoring; documented in DATA_CONTRACTS.
 
 ### Training and validation
 

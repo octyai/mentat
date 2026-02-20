@@ -69,6 +69,11 @@ def test_run_pipeline_e2e(tmp_path: pytest.TempPathFactory) -> None:
     assert result.feature_config_path.is_file()
     assert result.short_doc_path.is_file()
     assert (out_dir / "test_model_feature_importance.json").is_file()
+    assert (out_dir / "test_model_feature_stats.json").is_file()
+    feature_stats = json.loads((out_dir / "test_model_feature_stats.json").read_text())
+    for name in feature_stats:
+        assert "mean" in feature_stats[name] and "std" in feature_stats[name]
+        assert "q25" in feature_stats[name] and "q50" in feature_stats[name] and "q75" in feature_stats[name]
     assert "Feature importance" in result.short_doc_path.read_text()
     assert result.train_result.val_accuracy >= 0
     assert result.backtest_result.num_trades >= 0

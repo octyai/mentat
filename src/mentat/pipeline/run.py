@@ -304,6 +304,9 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             for i in range(len(names))
         }
     export_feature_config(feature_config_path, feature_names_list=names, normalization=normalization)
+    # Train-set feature stats for drift monitoring (mean, std, quantiles per feature).
+    from mentat.export.feature_stats import export_feature_stats as write_feature_stats
+    write_feature_stats(out_dir / f"{config.model_name}_feature_stats.json", X_train, names)
     # Optional: feature importance from linear model coefficients.
     importance = compute_feature_importance(train_result.model, names)
     if importance:

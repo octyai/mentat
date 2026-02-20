@@ -85,3 +85,4 @@ These are not “contracts” consumed by Crank directly but are required for re
 ## 5. Optional export artifacts
 
 - **feature_importance.json:** When the trained model exposes coefficients (e.g. LogisticRegression, Ridge), Mentat may write `{model_name}_feature_importance.json` with `feature_name -> importance` (non-negative, e.g. absolute coefficient). The short doc can include a "Feature importance" section with the same data. Crank does not require this; it is for research and drift/analysis.
+- **feature_stats.json:** Mentat writes `{model_name}_feature_stats.json` with train-set summary stats per feature for drift monitoring: `feature_name -> { "mean", "std", "q25", "q50", "q75" }`. Crank Control or a drift service can compare live feature distributions to these stats.
