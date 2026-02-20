@@ -83,6 +83,13 @@ def main() -> int:
         help="Forward return horizon for labeling (default: 1).",
     )
     parser.add_argument(
+        "--min-samples-per-class",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Require at least N labels per class (1 and -1) or refuse to train (optional).",
+    )
+    parser.add_argument(
         "--min-sharpe",
         type=float,
         default=None,
@@ -147,6 +154,8 @@ def main() -> int:
             config.min_test = args.min_test
         if args.forward_steps != 1:
             config.forward_n_steps = args.forward_steps
+        if args.min_samples_per_class is not None:
+            config.min_samples_per_class = args.min_samples_per_class
         if args.min_sharpe is not None:
             config.min_sharpe_for_export = args.min_sharpe
         if args.max_drawdown_pct is not None:
@@ -172,6 +181,7 @@ def main() -> int:
             min_val=args.min_val,
             min_test=args.min_test,
             forward_n_steps=args.forward_steps,
+            min_samples_per_class=args.min_samples_per_class,
             min_sharpe_for_export=args.min_sharpe,
             max_drawdown_pct_for_export=args.max_drawdown_pct,
             latency_snapshots=args.latency_snapshots,
