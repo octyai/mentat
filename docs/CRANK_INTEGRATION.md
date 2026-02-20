@@ -74,6 +74,6 @@ Crank does not run training or research code; it only loads these artifacts and 
 
 ## 5. Backtest parity
 
-Mentat's backtest supports `latency_snapshots` (fill N snapshots after the signal; 0 = same bar). Set it in pipeline config or via `--latency-snapshots N` to match Crank's fill delay when testing parity.
+Mentat's backtest supports `latency_snapshots` (fill N snapshots after the signal; 0 = same bar). Set it in pipeline config or via `--latency-snapshots N` to match Crank's fill delay when testing parity. To compare metrics: run `python examples/backtest_parity_metrics.py --data test.parquet --onnx model.onnx --feature-config feature_config.json --output mentat_metrics.json`, then run Crank's backtest on the same data/model and compare the JSON fields (e.g. `net_pnl`, `sharpe_ratio`, `num_trades`).
 
 Crank’s backtest engine will run the same pipeline (FeaturePipe + Inference) on the same Parquet data. For a given snapshot stream and model, Mentat’s backtest metrics (PnL, Sharpe, Sortino, drawdown) should align with Crank’s backtest once FeaturePipe and inference match the feature config and ONNX contract. Use this to validate that Crank’s implementation is correct.

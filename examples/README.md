@@ -36,3 +36,14 @@ python examples/validate_export.py --onnx models/model.onnx --feature-config mod
 ```
 
 Requires `onnxruntime` (`pip install onnxruntime`).
+
+## backtest_parity_metrics.py
+
+Run backtest with an **exported ONNX model** (no training). Writes BacktestResult metrics to JSON so you can compare with Crank’s backtest on the same data and model.
+
+```bash
+python examples/backtest_parity_metrics.py --data path.parquet --onnx model.onnx --feature-config feature_config.json
+python examples/backtest_parity_metrics.py --data path.parquet --onnx model.onnx --feature-config feature_config.json --output metrics.json
+```
+
+Optional: `--buy-threshold`, `--sell-threshold`, `--latency-snapshots`, `--starting-equity`, `--slippage-bps`, `--taker-fee-bps`, `--size`. Requires `onnxruntime`.

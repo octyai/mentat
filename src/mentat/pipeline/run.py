@@ -227,7 +227,17 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         path=onnx_path,
     )
     feature_config_path = out_dir / f"{config.model_name}_feature_config.json"
-    export_feature_config(feature_config_path)
+    normalization: dict[str, dict[str, float]] | None = None
+    if train_result.scaler is not None:
+        # Export mean/std so Crank can apply same StandardScaler-style normalization.
+        normalization = {
+            names[i]: {
+                "mean": float(train_result.scaler.mean_[i]),
+                "std": float(train_result.scaler.scale_[i]),
+            }
+            for i in range(len(names))
+        }
+    export_feature_config(feature_config_path, normalization=normalization)
     short_doc_path = out_dir / f"{config.model_name}_short_doc.md"
     write_short_doc(
         short_doc_path,

@@ -42,6 +42,8 @@ Example (conceptual):
 
 Crank will use this to build the FeaturePipe and to validate that inference input shape is `[1, len(feature_names)]`.
 
+**Normalization (when present):** When Mentat trains with `scale=True`, it exports a `normalization` object with one entry per feature name: `{"mean": float, "std": float}`. These are the training set mean and standard deviation (sklearn `StandardScaler`). Crank should apply the same transform before inference: for each feature, `normalized = (x - mean) / std` when `std > 0`, else `(x - mean)` (constant features have `std == 0`).
+
 ---
 
 ## 3. Model contract (ONNX)

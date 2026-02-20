@@ -46,6 +46,16 @@ This roadmap is the **Research Application** track of the hybrid ML/quant system
 
 ---
 
+## Phase 1.5: Polish & Crank parity support (this repo)
+
+- [x] Backtest `latency_snapshots`: fill N snapshots after signal (same semantics as Crank); pipeline/CLI/config.
+- [x] Validate-export script: load ONNX + feature config, run one inference, check shapes (`examples/validate_export.py`).
+- [x] Pipeline/CLI: `slippage_bps`, `starting_equity`, `min_samples_per_class` (optional label-balance check before training).
+- [x] **Optional:** Parity script: `examples/backtest_parity_metrics.py` runs backtest with ONNX + Parquet and writes BacktestResult to JSON for Crank comparison.
+- [x] **Optional:** Export scaler mean/std in feature config (from training data) so Crank can apply the same normalization; document in DATA_CONTRACTS; parity script applies it when present.
+
+---
+
 ## Phase 2: Crank integration (Crank repo)
 
 These items are implemented in Crank, not in Mentat. Kept here for context.

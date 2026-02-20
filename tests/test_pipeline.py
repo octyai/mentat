@@ -1,5 +1,8 @@
 # End-to-end pipeline test: load -> features -> label -> split -> train -> backtest -> export.
 
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -116,3 +119,70 @@ def test_run_pipeline_raises_when_min_samples_per_class_not_met(tmp_path: pytest
     )
     with pytest.raises(ValueError, match="Label distribution too imbalanced|min_samples_per_class"):
         run_pipeline(config)
+
+
+def test_pipeline_exports_normalization_when_scaled(tmp_path: pytest.TempPathFactory) -> None:
+    """When scale=True, feature config includes normalization (mean/std) from the fitted scaler."""
+    parquet_path = tmp_path / "data.parquet"
+    _make_synthetic_parquet(str(parquet_path), n_rows=200)
+    config = PipelineConfig(
+        data_path=parquet_path,
+        output_dir=tmp_path / "out",
+        model_name="m",
+        min_train=30,
+        min_val=10,
+        min_test=10,
+        scale=True,
+    )
+    result = run_pipeline(config)
+    with open(result.feature_config_path) as f:
+        cfg = json.load(f)
+    assert "normalization" in cfg
+    norm = cfg["normalization"]
+    for name in cfg["feature_names"]:
+        assert name in norm
+        assert "mean" in norm[name]
+        assert "std" in norm[name]
+        assert isinstance(norm[name]["mean"], (int, float))
+        assert isinstance(norm[name]["std"], (int, float))
+
+
+def test_backtest_parity_script(tmp_path: pytest.TempPathFactory) -> None:
+    """backtest_parity_metrics.py runs with pipeline artifacts and writes JSON with BacktestResult fields."""
+    parquet_path = tmp_path / "data.parquet"
+    _make_synthetic_parquet(str(parquet_path), n_rows=200)
+    out_dir = tmp_path / "out"
+    run_pipeline(PipelineConfig(
+        data_path=parquet_path,
+        output_dir=out_dir,
+        model_name="m",
+        min_train=30,
+        min_val=10,
+        min_test=10,
+    ))
+    onnx_path = out_dir / "m.onnx"
+    config_path = out_dir / "m_feature_config.json"
+    assert onnx_path.exists() and config_path.exists()
+    metrics_path = tmp_path / "metrics.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(Path(__file__).resolve().parent.parent / "examples" / "backtest_parity_metrics.py"),
+            "--data",
+            str(parquet_path),
+            "--onnx",
+            str(onnx_path),
+            "--feature-config",
+            str(config_path),
+            "--output",
+            str(metrics_path),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=Path(__file__).resolve().parent.parent,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert metrics_path.exists()
+    data = json.loads(metrics_path.read_text())
+    for key in ("total_pnl", "net_pnl", "sharpe_ratio", "num_trades", "final_equity"):
+        assert key in data
