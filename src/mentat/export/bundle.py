@@ -46,7 +46,7 @@ def create_bundle(
             raise FileNotFoundError(f"Bundle artifact not found: {p}")
 
     # Optional artifacts: include when present (for drift, reproducibility, importance, CV).
-    optional_suffixes = ["_feature_stats.json", "_data_manifest.json", "_manifest.json", "_feature_importance.json", "_cv_report.json"]
+    optional_suffixes = ["_feature_stats.json", "_data_manifest.json", "_manifest.json", "_feature_importance.json", "_cv_report.json", "_calibration_params.json"]
     optional_paths = [artifacts_dir / f"{model_name}{s}" for s in optional_suffixes]
     files_to_bundle: list[Path] = [onnx_path, feature_config_path, short_doc_path]
     files_to_bundle.extend(p for p in optional_paths if p.is_file())

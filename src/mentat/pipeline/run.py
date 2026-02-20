@@ -19,6 +19,7 @@ from mentat.labeling import compute_forward_returns, label_direction, time_split
 from mentat.labeling.labels import minimum_samples_ok
 from mentat.loaders import load_snapshots, load_snapshots_from_directory, load_snapshots_from_paths
 from mentat.training import train_classifier, train_regressor, TrainResult
+from mentat.training.calibration import apply_platt, fit_platt
 
 
 @dataclass
@@ -72,6 +73,8 @@ class PipelineConfig:
     backtest_scenarios: Optional[list[str]] = None  # e.g. ["high_slippage", "low_liquidity"]; see backtest.scenarios.BACKTEST_SCENARIOS.
     # Optional cross-validation: walk-forward folds, aggregate val metrics; report mean ± std in short doc.
     cv_folds: Optional[int] = None  # e.g. 5; when set, run walk_forward_splits and aggregate val metrics.
+    # Optional probability calibration (classifier only): Platt scaling on validation set; document A, B for Crank.
+    calibrate: bool = False  # When True, fit Platt (A, B) on val; backtest and short doc use calibrated score P(y=1).
 
     # Features: if set, use this subset (order preserved) for train/backtest/export; must be subset of default feature_names().
     feature_names_override: Optional[list[str]] = None
@@ -308,6 +311,20 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             random_state=config.random_state,
         )
 
+    # Optional: Platt calibration (classifier only); fit on validation set, use calibrated score for backtest and doc.
+    calibration_params: Optional[dict[str, float]] = None
+    predict_fn_for_backtest = None
+    if config.model_type == "classifier" and config.calibrate and hasattr(train_result.model, "decision_function"):
+        raw_val = train_result.model.decision_function(X_val)
+        A, B = fit_platt(raw_val, y_val)
+        calibration_params = {"A": A, "B": B}
+
+        def _calibrated_predict(X: np.ndarray) -> np.ndarray:
+            raw = train_result.model.decision_function(X)
+            return np.atleast_1d(apply_platt(raw, A, B))
+
+        predict_fn_for_backtest = _calibrated_predict
+
     # 6. Backtest on test set
     test_df = splits.test
     backtest_cfg = BacktestConfig(
@@ -327,6 +344,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         sell_threshold=config.sell_threshold,
         scaler=train_result.scaler,
         feature_indices=feature_indices,
+        predict_fn=predict_fn_for_backtest,
     )
 
     # 6b. Backtest validation gate (optional): require min Sharpe and/or max drawdown before export.
@@ -357,6 +375,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
                 sell_threshold=config.sell_threshold,
                 scaler=train_result.scaler,
                 feature_indices=feature_indices,
+                predict_fn=predict_fn_for_backtest,
             )
             scenario_results.append((name, scenario_result))
 
@@ -403,6 +422,10 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         import json as _json
         with open(out_dir / f"{config.model_name}_cv_report.json", "w") as f:
             _json.dump(cv_report, f, indent=2)
+    if calibration_params is not None:
+        import json as _json
+        with open(out_dir / f"{config.model_name}_calibration_params.json", "w") as f:
+            _json.dump(calibration_params, f, indent=2)
     short_doc_path = out_dir / f"{config.model_name}_short_doc.md"
     extra: dict = {
         "forward_n_steps": config.forward_n_steps,
@@ -434,6 +457,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         backtest_scenarios=scenario_results if scenario_results else None,
         data_symbols=data_symbols,
         cross_validation=cv_report,
+        calibration=calibration_params,
     )
     # Optional manifest for Crank Control ML panel (version, created_at).
     if config.model_version:

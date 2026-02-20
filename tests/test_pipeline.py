@@ -129,6 +129,30 @@ def test_run_pipeline_cv_folds(tmp_path: pytest.TempPathFactory) -> None:
     assert "val_mean" in cv_report and "val_std" in cv_report
 
 
+def test_run_pipeline_calibrate(tmp_path: pytest.TempPathFactory) -> None:
+    """When calibrate=True (classifier), pipeline fits Platt, writes Calibration section and calibration_params.json."""
+    parquet_path = tmp_path / "data.parquet"
+    _make_synthetic_parquet(str(parquet_path), n_rows=200)
+    out_dir = tmp_path / "models"
+    config = PipelineConfig(
+        data_path=parquet_path,
+        output_dir=out_dir,
+        model_name="cal_model",
+        min_train=40,
+        min_val=20,
+        min_test=20,
+        calibrate=True,
+    )
+    result = run_pipeline(config)
+    doc_text = result.short_doc_path.read_text()
+    assert "## Calibration (Platt)" in doc_text
+    assert "A =" in doc_text and "B =" in doc_text
+    cal_path = out_dir / "cal_model_calibration_params.json"
+    assert cal_path.is_file()
+    cal = json.loads(cal_path.read_text())
+    assert "A" in cal and "B" in cal
+
+
 def test_run_pipeline_exports_model_version(tmp_path: pytest.TempPathFactory) -> None:
     """When model_version is set, pipeline writes manifest and short_doc Version section."""
     parquet_path = tmp_path / "data.parquet"

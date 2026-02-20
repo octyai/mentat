@@ -25,6 +25,7 @@ def write_short_doc(
     backtest_scenarios: Optional[list[tuple[str, Any]]] = None,
     data_symbols: Optional[list[str]] = None,
     cross_validation: Optional[dict[str, Any]] = None,
+    calibration: Optional[dict[str, float]] = None,
 ) -> None:
     """Write short doc for Crank: labeling rule, periods, thresholds. Part of export artifacts.
 
@@ -44,6 +45,7 @@ def write_short_doc(
         backtest_scenarios: Optional list of (scenario_name, BacktestResult) for stress-test runs; adds a Backtest scenarios section.
         data_symbols: Optional list of symbols used in training (e.g. from multi-symbol run); adds a Data symbols section.
         cross_validation: Optional dict with n_folds, val_mean, val_std, metric (e.g. val_accuracy or val_r2); adds Cross-validation section.
+        calibration: Optional dict with A, B (Platt scaling); adds Calibration section; thresholds apply to calibrated score P(y=1).
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -82,6 +84,15 @@ def write_short_doc(
         lines.extend([
             "## Cross-validation",
             f"- {metric} ({n_f} folds): {mean_m:.4f} ± {std_m:.4f}",
+            "",
+        ])
+    if calibration:
+        a_val = calibration.get("A", 0)
+        b_val = calibration.get("B", 0)
+        lines.extend([
+            "## Calibration (Platt)",
+            "Apply after ONNX inference: calibrated_score = 1 / (1 + exp(-(A*raw + B))). Thresholds below apply to calibrated_score (P(y=1)).",
+            f"- A = {a_val:.6g}, B = {b_val:.6g}",
             "",
         ])
     lines.extend([

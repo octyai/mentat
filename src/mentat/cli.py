@@ -418,6 +418,11 @@ def main() -> int:
         metavar="N",
         help="Run walk-forward cross-validation with N folds; report val metric mean ± std in short doc.",
     )
+    parser.add_argument(
+        "--calibrate",
+        action="store_true",
+        help="Fit Platt scaling on validation set (classifier only); document A, B for Crank; thresholds apply to P(y=1).",
+    )
     # Subcommands: list-models, run-backtest-only (no subcommand = run pipeline).
     subparsers.add_parser("list-models", help="List exported models (ONNX + config + doc) in output directory.")
     vp = subparsers.add_parser("validate-bundle", help="Validate a model bundle: ONNX + feature config + short doc exist and shapes/inference OK.")
@@ -520,6 +525,8 @@ def main() -> int:
             config.backtest_scenarios = [s.strip() for s in args.backtest_scenarios.split(",") if s.strip()]
         if getattr(args, "cv_folds", None) is not None:
             config.cv_folds = args.cv_folds
+        if getattr(args, "calibrate", False):
+            config.calibrate = True
         if args.train_ratio != 0.7:
             config.train_ratio = args.train_ratio
         if args.val_ratio != 0.15:
@@ -596,6 +603,7 @@ def main() -> int:
             include_data_checksums=getattr(args, "include_data_checksums", False),
             backtest_scenarios=[s.strip() for s in args.backtest_scenarios.split(",") if s.strip()] if getattr(args, "backtest_scenarios", None) else None,
             cv_folds=getattr(args, "cv_folds", None),
+            calibrate=getattr(args, "calibrate", False),
         )
     try:
         result = run_pipeline(config)
