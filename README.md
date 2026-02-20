@@ -1,5 +1,7 @@
 # Mentat
 
+[![Repository](https://img.shields.io/badge/github-madmansn0w%2Fmentat-blue)](https://github.com/madmansn0w/mentat)
+
 **Mentat** is the Research Application for the [Crank](https://github.com/madmansn0w/crank) crypto trading framework. Named after the human "computers" in Frank Herbert's *Dune*, it handles data ingestion, feature engineering, model training, validation, backtesting, and model export. Crank consumes Mentat’s artifacts (ONNX models + feature config) for low-latency inference in the live trading loop.
 
 Mentat does **not** run in production next to Crank; it is used offline to discover and validate signals, then export models and contracts so Crank can run them in real time.
@@ -43,9 +45,10 @@ See [docs/CRANK_INTEGRATION.md](docs/CRANK_INTEGRATION.md) for data contracts (s
 python -m venv .venv
 source .venv/bin/activate   # or .venv\Scripts\activate on Windows
 pip install -e .
+pip install -e ".[dev]"    # optional: pytest for tests
 ```
 
-Place Parquet files (from Crank’s pipeline or Binance-style exports) in `data/` or set paths in config/notebooks.
+Place Parquet files (from Crank’s pipeline or Binance-style exports) in `data/` or set paths in config/notebooks. Run tests: `pytest tests/`.
 
 ---
 
@@ -63,6 +66,7 @@ Place Parquet files (from Crank’s pipeline or Binance-style exports) in `data/
 - **Example:** `python examples/run_pipeline.py` runs the pipeline on synthetic data; see [examples/README.md](examples/README.md).
 - **Config file:** `mentat --config examples/pipeline_config.toml` (or your own TOML with a `[pipeline]` section); CLI flags override the file.
 - **Walk-forward example:** `python examples/walk_forward_validation.py --data path.parquet` runs expanding-window validation across folds.
+- **Validate export:** `python examples/validate_export.py --onnx models/model.onnx --feature-config models/model_feature_config.json` checks ONNX and feature config shapes (requires `onnxruntime`).
 
 ---
 
