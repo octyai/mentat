@@ -61,6 +61,8 @@ Place Parquet files (from Crank’s pipeline or Binance-style exports) in `data/
 - **CLI:** `mentat --data path.parquet --output models [--model-name NAME] [--min-sharpe R] [--max-drawdown-pct PCT] ...` runs the same pipeline from the command line.
 - **Walk-forward:** `mentat.labeling.walk_forward_splits(df, n_folds=5)` yields (train_df, val_df, train_range, val_range) for expanding-window validation.
 - **Example:** `python examples/run_pipeline.py` runs the pipeline on synthetic data; see [examples/README.md](examples/README.md).
+- **Config file:** `mentat --config examples/pipeline_config.toml` (or your own TOML with a `[pipeline]` section); CLI flags override the file.
+- **Walk-forward example:** `python examples/walk_forward_validation.py --data path.parquet` runs expanding-window validation across folds.
 
 ---
 

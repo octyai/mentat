@@ -17,7 +17,9 @@ The single source of truth for the full hybrid system is Crank’s [docs/ML_QUAN
 
 - **Pipeline (Python):** `from mentat import run_pipeline, PipelineConfig; run_pipeline(PipelineConfig(data_path="data.parquet", output_dir="models", model_name="my_model"))` runs load → features → label → split → train → backtest → export. Optional `min_sharpe_for_export` / `max_drawdown_pct_for_export` refuse export if backtest fails thresholds.
 - **CLI:** `mentat --data path.parquet --output models [--model-name NAME] [--min-sharpe R] [--max-drawdown-pct PCT]` (or `python -m mentat ...`). Use `--from-dir` if `--data` is a directory of Parquet files.
+- **Config file:** `mentat --config path/to/config.toml` loads options from a TOML file (`[pipeline]` section). See `examples/pipeline_config.toml`. CLI flags override config.
 - **Checklist before handing off:** (1) `*.onnx` exists; (2) `*_feature_config.json` has same feature order as training; (3) `*_short_doc.md` documents labeling rule, periods, and signal thresholds.
+- **Crank replay / live data:** If Crank writes Parquet with the same snapshot schema, Mentat can load it directly. See [CRANK_REPLAY.md](CRANK_REPLAY.md).
 
 ---
 

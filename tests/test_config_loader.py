@@ -1,0 +1,48 @@
+# Tests for TOML config loader.
+
+import pytest
+from pathlib import Path
+
+from mentat.pipeline import PipelineConfig
+from mentat.pipeline.config_loader import load_config
+
+
+def test_load_config_minimal(tmp_path: pytest.TempPathFactory) -> None:
+    """Minimal config: only data_path required."""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("""
+[pipeline]
+data_path = "data/snapshots.parquet"
+""")
+    config = load_config(cfg_path)
+    assert config.data_path == tmp_path / "data" / "snapshots.parquet"
+    assert config.train_ratio == 0.7
+    assert config.model_name == "model"
+
+
+def test_load_config_with_overrides(tmp_path: pytest.TempPathFactory) -> None:
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("""
+[pipeline]
+data_path = "foo.parquet"
+output_dir = "out"
+model_name = "m1"
+min_train = 50
+min_sharpe_for_export = 0.5
+""")
+    config = load_config(cfg_path)
+    assert config.data_path == tmp_path / "foo.parquet"
+    assert config.output_dir == Path("out")
+    assert config.model_name == "m1"
+    assert config.min_train == 50
+    assert config.min_sharpe_for_export == 0.5
+
+
+def test_load_config_missing_data_path(tmp_path: pytest.TempPathFactory) -> None:
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("""
+[pipeline]
+output_dir = "models"
+""")
+    with pytest.raises(ValueError, match="data_path"):
+        load_config(cfg_path)

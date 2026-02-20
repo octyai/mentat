@@ -12,7 +12,7 @@ This roadmap is the **Research Application** track of the hybrid ML/quant system
   - Columns: `timestamp` (UInt64), `bid_prices`, `bid_qtys`, `ask_prices`, `ask_qtys` (list of float).
   - See [docs/DATA_CONTRACTS.md](docs/DATA_CONTRACTS.md) and Crank’s `BacktestEngine::load_data`.
 - [x] Implement loader for Parquet snapshots (single file or directory); support multiple symbols and time ranges for train/val/test splits.
-- [ ] Optional: consume live or replay data from Crank (e.g. Crank writes snapshots to file/queue).
+- [x] Optional: consume live or replay data from Crank — same Parquet schema; Crank writes, Mentat loads. See [docs/CRANK_REPLAY.md](docs/CRANK_REPLAY.md).
 
 ### 2. Feature engineering
 

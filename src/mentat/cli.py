@@ -13,10 +13,14 @@ def main() -> int:
         description="Mentat — Research application for Crank. Run the full pipeline: load Parquet → features → label → split → train → backtest → export.",
     )
     parser.add_argument(
-        "--data",
-        required=True,
+        "--config",
         metavar="PATH",
-        help="Path to Parquet file or directory of Parquet files.",
+        help="Load options from a TOML file ([pipeline] section). CLI flags override config file.",
+    )
+    parser.add_argument(
+        "--data",
+        metavar="PATH",
+        help="Path to Parquet file or directory. Required unless set in --config.",
     )
     parser.add_argument(
         "--from-dir",
@@ -95,22 +99,55 @@ def main() -> int:
     args = parser.parse_args()
 
     from mentat.pipeline import run_pipeline, PipelineConfig
+    from mentat.pipeline.config_loader import load_config
 
-    config = PipelineConfig(
-        data_path=Path(args.data),
-        from_directory=args.from_dir,
-        output_dir=Path(args.output),
-        model_name=args.model_name,
-        train_ratio=args.train_ratio,
-        val_ratio=args.val_ratio,
-        test_ratio=args.test_ratio,
-        min_train=args.min_train,
-        min_val=args.min_val,
-        min_test=args.min_test,
-        forward_n_steps=args.forward_steps,
-        min_sharpe_for_export=args.min_sharpe,
-        max_drawdown_pct_for_export=args.max_drawdown_pct,
-    )
+    if args.config:
+        config = load_config(Path(args.config))
+        # Override with CLI flags when explicitly set (non-default or present)
+        if args.data is not None:
+            config.data_path = Path(args.data)
+        if args.from_dir:
+            config.from_directory = True
+        if args.output != "models":
+            config.output_dir = Path(args.output)
+        if args.model_name != "model":
+            config.model_name = args.model_name
+        if args.train_ratio != 0.7:
+            config.train_ratio = args.train_ratio
+        if args.val_ratio != 0.15:
+            config.val_ratio = args.val_ratio
+        if args.test_ratio != 0.15:
+            config.test_ratio = args.test_ratio
+        if args.min_train != 100:
+            config.min_train = args.min_train
+        if args.min_val != 20:
+            config.min_val = args.min_val
+        if args.min_test != 20:
+            config.min_test = args.min_test
+        if args.forward_steps != 1:
+            config.forward_n_steps = args.forward_steps
+        if args.min_sharpe is not None:
+            config.min_sharpe_for_export = args.min_sharpe
+        if args.max_drawdown_pct is not None:
+            config.max_drawdown_pct_for_export = args.max_drawdown_pct
+    else:
+        if args.data is None:
+            parser.error("--data PATH is required when not using --config")
+        config = PipelineConfig(
+            data_path=Path(args.data),
+            from_directory=args.from_dir,
+            output_dir=Path(args.output),
+            model_name=args.model_name,
+            train_ratio=args.train_ratio,
+            val_ratio=args.val_ratio,
+            test_ratio=args.test_ratio,
+            min_train=args.min_train,
+            min_val=args.min_val,
+            min_test=args.min_test,
+            forward_n_steps=args.forward_steps,
+            min_sharpe_for_export=args.min_sharpe,
+            max_drawdown_pct_for_export=args.max_drawdown_pct,
+        )
     try:
         result = run_pipeline(config)
     except (ValueError, FileNotFoundError, NotADirectoryError) as e:

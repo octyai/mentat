@@ -1,0 +1,73 @@
+# Load and save PipelineConfig from/to TOML. CLI can use --config path.
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from mentat.pipeline.run import PipelineConfig
+
+
+def _toml_load(path: Path) -> dict[str, Any]:
+    """Load TOML file; use tomllib on 3.11+, else tomli."""
+    with open(path, "rb") as f:
+        try:
+            import tomllib
+            return tomllib.load(f)
+        except ImportError:
+            import tomli
+            return tomli.load(f)
+
+
+def load_config(path: str | Path) -> PipelineConfig:
+    """Load PipelineConfig from a TOML file.
+
+    Expected section [pipeline] with keys matching PipelineConfig (snake_case).
+    data_path is required; other keys are optional and use PipelineConfig defaults.
+
+    Args:
+        path: Path to the TOML file.
+
+    Returns:
+        PipelineConfig with values from the file (and defaults for missing keys).
+    """
+    path = Path(path)
+    data = _toml_load(path)
+    section = data.get("pipeline") or data.get("mentat") or data
+    if not isinstance(section, dict):
+        raise ValueError(f"Config must have [pipeline] or [mentat] table; got {type(section)}")
+    data_path = section.get("data_path")
+    if data_path is None:
+        raise ValueError("Config must set pipeline.data_path")
+    # Resolve data_path relative to config file directory
+    data_path = path.parent / str(data_path)
+    def get(key: str, default: Any = None) -> Any:
+        return section.get(key, default)
+    return PipelineConfig(
+        data_path=data_path,
+        from_directory=bool(get("from_directory", False)),
+        time_min_ms=int(get("time_min_ms")) if get("time_min_ms") is not None else None,
+        time_max_ms=int(get("time_max_ms")) if get("time_max_ms") is not None else None,
+        symbol=str(get("symbol")) if get("symbol") is not None else None,
+        forward_n_steps=int(get("forward_n_steps", 1)),
+        label_threshold=float(get("label_threshold", 0.0)),
+        train_ratio=float(get("train_ratio", 0.7)),
+        val_ratio=float(get("val_ratio", 0.15)),
+        test_ratio=float(get("test_ratio", 0.15)),
+        min_train=int(get("min_train", 100)),
+        min_val=int(get("min_val", 20)),
+        min_test=int(get("min_test", 20)),
+        scale=bool(get("scale", True)),
+        C=float(get("C", 1.0)),
+        max_iter=int(get("max_iter", 1000)),
+        random_state=int(get("random_state", 42)),
+        buy_threshold=float(get("buy_threshold", 0.0)),
+        sell_threshold=float(get("sell_threshold", 0.0)),
+        backtest_size=float(get("backtest_size", 1.0)),
+        taker_fee_bps=float(get("taker_fee_bps", 10.0)),
+        min_sharpe_for_export=float(get("min_sharpe_for_export")) if get("min_sharpe_for_export") is not None else None,
+        max_drawdown_pct_for_export=float(get("max_drawdown_pct_for_export")) if get("max_drawdown_pct_for_export") is not None else None,
+        output_dir=Path(get("output_dir", "models")),
+        model_name=str(get("model_name", "model")),
+        labeling_rule_doc=str(get("labeling_rule_doc", "Forward return over N snapshots; direction label (1 / -1) with threshold.")),
+    )

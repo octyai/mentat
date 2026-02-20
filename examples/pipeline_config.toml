@@ -1,0 +1,36 @@
+# Example pipeline config for: mentat --config examples/pipeline_config.toml
+# Paths are relative to this config file unless absolute.
+
+[pipeline]
+data_path = "data/snapshots.parquet"
+# from_directory = false
+output_dir = "models"
+model_name = "my_model"
+
+# Splits
+train_ratio = 0.7
+val_ratio = 0.15
+test_ratio = 0.15
+min_train = 100
+min_val = 20
+min_test = 20
+
+# Labeling
+forward_n_steps = 1
+label_threshold = 0.0
+
+# Training
+scale = true
+C = 1.0
+max_iter = 1000
+random_state = 42
+
+# Backtest
+buy_threshold = 0.0
+sell_threshold = 0.0
+backtest_size = 1.0
+taker_fee_bps = 10.0
+
+# Optional: refuse export if backtest fails
+# min_sharpe_for_export = 0.5
+# max_drawdown_pct_for_export = 20.0
