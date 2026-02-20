@@ -76,3 +76,37 @@ def test_backtest_with_trades() -> None:
     assert result.net_pnl == result.total_pnl - result.total_fees
     assert 0 <= result.win_rate <= 1
     assert result.max_drawdown >= 0
+
+
+def test_backtest_latency_snapshots() -> None:
+    """With latency_snapshots=1, fills occur one bar later; metrics can differ from latency=0."""
+    df = pd.DataFrame({
+        "timestamp": list(range(1000, 1010)),
+        "bid_prices": [[100.0]] * 10,
+        "bid_qtys": [[2.0]] * 4 + [[0.5]] * 6,
+        "ask_prices": [[101.0]] * 10,
+        "ask_qtys": [[0.5]] * 4 + [[2.0]] * 6,
+    })
+    class DummyModel:
+        def predict(self, X):
+            return np.where(X[:, 0] > 0, 0.5, -0.5)
+
+    result0 = run_backtest(
+        df,
+        DummyModel(),
+        config=BacktestConfig(size=0.5, taker_fee_bps=0, latency_snapshots=0),
+        buy_threshold=0.3,
+        sell_threshold=-0.3,
+    )
+    result1 = run_backtest(
+        df,
+        DummyModel(),
+        config=BacktestConfig(size=0.5, taker_fee_bps=0, latency_snapshots=1),
+        buy_threshold=0.3,
+        sell_threshold=-0.3,
+    )
+    assert result0.num_trades >= 1
+    assert result1.num_trades >= 1
+    # Fill prices come from delayed bar; net_pnl may differ
+    assert result0.final_equity == BacktestConfig().starting_equity + result0.net_pnl
+    assert result1.final_equity == BacktestConfig().starting_equity + result1.net_pnl

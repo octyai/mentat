@@ -38,6 +38,18 @@ min_sharpe_for_export = 0.5
     assert config.min_sharpe_for_export == 0.5
 
 
+def test_load_config_latency_snapshots(tmp_path: pytest.TempPathFactory) -> None:
+    """Config can set latency_snapshots for backtest fill delay."""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("""
+[pipeline]
+data_path = "data.parquet"
+latency_snapshots = 1
+""")
+    config = load_config(cfg_path)
+    assert config.latency_snapshots == 1
+
+
 def test_load_config_missing_data_path(tmp_path: pytest.TempPathFactory) -> None:
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text("""

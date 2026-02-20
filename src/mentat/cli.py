@@ -96,6 +96,13 @@ def main() -> int:
         metavar="PCT",
         help="Maximum allowed backtest drawdown %% to allow export (optional).",
     )
+    parser.add_argument(
+        "--latency-snapshots",
+        type=int,
+        default=0,
+        metavar="N",
+        help="Backtest fill delay in snapshots (0 = same bar; default 0).",
+    )
     args = parser.parse_args()
 
     from mentat.pipeline import run_pipeline, PipelineConfig
@@ -130,6 +137,8 @@ def main() -> int:
             config.min_sharpe_for_export = args.min_sharpe
         if args.max_drawdown_pct is not None:
             config.max_drawdown_pct_for_export = args.max_drawdown_pct
+        if args.latency_snapshots != 0:
+            config.latency_snapshots = args.latency_snapshots
     else:
         if args.data is None:
             parser.error("--data PATH is required when not using --config")
@@ -147,6 +156,7 @@ def main() -> int:
             forward_n_steps=args.forward_steps,
             min_sharpe_for_export=args.min_sharpe,
             max_drawdown_pct_for_export=args.max_drawdown_pct,
+            latency_snapshots=args.latency_snapshots,
         )
     try:
         result = run_pipeline(config)

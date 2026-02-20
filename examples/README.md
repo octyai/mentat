@@ -26,3 +26,13 @@ python examples/walk_forward_validation.py --data path.parquet --n-folds 5 --min
 ```
 
 Requires the package to be installed (`pip install -e .`) or run with `PYTHONPATH=src` so `mentat` is importable.
+
+## validate_export.py
+
+Validates ONNX + feature config: loads the model and config, runs one inference, and checks input/output shapes (feature dimension matches config).
+
+```bash
+python examples/validate_export.py --onnx models/model.onnx --feature-config models/model_feature_config.json
+```
+
+Requires `onnxruntime` (`pip install onnxruntime`).

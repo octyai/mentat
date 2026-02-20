@@ -19,6 +19,7 @@ class BacktestConfig:
     taker_fee_bps: float = 10.0
     slippage_bps: float = 0.0
     size: float = 1.0  # Fixed size per trade (base units)
+    latency_snapshots: int = 0  # When > 0, fill at this many snapshots after signal (same as Crank).
 
 
 @dataclass
@@ -43,6 +44,25 @@ def _score_to_signal(score: float, buy_threshold: float = 0.0, sell_threshold: f
     if score < sell_threshold:
         return -1
     return 0
+
+
+def _fill_at_book(row: dict, signal: int, cfg: BacktestConfig) -> tuple[float, float] | None:
+    """Get fill price and qty from row's book for signal (1=buy, -1=sell). Returns (fill_price, fill_qty) or None."""
+    bp = row.get("bid_prices"); bq = row.get("bid_qtys"); ap = row.get("ask_prices"); aq = row.get("ask_qtys")
+    bp = [] if bp is None else list(bp)
+    bq = [] if bq is None else list(bq)
+    ap = [] if ap is None else list(ap)
+    aq = [] if aq is None else list(aq)
+    if not bp or not ap:
+        return None
+    fill_qty = min(cfg.size, float(aq[0]) if signal == 1 else float(bq[0]))
+    if fill_qty <= 0:
+        return None
+    if signal == -1:
+        fill_price = float(bp[0]) * (1.0 - cfg.slippage_bps / 10_000.0)
+    else:
+        fill_price = float(ap[0]) * (1.0 + cfg.slippage_bps / 10_000.0)
+    return (fill_price, fill_qty)
 
 
 def run_backtest(
@@ -77,70 +97,22 @@ def run_backtest(
         def predict_fn(X: np.ndarray) -> np.ndarray:
             return model.predict(X)
 
-    position = 0.0  # + long, - short
+    position = 0.0
     entry_price = 0.0
     entry_fee = 0.0
     realized_pnl = 0.0
     total_fees = 0.0
     equity_curve = [cfg.starting_equity]
     trade_pnls: list[float] = []
+    pending: list[tuple[int, int]] = []  # (fill_at_index, signal)
 
     rows = df.to_dict("records")
-    for i, row in enumerate(rows):
-        # Features
-        X = compute_features(row)
-        X = np.nan_to_num(X, nan=0.0)
-        if X.ndim == 1:
-            X = X.reshape(1, -1)
-        if scaler is not None:
-            X = scaler.transform(X)
-        score = float(predict_fn(X)[0])
+    n_rows = len(rows)
 
-        signal = _score_to_signal(score, buy_threshold, sell_threshold)
-        if signal == 0:
-            equity_curve.append(equity_curve[-1])
-            continue
-
-        # Fill at best bid/ask
-        bp = row.get("bid_prices")
-        bq = row.get("bid_qtys")
-        ap = row.get("ask_prices")
-        aq = row.get("ask_qtys")
-        if bp is None:
-            bp = []
-        else:
-            bp = list(bp)
-        if bq is None:
-            bq = []
-        else:
-            bq = list(bq)
-        if ap is None:
-            ap = []
-        else:
-            ap = list(ap)
-        if aq is None:
-            aq = []
-        else:
-            aq = list(aq)
-        if not bp or not ap:
-            equity_curve.append(equity_curve[-1])
-            continue
-
-        fill_qty = min(cfg.size, float(bq[0]) if signal == -1 else float(aq[0]))
-        if fill_qty <= 0:
-            equity_curve.append(equity_curve[-1])
-            continue
-
-        if signal == -1:  # sell at best bid
-            fill_price = float(bp[0]) * (1.0 - cfg.slippage_bps / 10_000.0)
-        else:  # buy at best ask
-            fill_price = float(ap[0]) * (1.0 + cfg.slippage_bps / 10_000.0)
-
-        fee = fill_price * fill_qty * (cfg.taker_fee_bps / 10_000.0)
+    def apply_fill(fill_price: float, fill_qty: float, fee: float, signal: int) -> None:
+        nonlocal position, entry_price, entry_fee, realized_pnl, total_fees, trade_pnls
         total_fees += fee
-
-        # Round-trip: open on signal, close on opposite; record trade PnL (minus fees) at close.
-        if signal == 1:  # buy
+        if signal == 1:
             if position <= 0:
                 position = fill_qty
                 entry_price = fill_price
@@ -149,12 +121,11 @@ def run_backtest(
                 position += fill_qty
                 entry_price = (entry_price * (position - fill_qty) + fill_price * fill_qty) / position
                 entry_fee += fee
-        else:  # sell
-            if position > 0:  # close long
+        else:
+            if position > 0:
                 close_qty = min(position, fill_qty)
                 pnl = (fill_price - entry_price) * close_qty
                 realized_pnl += pnl
-                # Attribute fee to this close (prorate entry_fee if partial close)
                 fee_attr = (entry_fee * close_qty / position) if position != 0 else entry_fee
                 trade_pnls.append(pnl - fee_attr - fee)
                 position -= close_qty
@@ -163,7 +134,7 @@ def run_backtest(
                     entry_fee = 0.0
                 else:
                     entry_fee = entry_fee * (position / (position + close_qty))
-            else:  # open or add short
+            else:
                 if position < 0:
                     entry_price = (entry_price * (-position) + fill_price * fill_qty) / (-position + fill_qty)
                     entry_fee += fee
@@ -171,8 +142,53 @@ def run_backtest(
                     entry_price = fill_price
                     entry_fee = fee
                 position = position - fill_qty
-
         equity_curve.append(cfg.starting_equity + realized_pnl - total_fees)
+
+    for i, row in enumerate(rows):
+        # 1) Process pending fills due at this snapshot (Crank parity: fill at delayed bar's book)
+        to_remove: list[int] = []
+        applied_this_step = False
+        for j, (fill_at, sig) in enumerate(pending):
+            if fill_at != i:
+                continue
+            to_remove.append(j)
+            res = _fill_at_book(row, sig, cfg)
+            if res is None:
+                continue
+            fill_price, fill_qty = res
+            fee = fill_price * fill_qty * (cfg.taker_fee_bps / 10_000.0)
+            apply_fill(fill_price, fill_qty, fee, sig)
+            applied_this_step = True
+        for j in reversed(to_remove):
+            del pending[j]
+
+        # 2) Model signal at this snapshot
+        X = compute_features(row)
+        X = np.nan_to_num(X, nan=0.0)
+        if X.ndim == 1:
+            X = X.reshape(1, -1)
+        if scaler is not None:
+            X = scaler.transform(X)
+        score = float(predict_fn(X)[0])
+        signal = _score_to_signal(score, buy_threshold, sell_threshold)
+
+        if signal == 0:
+            if not applied_this_step:
+                equity_curve.append(equity_curve[-1])
+            continue
+
+        if cfg.latency_snapshots == 0:
+            res = _fill_at_book(row, signal, cfg)
+            if res is not None:
+                fill_price, fill_qty = res
+                fee = fill_price * fill_qty * (cfg.taker_fee_bps / 10_000.0)
+                apply_fill(fill_price, fill_qty, fee, signal)
+            else:
+                equity_curve.append(equity_curve[-1])
+        else:
+            fill_at = min(i + cfg.latency_snapshots, n_rows - 1)
+            pending.append((fill_at, signal))
+            equity_curve.append(equity_curve[-1])
 
     final_equity = cfg.starting_equity + realized_pnl - total_fees
     net_pnl = realized_pnl - total_fees

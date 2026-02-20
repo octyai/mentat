@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 
-from mentat.export import export_sklearn_to_onnx, ModelDoc, write_short_doc
-from mentat.features import feature_names
+from mentat.export import export_sklearn_to_onnx, ModelDoc, write_short_doc, validate_onnx_feature_config
+from mentat.features import export_feature_config, feature_names
 
 
 def test_export_sklearn_to_onnx_and_run(tmp_path: pytest.TempPathFactory) -> None:
@@ -55,3 +55,18 @@ def test_write_short_doc(tmp_path: pytest.TempPathFactory) -> None:
     assert "Forward return" in content
     assert "float_input" in content
     assert "Train: (1000, 2000)" in content
+
+
+def test_validate_onnx_feature_config(tmp_path: pytest.TempPathFactory) -> None:
+    """validate_onnx_feature_config passes when ONNX and feature config match."""
+    from sklearn.linear_model import LogisticRegression
+    n_features = len(feature_names())
+    clf = LogisticRegression()
+    X = np.random.randn(20, n_features).astype(np.float32)
+    y = np.array([1, -1] * 10)
+    clf.fit(X, y)
+    onnx_path = tmp_path / "m.onnx"
+    export_sklearn_to_onnx(clf, num_features=n_features, path=onnx_path)
+    feature_config_path = tmp_path / "feature_config.json"
+    export_feature_config(feature_config_path)
+    assert validate_onnx_feature_config(onnx_path, feature_config_path) is True

@@ -65,6 +65,7 @@ def load_config(path: str | Path) -> PipelineConfig:
         sell_threshold=float(get("sell_threshold", 0.0)),
         backtest_size=float(get("backtest_size", 1.0)),
         taker_fee_bps=float(get("taker_fee_bps", 10.0)),
+        latency_snapshots=int(get("latency_snapshots", 0)),
         min_sharpe_for_export=float(get("min_sharpe_for_export")) if get("min_sharpe_for_export") is not None else None,
         max_drawdown_pct_for_export=float(get("max_drawdown_pct_for_export")) if get("max_drawdown_pct_for_export") is not None else None,
         output_dir=Path(get("output_dir", "models")),
