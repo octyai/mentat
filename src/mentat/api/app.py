@@ -1,4 +1,4 @@
-# FastAPI app: health, list models, backtest. CORS for Crank Control (browser).
+# FastAPI app: health, list models, backtest, model upload. CORS for Crank Control (browser).
 
 from __future__ import annotations
 
@@ -7,15 +7,19 @@ from mentat.log_config import configure_logging
 configure_logging()
 
 import os
+import shutil
+import tempfile
+import zipfile
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from mentat.backtest import run_backtest_onnx
+from mentat.export.validate_export import validate_onnx_feature_config
 
 # Version for /api/health
 def _version() -> str:
@@ -109,6 +113,62 @@ def list_models() -> list[dict[str, Any]]:
             item["version"] = version
         result.append(item)
     return result
+
+
+@app.post("/api/models/upload")
+async def upload_model(bundle: UploadFile = File(..., description="ZIP bundle (ONNX + feature_config + short_doc)")) -> dict[str, Any]:
+    """Upload a model bundle (ZIP). Validate ONNX + feature config + short doc, then extract to models directory."""
+    if not bundle.filename or not bundle.filename.lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="Upload must be a .zip file")
+    root = _models_dir()
+    root.mkdir(parents=True, exist_ok=True)
+
+    try:
+        contents = await bundle.read()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to read upload: {e}")
+
+    with tempfile.TemporaryDirectory(prefix="mentat_upload_") as tmpdir:
+        tmp = Path(tmpdir)
+        zip_path = tmp / "bundle.zip"
+        zip_path.write_bytes(contents)
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                zf.extractall(tmp / "extract")
+        except zipfile.BadZipFile as e:
+            raise HTTPException(status_code=400, detail=f"Invalid ZIP: {e}")
+
+        extract_dir = tmp / "extract"
+        onnx_files = list(extract_dir.glob("*.onnx"))
+        if len(onnx_files) != 1:
+            raise HTTPException(
+                status_code=400,
+                detail="ZIP must contain exactly one .onnx file at top level",
+            )
+        onnx_path = onnx_files[0]
+        model_name = onnx_path.stem
+        feature_config_path = extract_dir / f"{model_name}_feature_config.json"
+        short_doc_path = extract_dir / f"{model_name}_short_doc.md"
+        if not feature_config_path.is_file():
+            raise HTTPException(
+                status_code=400,
+                detail=f"Bundle must contain {model_name}_feature_config.json",
+            )
+        if not short_doc_path.is_file():
+            raise HTTPException(
+                status_code=400,
+                detail=f"Bundle must contain {model_name}_short_doc.md",
+            )
+        if not validate_onnx_feature_config(onnx_path, feature_config_path):
+            raise HTTPException(
+                status_code=400,
+                detail="Validation failed: ONNX inference or shape check failed",
+            )
+        for f in extract_dir.iterdir():
+            if f.is_file():
+                dest = root / f.name
+                shutil.copy2(f, dest)
+    return {"name": model_name, "status": "uploaded"}
 
 
 class BacktestRequest(BaseModel):

@@ -66,6 +66,29 @@ Models directory is given by `MENTAT_MODELS_DIR` (default: `models`), resolved r
 
 ---
 
+### POST /api/models/upload
+
+**Purpose:** Upload a model bundle (ZIP) to the registry. Used by Crank Control ML page to add models.
+
+**Request:** `multipart/form-data` with one file field:
+
+- `bundle`: A `.zip` file containing at top level exactly one `*.onnx`, plus `{stem}_feature_config.json` and `{stem}_short_doc.md` (same stem as the ONNX file). Optional artifacts (e.g. `_feature_stats.json`, `_manifest.json`) are copied if present.
+
+**Validation:** The server checks that ONNX and feature config load and one inference run succeeds (same as `mentat validate-bundle`). If validation fails, responds with `400` and does not copy files.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "name": "my_model",
+  "status": "uploaded"
+}
+```
+
+**Errors:** `400` with `{"detail": "..."}` for non-ZIP upload, invalid ZIP, missing required files, or validation failure.
+
+---
+
 ### POST /api/backtest
 
 **Purpose:** Run a backtest from ONNX + feature config on server-local Parquet data. Used by Backtest Lab in Crank Control.

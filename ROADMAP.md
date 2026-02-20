@@ -110,7 +110,7 @@ Optional extensions; canonical checklist below. See [docs/FUTURE_OUTLOOK.md](doc
 - [x] Backtest API: HTTP API to submit backtest job (Parquet, model, config) and return BacktestResult (and optional equity curve).
 - [x] Health and version endpoint: GET /api/health with app version for Crank Control compatibility checks.
 - [x] List models: GET /api/models (ML registry first step); full ML service API (upload, drift) still backlog.
-- [ ] ML service API: model registry upload/get, feature-config upload, optional drift endpoint.
+- [x] ML service API: model registry upload/get, feature-config upload, optional drift endpoint.
 
 ### Developer experience and ops
 

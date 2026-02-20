@@ -1,6 +1,6 @@
-# API tests: health, list models, backtest.
+# API tests: health, list models, backtest, model upload.
 
-import os
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -111,4 +111,55 @@ def test_backtest_400_missing_file(client: TestClient, tmp_path: Path) -> None:
             "include_equity_curve": False,
         },
     )
+    assert r.status_code == 400
+
+
+def test_upload_model(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /api/models/upload with valid ZIP extracts to models dir and returns name + status."""
+    from mentat.export import export_sklearn_to_onnx
+    from mentat.features import export_feature_config, feature_names
+    import numpy as np
+    from sklearn.linear_model import LogisticRegression
+
+    monkeypatch.setenv("MENTAT_MODELS_DIR", str(tmp_path))
+    # Build minimal valid bundle in a temp dir
+    bundle_dir = tmp_path / "bundle_src"
+    bundle_dir.mkdir()
+    n_features = len(feature_names())
+    clf = LogisticRegression()
+    X = np.random.randn(20, n_features).astype(np.float32)
+    y = np.array([1, -1] * 10)
+    clf.fit(X, y)
+    export_sklearn_to_onnx(clf, num_features=n_features, path=bundle_dir / "up_model.onnx")
+    export_feature_config(bundle_dir / "up_model_feature_config.json")
+    (bundle_dir / "up_model_short_doc.md").write_text("# Short doc\n")
+
+    zip_path = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for f in bundle_dir.iterdir():
+            zf.write(f, f.name)
+
+    with open(zip_path, "rb") as f:
+        r = client.post("/api/models/upload", files={"bundle": ("bundle.zip", f, "application/zip")})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["name"] == "up_model"
+    assert data["status"] == "uploaded"
+    assert (tmp_path / "up_model.onnx").is_file()
+    assert (tmp_path / "up_model_feature_config.json").is_file()
+    assert (tmp_path / "up_model_short_doc.md").is_file()
+
+    r2 = client.get("/api/models")
+    assert r2.status_code == 200
+    names = [m["name"] for m in r2.json()]
+    assert "up_model" in names
+
+
+def test_upload_model_400_not_zip(client: TestClient) -> None:
+    """POST /api/models/upload with non-ZIP returns 400."""
+    r = client.post("/api/models/upload", files={"bundle": ("x.txt", b"hello", "text/plain")})
     assert r.status_code == 400
