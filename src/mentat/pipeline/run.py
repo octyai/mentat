@@ -16,6 +16,7 @@ from mentat.export.onnx_export import ModelDoc
 from mentat.features import export_feature_config, feature_names
 from mentat.features.pipeline import compute_features_batch
 from mentat.labeling import compute_forward_returns, label_direction, time_split
+from mentat.labeling.labels import minimum_samples_ok
 from mentat.loaders import load_snapshots, load_snapshots_from_directory
 from mentat.training import train_classifier, TrainResult
 
@@ -35,13 +36,14 @@ class PipelineConfig:
     forward_n_steps: int = 1
     label_threshold: float = 0.0
 
-    # Split
+    # Split & labeling quality
     train_ratio: float = 0.7
     val_ratio: float = 0.15
     test_ratio: float = 0.15
     min_train: int = 100
     min_val: int = 20
     min_test: int = 20
+    min_samples_per_class: Optional[int] = None  # If set, require at least this many labels per class (1/-1) or raise.
 
     # Training
     scale: bool = True
@@ -129,6 +131,13 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         raise ValueError(
             f"Not enough labeled rows: {len(y_valid)} (need at least "
             f"{config.min_train + config.min_val + config.min_test})"
+        )
+    if config.min_samples_per_class is not None and not minimum_samples_ok(
+        df, "label", min_per_class=config.min_samples_per_class
+    ):
+        raise ValueError(
+            f"Label distribution too imbalanced: need at least {config.min_samples_per_class} "
+            "samples per class (1 and -1). Check data or lower min_samples_per_class."
         )
 
     # 4. Time split (contiguous by row order)

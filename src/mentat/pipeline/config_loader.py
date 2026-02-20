@@ -57,6 +57,7 @@ def load_config(path: str | Path) -> PipelineConfig:
         min_train=int(get("min_train", 100)),
         min_val=int(get("min_val", 20)),
         min_test=int(get("min_test", 20)),
+        min_samples_per_class=int(get("min_samples_per_class")) if get("min_samples_per_class") is not None else None,
         scale=bool(get("scale", True)),
         C=float(get("C", 1.0)),
         max_iter=int(get("max_iter", 1000)),

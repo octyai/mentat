@@ -18,6 +18,7 @@ min_test = 20
 # Labeling
 forward_n_steps = 1
 label_threshold = 0.0
+# min_samples_per_class = 10  # Optional: require at least N labels per class (1 and -1) or raise
 
 # Training
 scale = true

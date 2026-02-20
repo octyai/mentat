@@ -99,3 +99,20 @@ def test_run_pipeline_raises_on_too_little_data(tmp_path: pytest.TempPathFactory
     )
     with pytest.raises(ValueError):
         run_pipeline(config)
+
+
+def test_run_pipeline_raises_when_min_samples_per_class_not_met(tmp_path: pytest.TempPathFactory) -> None:
+    """When min_samples_per_class is set and one class has too few samples, pipeline raises."""
+    parquet_path = tmp_path / "data.parquet"
+    _make_synthetic_parquet(str(parquet_path), n_rows=200)
+    config = PipelineConfig(
+        data_path=parquet_path,
+        output_dir=tmp_path / "out",
+        model_name="test",
+        min_train=30,
+        min_val=10,
+        min_test=10,
+        min_samples_per_class=9999,  # more than any class in synthetic data
+    )
+    with pytest.raises(ValueError, match="Label distribution too imbalanced|min_samples_per_class"):
+        run_pipeline(config)

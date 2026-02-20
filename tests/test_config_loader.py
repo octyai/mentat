@@ -50,6 +50,18 @@ latency_snapshots = 1
     assert config.latency_snapshots == 1
 
 
+def test_load_config_min_samples_per_class(tmp_path: pytest.TempPathFactory) -> None:
+    """Config can set min_samples_per_class for labeling quality check."""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("""
+[pipeline]
+data_path = "data.parquet"
+min_samples_per_class = 20
+""")
+    config = load_config(cfg_path)
+    assert config.min_samples_per_class == 20
+
+
 def test_load_config_backtest_slippage_and_equity(tmp_path: pytest.TempPathFactory) -> None:
     """Config can set slippage_bps and starting_equity for backtest."""
     cfg_path = tmp_path / "config.toml"
