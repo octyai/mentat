@@ -30,6 +30,8 @@ buy_threshold = 0.0
 sell_threshold = 0.0
 backtest_size = 1.0
 taker_fee_bps = 10.0
+# slippage_bps = 0.0
+# starting_equity = 100_000.0
 # latency_snapshots = 0  # Fill N snapshots after signal (0 = same bar; Crank parity)
 
 # Optional: refuse export if backtest fails

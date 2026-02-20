@@ -50,6 +50,20 @@ latency_snapshots = 1
     assert config.latency_snapshots == 1
 
 
+def test_load_config_backtest_slippage_and_equity(tmp_path: pytest.TempPathFactory) -> None:
+    """Config can set slippage_bps and starting_equity for backtest."""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("""
+[pipeline]
+data_path = "data.parquet"
+slippage_bps = 5.0
+starting_equity = 50_000.0
+""")
+    config = load_config(cfg_path)
+    assert config.slippage_bps == 5.0
+    assert config.starting_equity == 50_000.0
+
+
 def test_load_config_missing_data_path(tmp_path: pytest.TempPathFactory) -> None:
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text("""

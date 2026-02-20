@@ -27,3 +27,4 @@ Documentation for reproducibility and for the short doc delivered with the model
 - Labels: `mentat.labeling.compute_forward_returns`, `mentat.labeling.label_direction`.
 - Splits: `mentat.labeling.time_split`; returns `TrainValTestSplits` with DataFrames and time ranges.
 - Walk-forward: `mentat.labeling.walk_forward_splits(df, n_folds=5, min_train=..., min_val=...)` yields (train_df, val_df, train_time_range, val_time_range) for each fold (expanding window), to align validation with backtest over time.
+- **Minimum samples per class:** `mentat.labeling.minimum_samples_ok(df, label_col="label", min_per_class=10)` returns True if there are at least `min_per_class` samples labeled 1 (up) and -1 (down). Use before training to avoid degenerate classifiers.

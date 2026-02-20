@@ -103,6 +103,20 @@ def main() -> int:
         metavar="N",
         help="Backtest fill delay in snapshots (0 = same bar; default 0).",
     )
+    parser.add_argument(
+        "--slippage-bps",
+        type=float,
+        default=0.0,
+        metavar="BPS",
+        help="Backtest slippage in basis points (default 0).",
+    )
+    parser.add_argument(
+        "--starting-equity",
+        type=float,
+        default=100_000.0,
+        metavar="EQ",
+        help="Backtest starting equity (default 100000).",
+    )
     args = parser.parse_args()
 
     from mentat.pipeline import run_pipeline, PipelineConfig
@@ -139,6 +153,10 @@ def main() -> int:
             config.max_drawdown_pct_for_export = args.max_drawdown_pct
         if args.latency_snapshots != 0:
             config.latency_snapshots = args.latency_snapshots
+        if args.slippage_bps != 0.0:
+            config.slippage_bps = args.slippage_bps
+        if args.starting_equity != 100_000.0:
+            config.starting_equity = args.starting_equity
     else:
         if args.data is None:
             parser.error("--data PATH is required when not using --config")
@@ -157,6 +175,8 @@ def main() -> int:
             min_sharpe_for_export=args.min_sharpe,
             max_drawdown_pct_for_export=args.max_drawdown_pct,
             latency_snapshots=args.latency_snapshots,
+            slippage_bps=args.slippage_bps,
+            starting_equity=args.starting_equity,
         )
     try:
         result = run_pipeline(config)

@@ -54,6 +54,8 @@ class PipelineConfig:
     sell_threshold: float = 0.0
     backtest_size: float = 1.0
     taker_fee_bps: float = 10.0
+    slippage_bps: float = 0.0
+    starting_equity: float = 100_000.0
     latency_snapshots: int = 0  # Fill N snapshots after signal (0 = same bar; Crank parity).
 
     # Backtest validation gate (optional): skip export if backtest fails thresholds.
@@ -179,6 +181,8 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
     backtest_cfg = BacktestConfig(
         size=config.backtest_size,
         taker_fee_bps=config.taker_fee_bps,
+        slippage_bps=config.slippage_bps,
+        starting_equity=config.starting_equity,
         latency_snapshots=config.latency_snapshots,
     )
     backtest_result = run_backtest(
