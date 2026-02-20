@@ -19,6 +19,9 @@ def write_short_doc(
     sell_threshold: float = 0.0,
     model_doc: Optional[ModelDoc] = None,
     extra: Optional[dict[str, Any]] = None,
+    feature_importance: Optional[dict[str, float]] = None,
+    model_version: Optional[str] = None,
+    position_sizing: Optional[str] = None,
 ) -> None:
     """Write short doc for Crank: labeling rule, periods, thresholds. Part of export artifacts.
 
@@ -32,12 +35,23 @@ def write_short_doc(
         sell_threshold: Model score below this -> sell.
         model_doc: Optional ModelDoc (input/output names and shapes).
         extra: Optional key-value pairs to append.
+        feature_importance: Optional dict feature_name -> importance (e.g. from |coef_|); adds a section.
+        model_version: Optional version tag (semver or run id) for registry; adds a Version section.
+        position_sizing: Optional description of position sizing (e.g. "fixed_fraction 10% of equity"); when set, adds a Position sizing section.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         "# Model short doc (for Crank)",
         "",
+    ]
+    if model_version:
+        lines.extend([
+            "## Version",
+            model_version,
+            "",
+        ])
+    lines.extend([
         "## Labeling rule",
         labeling_rule,
         "",
@@ -51,7 +65,13 @@ def write_short_doc(
         f"- Buy:  score > {buy_threshold}",
         f"- Sell: score < {sell_threshold}",
         "",
-    ]
+    ])
+    if position_sizing:
+        lines.extend([
+            "## Position sizing",
+            position_sizing,
+            "",
+        ])
     if model_doc:
         lines.extend([
             "## Model contract (ONNX)",
@@ -61,6 +81,11 @@ def write_short_doc(
             f"- Preprocessing: {model_doc.preprocessing}",
             "",
         ])
+    if feature_importance:
+        lines.append("## Feature importance (|coefficient|)")
+        for name, imp in sorted(feature_importance.items(), key=lambda x: -x[1]):
+            lines.append(f"- {name}: {imp:.6g}")
+        lines.append("")
     if extra:
         lines.append("## Extra")
         for k, v in extra.items():

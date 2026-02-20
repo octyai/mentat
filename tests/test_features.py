@@ -3,7 +3,13 @@
 import numpy as np
 import pytest
 
-from mentat.features import compute_features, feature_names, export_feature_config, load_feature_config
+from mentat.features import (
+    compute_feature_importance,
+    compute_features,
+    export_feature_config,
+    feature_names,
+    load_feature_config,
+)
 
 
 def test_feature_names_order() -> None:
@@ -89,3 +95,21 @@ def test_export_and_load_feature_config(tmp_path: pytest.TempPathFactory) -> Non
     assert cfg["feature_names"] == feature_names()
     assert cfg["window_length"] == 1
     assert cfg["normalization"]["imbalance"] == {"mean": 0.0, "std": 0.5}
+
+
+def test_compute_feature_importance() -> None:
+    """compute_feature_importance returns |coef| for linear models, None for others."""
+    from sklearn.linear_model import LogisticRegression
+    names = feature_names()
+    clf = LogisticRegression()
+    X = np.random.randn(30, len(names)).astype(np.float64)
+    y = np.array([1, -1] * 15)
+    clf.fit(X, y)
+    imp = compute_feature_importance(clf, names)
+    assert imp is not None
+    assert set(imp.keys()) == set(names)
+    assert all(v >= 0 for v in imp.values())
+    # Model without coef_ returns None
+    class NoCoef:
+        pass
+    assert compute_feature_importance(NoCoef(), names) is None

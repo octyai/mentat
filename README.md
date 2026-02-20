@@ -19,14 +19,16 @@ See [docs/CRANK_INTEGRATION.md](docs/CRANK_INTEGRATION.md) for data contracts (s
 
 **Crank Control** is the Trading Command Interface (TCI) for Crank and Mentat — a separate UI repo that consumes Crank’s HTTP API and, when available, Mentat’s HTTP APIs.
 
-Mentat will expose HTTP APIs consumed by Crank Control:
+Mentat exposes HTTP APIs consumed by Crank Control:
 
 1. **Backtest API** — Submit backtest jobs, retrieve results (e.g. Sharpe, Sortino, equity curve). Powers the Backtest Lab in the UI.
-2. **ML service API** — Model registry, ONNX + feature-config upload, drift monitoring (e.g. feature mean deviation, KL). Powers the ML panel (models, upload, drift).
+2. **Mentat ML service** — Model registry, upload ONNX + feature config, drift. Set `NEXT_PUBLIC_MENTAT_API_URL` in `.env` to connect; when configured, the ML page will show the registry, upload flow, and drift graph.
 
 These APIs are the HTTP surface for the TCI; they do **not** change the existing Crank–Mentat artifact contract (ONNX, feature config). Data contracts remain as in `docs/CRANK_INTEGRATION.md`.
 
 - **Crank Control repo:** Same org as Crank (e.g. `crank-control`); see Crank’s docs/roadmap for the TCI plan and phasing.
+
+**Serving the API:** Run `mentat serve` (default: `http://0.0.0.0:8000`). Set `MENTAT_HOST` / `MENTAT_PORT` or use `mentat serve --host 0.0.0.0 --port 8000`. In Crank Control’s `.env`, set **`NEXT_PUBLIC_MENTAT_API_URL`** to the Mentat base URL (e.g. `http://localhost:8000`) to connect to the Mentat Backtest API. Until that is set, run backtests via the Mentat or Crank CLI; when configured, the Backtest Lab page will list jobs, support parameter search, run new backtests, and show results (Sharpe/Sortino, equity curve, Monte Carlo). The same URL connects the **Mentat ML service** page (model registry, upload ONNX + feature config, drift); when configured, that page will show the registry, upload flow, and drift graph. To start Mentat together with Crank and Crank Control via Crank’s `run-all.sh`, set `export MENTAT_CMD=mentat serve` (or `mentat serve --port 8000`) before running the script. **API contract (health, models, backtest):** [docs/API_CONTRACT.md](docs/API_CONTRACT.md).
 
 ---
 
@@ -66,7 +68,7 @@ Place Parquet files (from Crank’s pipeline or Binance-style exports) in `data/
 
 ## Usage
 
-**Pipeline (CLI):** `mentat --data path/to/snapshots.parquet --output models --model-name my_model`. Use `--model-type regressor` to train on forward return. See `examples/README.md` and `mentat --help` for options. **Validate export:** `python examples/validate_export.py --onnx ... --feature-config ...` **Tests:** `pytest tests/`
+**Pipeline (CLI):** `mentat --data path/to/snapshots.parquet --output models --model-name my_model`. Use `--model-type regressor` to train on forward return. See `examples/README.md` and `mentat --help` for options. **API (Crank Control):** `mentat serve` — serves GET `/api/health`, GET `/api/models`, POST `/api/backtest`. **Validate export:** `python examples/validate_export.py --onnx ... --feature-config ...` **Tests:** `pytest tests/`
 
 - **Data:** Shared snapshot schema in `docs/DATA_CONTRACTS.md`.
 - **Features:** `src/mentat/features/`; feature config (names, order, normalization) exported for Crank.

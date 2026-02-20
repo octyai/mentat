@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Literal, Optional
 
 import numpy as np
 import pandas as pd
@@ -18,13 +18,19 @@ class BacktestConfig:
     starting_equity: float = 100_000.0
     taker_fee_bps: float = 10.0
     slippage_bps: float = 0.0
-    size: float = 1.0  # Fixed size per trade (base units)
+    size: float = 1.0  # Fixed size per trade (base units); used when position_size_mode == "fixed".
+    position_size_mode: Literal["fixed", "fixed_fraction"] = "fixed"
+    position_fraction: float = 0.1  # Fraction of current equity per trade when position_size_mode == "fixed_fraction".
     latency_snapshots: int = 0  # When > 0, fill at this many snapshots after signal (same as Crank).
 
 
 @dataclass
 class BacktestResult:
-    """Result metrics; must match Crank's BacktestResult for parity comparison."""
+    """Result metrics; must match Crank's BacktestResult for parity comparison.
+
+    Optional equity_curve and trade_pnls are populated when run_backtest is called
+    with return_equity_curve=True (e.g. for export to JSON/CSV).
+    """
 
     total_pnl: float
     total_fees: float
@@ -35,6 +41,9 @@ class BacktestResult:
     sharpe_ratio: float
     sortino_ratio: float
     final_equity: float
+    # Optional; set only when return_equity_curve=True in run_backtest.
+    equity_curve: Optional[list[float]] = None
+    trade_pnls: Optional[list[float]] = None
 
 
 def _score_to_signal(score: float, buy_threshold: float = 0.0, sell_threshold: float = 0.0) -> int:
@@ -46,7 +55,9 @@ def _score_to_signal(score: float, buy_threshold: float = 0.0, sell_threshold: f
     return 0
 
 
-def _fill_at_book(row: dict, signal: int, cfg: BacktestConfig) -> tuple[float, float] | None:
+def _fill_at_book(
+    row: dict, signal: int, cfg: BacktestConfig, current_equity: float | None = None
+) -> tuple[float, float] | None:
     """Get fill price and qty from row's book for signal (1=buy, -1=sell). Returns (fill_price, fill_qty) or None."""
     bp = row.get("bid_prices"); bq = row.get("bid_qtys"); ap = row.get("ask_prices"); aq = row.get("ask_qtys")
     bp = [] if bp is None else list(bp)
@@ -55,13 +66,20 @@ def _fill_at_book(row: dict, signal: int, cfg: BacktestConfig) -> tuple[float, f
     aq = [] if aq is None else list(aq)
     if not bp or not ap:
         return None
-    fill_qty = min(cfg.size, float(aq[0]) if signal == 1 else float(bq[0]))
-    if fill_qty <= 0:
-        return None
     if signal == -1:
         fill_price = float(bp[0]) * (1.0 - cfg.slippage_bps / 10_000.0)
     else:
         fill_price = float(ap[0]) * (1.0 + cfg.slippage_bps / 10_000.0)
+    book_available = float(aq[0]) if signal == 1 else float(bq[0])
+    if book_available <= 0 or fill_price <= 0:
+        return None
+    if cfg.position_size_mode == "fixed_fraction" and current_equity is not None and current_equity > 0:
+        target_qty = (current_equity * cfg.position_fraction) / fill_price
+        fill_qty = min(target_qty, book_available)
+    else:
+        fill_qty = min(cfg.size, book_available)
+    if fill_qty <= 0:
+        return None
     return (fill_price, fill_qty)
 
 
@@ -75,6 +93,7 @@ def run_backtest(
     sell_threshold: float = 0.0,
     scaler: Optional[Any] = None,
     feature_indices: Optional[list[int]] = None,
+    return_equity_curve: bool = False,
 ) -> BacktestResult:
     """Run ML backtest: at each snapshot compute features -> model -> signal -> fill -> PnL.
 
@@ -91,9 +110,10 @@ def run_backtest(
         scaler: Optional StandardScaler; transform features before predict.
         feature_indices: Optional list of column indices into the full feature vector; when set,
             only these columns are passed to the model (for pipelines that train on a subset).
+        return_equity_curve: If True, result.equity_curve and result.trade_pnls are populated.
 
     Returns:
-        BacktestResult with same fields as Crank's BacktestResult.
+        BacktestResult with same fields as Crank's BacktestResult; optionally equity_curve and trade_pnls.
     """
     cfg = config or BacktestConfig()
     if predict_fn is None:
@@ -155,7 +175,8 @@ def run_backtest(
             if fill_at != i:
                 continue
             to_remove.append(j)
-            res = _fill_at_book(row, sig, cfg)
+            current_equity = equity_curve[-1] if equity_curve else cfg.starting_equity
+            res = _fill_at_book(row, sig, cfg, current_equity=current_equity)
             if res is None:
                 continue
             fill_price, fill_qty = res
@@ -183,7 +204,8 @@ def run_backtest(
             continue
 
         if cfg.latency_snapshots == 0:
-            res = _fill_at_book(row, signal, cfg)
+            current_equity = equity_curve[-1] if equity_curve else cfg.starting_equity
+            res = _fill_at_book(row, signal, cfg, current_equity=current_equity)
             if res is not None:
                 fill_price, fill_qty = res
                 fee = fill_price * fill_qty * (cfg.taker_fee_bps / 10_000.0)
@@ -213,6 +235,8 @@ def run_backtest(
         sharpe_ratio=sharpe_ratio,
         sortino_ratio=sortino_ratio,
         final_equity=final_equity,
+        equity_curve=equity_curve if return_equity_curve else None,
+        trade_pnls=trade_pnls if return_equity_curve else None,
     )
 
 

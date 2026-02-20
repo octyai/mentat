@@ -31,6 +31,22 @@ def test_export_sklearn_to_onnx_and_run(tmp_path: pytest.TempPathFactory) -> Non
     assert pred.ndim >= 1
 
 
+def test_write_short_doc_with_version_and_position_sizing(tmp_path: pytest.TempPathFactory) -> None:
+    """Short doc can include Version and Position sizing sections."""
+    path = tmp_path / "short_doc.md"
+    write_short_doc(
+        path,
+        labeling_rule="Forward return over 1 step.",
+        model_version="1.0.0",
+        position_sizing="fixed_fraction: 10.0% of equity per trade",
+    )
+    text = path.read_text()
+    assert "## Version" in text
+    assert "1.0.0" in text
+    assert "## Position sizing" in text
+    assert "fixed_fraction" in text
+
+
 def test_write_short_doc(tmp_path: pytest.TempPathFactory) -> None:
     path = tmp_path / "short_doc.md"
     write_short_doc(
@@ -70,3 +86,36 @@ def test_validate_onnx_feature_config(tmp_path: pytest.TempPathFactory) -> None:
     feature_config_path = tmp_path / "feature_config.json"
     export_feature_config(feature_config_path)
     assert validate_onnx_feature_config(onnx_path, feature_config_path) is True
+
+
+def test_validate_onnx_opset(tmp_path: pytest.TempPathFactory) -> None:
+    """validate_onnx_feature_config with target_opset passes when model opset >= target."""
+    from mentat.export.validate_export import get_onnx_opset, validate_onnx_feature_config
+    from sklearn.linear_model import LogisticRegression
+    n_features = len(feature_names())
+    clf = LogisticRegression()
+    X = np.random.randn(20, n_features).astype(np.float32)
+    y = np.array([1, -1] * 10)
+    clf.fit(X, y)
+    onnx_path = tmp_path / "m.onnx"
+    export_sklearn_to_onnx(clf, num_features=n_features, path=onnx_path)
+    feature_config_path = tmp_path / "feature_config.json"
+    export_feature_config(feature_config_path)
+    opset = get_onnx_opset(onnx_path)
+    assert opset is not None
+    assert validate_onnx_feature_config(onnx_path, feature_config_path, target_opset=opset) is True
+    assert validate_onnx_feature_config(onnx_path, feature_config_path, target_opset=99) is False
+
+
+def test_short_doc_feature_importance(tmp_path: pytest.TempPathFactory) -> None:
+    """write_short_doc with feature_importance adds a section."""
+    path = tmp_path / "short_doc.md"
+    write_short_doc(
+        path,
+        labeling_rule="Test",
+        feature_importance={"imbalance": 0.5, "spread_pct": 0.2},
+    )
+    content = path.read_text()
+    assert "Feature importance" in content
+    assert "imbalance" in content
+    assert "0.5" in content

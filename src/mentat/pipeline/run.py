@@ -13,7 +13,7 @@ import pandas as pd
 from mentat.backtest import run_backtest, BacktestConfig, BacktestResult
 from mentat.export import export_sklearn_to_onnx, write_short_doc
 from mentat.export.onnx_export import ModelDoc
-from mentat.features import export_feature_config, feature_names
+from mentat.features import compute_feature_importance, export_feature_config, feature_names
 from mentat.features.pipeline import compute_features_batch
 from mentat.labeling import compute_forward_returns, label_direction, time_split
 from mentat.labeling.labels import minimum_samples_ok
@@ -57,6 +57,8 @@ class PipelineConfig:
     buy_threshold: float = 0.0
     sell_threshold: float = 0.0
     backtest_size: float = 1.0
+    position_size_mode: Literal["fixed", "fixed_fraction"] = "fixed"
+    position_fraction: float = 0.1  # Used when position_size_mode == "fixed_fraction".
     taker_fee_bps: float = 10.0
     slippage_bps: float = 0.0
     starting_equity: float = 100_000.0
@@ -72,7 +74,10 @@ class PipelineConfig:
     # Export
     output_dir: str | Path = "models"
     model_name: str = "model"
+    model_version: Optional[str] = None  # Optional version tag (semver or run id) for registry and short doc.
     labeling_rule_doc: str = "Forward return over N snapshots; direction label (1 / -1) with threshold."
+    write_data_manifest: bool = False  # If True, write data_manifest.json (paths, timestamp range, row count) for reproducibility.
+    include_data_checksums: bool = False  # If True and write_data_manifest, add file checksums (slower).
 
 
 @dataclass
@@ -119,6 +124,19 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             symbol=config.symbol,
         )
     df = df.sort_values("timestamp").reset_index(drop=True)
+
+    # Optional: write data manifest for reproducibility and parity
+    if config.write_data_manifest:
+        from mentat.pipeline.data_manifest import build_data_manifest, write_data_manifest as write_manifest_file
+        out_dir = Path(config.output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        manifest = build_data_manifest(
+            config.data_path,
+            config.from_directory,
+            df,
+            include_checksums=config.include_data_checksums,
+        )
+        write_manifest_file(out_dir / f"{config.model_name}_data_manifest.json", manifest)
 
     # 2. Labels / target
     fwd = compute_forward_returns(df, n_steps=config.forward_n_steps)
@@ -225,6 +243,8 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
     test_df = splits.test
     backtest_cfg = BacktestConfig(
         size=config.backtest_size,
+        position_size_mode=config.position_size_mode,
+        position_fraction=config.position_fraction,
         taker_fee_bps=config.taker_fee_bps,
         slippage_bps=config.slippage_bps,
         starting_equity=config.starting_equity,
@@ -284,6 +304,12 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             for i in range(len(names))
         }
     export_feature_config(feature_config_path, feature_names_list=names, normalization=normalization)
+    # Optional: feature importance from linear model coefficients.
+    importance = compute_feature_importance(train_result.model, names)
+    if importance:
+        import json
+        with open(out_dir / f"{config.model_name}_feature_importance.json", "w") as f:
+            json.dump(importance, f, indent=2)
     short_doc_path = out_dir / f"{config.model_name}_short_doc.md"
     extra: dict = {
         "forward_n_steps": config.forward_n_steps,
@@ -296,6 +322,9 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
     else:
         extra["val_r2"] = train_result.val_r2
         extra["val_mae"] = train_result.val_mae
+    position_sizing_desc: Optional[str] = None
+    if config.position_size_mode != "fixed":
+        position_sizing_desc = f"{config.position_size_mode}: {config.position_fraction * 100:.1f}% of equity per trade"
     write_short_doc(
         short_doc_path,
         labeling_rule=config.labeling_rule_doc,
@@ -306,7 +335,20 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         sell_threshold=config.sell_threshold,
         model_doc=model_doc,
         extra=extra,
+        feature_importance=importance,
+        model_version=config.model_version,
+        position_sizing=position_sizing_desc,
     )
+    # Optional manifest for Crank Control ML panel (version, created_at).
+    if config.model_version:
+        import json
+        from datetime import datetime, timezone
+        manifest_path = out_dir / f"{config.model_name}_manifest.json"
+        with open(manifest_path, "w") as f:
+            json.dump({
+                "version": config.model_version,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }, f, indent=2)
 
     return PipelineResult(
         train_result=train_result,

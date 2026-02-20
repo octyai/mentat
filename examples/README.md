@@ -1,5 +1,12 @@
 # Examples
 
+## Notebooks
+
+- **01_first_pipeline_run.ipynb** — Run the full pipeline from a TOML config (load → features → label → split → train → backtest → export). Good first run from the repo; use `tests/fixtures/snapshots.parquet` as `data_path` for a quick test.
+- **02_run_backtest_only.ipynb** — Run backtest from an exported ONNX model and feature config (no training); optional equity curve export.
+
+Open from the repo root so paths in the notebooks resolve (e.g. `examples/pipeline_config.toml`).
+
 ## run_pipeline.py
 
 Runs the full Mentat pipeline (load Parquet → features → label → split → train → backtest → export).
@@ -49,4 +56,20 @@ python examples/backtest_parity_metrics.py --data path.parquet --onnx model.onnx
 python examples/backtest_parity_metrics.py --data path.parquet --onnx model.onnx --feature-config feature_config.json --output metrics.json
 ```
 
-For a full parity workflow, see [docs/PARITY_TESTING.md](../docs/PARITY_TESTING.md). Optional: `--buy-threshold`, `--sell-threshold`, `--latency-snapshots`, `--starting-equity`, `--slippage-bps`, `--taker-fee-bps`, `--size`. Requires `onnxruntime`.
+For a full parity workflow, see [docs/PARITY_TESTING.md](../docs/PARITY_TESTING.md). Optional: `--output-equity-curve` to write equity curve + trade_pnls to JSON; `--buy-threshold`, `--sell-threshold`, `--latency-snapshots`, etc. Requires `onnxruntime`.
+
+**CLI:** `mentat run-backtest-only --data path.parquet --onnx model.onnx --feature-config feature_config.json [--output metrics.json] [--output-equity-curve equity.json]`
+
+## Hyperparameter search (tune)
+
+Grid or random search over pipeline hyperparameters (e.g. `C`, `alpha`, `forward_n_steps`). Writes the best model to the output dir and a `tune_report.json` with all trials.
+
+```bash
+# Grid: try C=0.1, 1, 10 and forward_n_steps=1, 2 (6 trials)
+mentat tune --config examples/pipeline_config.toml --grid C=0.1,1,10 --grid forward_n_steps=1,2 --output models
+
+# Random: sample 10 combinations from the grid
+mentat tune --config examples/pipeline_config.toml --grid C=0.1,1,10 --grid alpha=0.1,1,10 --random 10 --metric sharpe_ratio
+```
+
+Metric options: `sharpe_ratio` (default), `net_pnl`, `-max_drawdown`. Use `--no-keep-trials` to remove trial_0, trial_1, … after copying the best.

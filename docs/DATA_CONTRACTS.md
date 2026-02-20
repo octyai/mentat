@@ -79,3 +79,9 @@ Mentat must document:
 - **Periods:** Document the date/symbol ranges used for train/val/test so runs are reproducible and Crank can compare backtest on the same test set.
 
 These are not “contracts” consumed by Crank directly but are required for reproducibility and for the short doc delivered with the model.
+
+---
+
+## 5. Optional export artifacts
+
+- **feature_importance.json:** When the trained model exposes coefficients (e.g. LogisticRegression, Ridge), Mentat may write `{model_name}_feature_importance.json` with `feature_name -> importance` (non-negative, e.g. absolute coefficient). The short doc can include a "Feature importance" section with the same data. Crank does not require this; it is for research and drift/analysis.

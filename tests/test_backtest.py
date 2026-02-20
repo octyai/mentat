@@ -36,6 +36,34 @@ def test_backtest_result_has_all_crank_fields() -> None:
     assert hasattr(result, "final_equity")
 
 
+def test_backtest_return_equity_curve() -> None:
+    """When return_equity_curve=True, result has equity_curve and trade_pnls populated."""
+    class NoTradeModel:
+        def predict(self, X):
+            return np.zeros(X.shape[0])
+    df = _dummy_df(5)
+    result = run_backtest(
+        df, NoTradeModel(), config=BacktestConfig(), return_equity_curve=True
+    )
+    assert result.equity_curve is not None
+    assert result.trade_pnls is not None
+    assert len(result.equity_curve) == len(df) + 1  # initial + per row
+    assert result.equity_curve[0] == BacktestConfig().starting_equity
+    assert result.num_trades == len(result.trade_pnls)
+
+
+def test_backtest_fixed_fraction_position_sizing() -> None:
+    """Backtest runs with position_size_mode=fixed_fraction (qty scales with equity)."""
+    class AlwaysBuyModel:
+        def predict(self, X):
+            return np.ones(X.shape[0])
+    df = _dummy_df(10)
+    cfg = BacktestConfig(position_size_mode="fixed_fraction", position_fraction=0.1, starting_equity=10_000.0)
+    result = run_backtest(df, AlwaysBuyModel(), config=cfg)
+    assert result.final_equity != cfg.starting_equity or result.num_trades == 0
+    assert hasattr(result, "num_trades")
+
+
 def test_backtest_no_trades() -> None:
     class NoTradeModel:
         def predict(self, X):

@@ -70,6 +70,8 @@ def load_config(path: str | Path) -> PipelineConfig:
         buy_threshold=float(get("buy_threshold", 0.0)),
         sell_threshold=float(get("sell_threshold", 0.0)),
         backtest_size=float(get("backtest_size", 1.0)),
+        position_size_mode=_position_size_mode(section.get("position_size_mode", "fixed")),
+        position_fraction=float(get("position_fraction", 0.1)),
         taker_fee_bps=float(get("taker_fee_bps", 10.0)),
         slippage_bps=float(get("slippage_bps", 0.0)),
         starting_equity=float(get("starting_equity", 100_000.0)),
@@ -79,8 +81,18 @@ def load_config(path: str | Path) -> PipelineConfig:
         feature_names_override=_list_or_none(section.get("feature_names")),
         output_dir=Path(get("output_dir", "models")),
         model_name=str(get("model_name", "model")),
+        model_version=str(get("model_version")) if get("model_version") is not None else None,
         labeling_rule_doc=str(get("labeling_rule_doc", "Forward return over N snapshots; direction label (1 / -1) with threshold.")),
+        write_data_manifest=bool(get("write_data_manifest", False)),
+        include_data_checksums=bool(get("include_data_checksums", False)),
     )
+
+
+def _position_size_mode(val: Any) -> str:
+    """Return 'fixed' or 'fixed_fraction'; default 'fixed' for invalid values."""
+    if val in ("fixed", "fixed_fraction"):
+        return val
+    return "fixed"
 
 
 def _list_or_none(val: Any) -> list[str] | None:

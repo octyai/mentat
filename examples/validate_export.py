@@ -17,7 +17,7 @@ if __name__ == "__main__":
     if str(_root) not in sys.path:
         sys.path.insert(0, str(_root))
 
-from mentat.export import validate_onnx_feature_config
+from mentat.export.validate_export import get_onnx_opset, validate_onnx_feature_config
 from mentat.features.config import load_feature_config
 
 
@@ -25,6 +25,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Validate ONNX + feature config export")
     parser.add_argument("--onnx", type=Path, required=True, help="Path to .onnx model")
     parser.add_argument("--feature-config", type=Path, required=True, help="Path to feature_config.json")
+    parser.add_argument("--target-opset", type=int, default=None, help="Require model opset >= this (e.g. 14)")
     args = parser.parse_args()
 
     if not args.onnx.is_file():
@@ -44,8 +45,11 @@ def main() -> int:
         print("onnxruntime not installed; pip install onnxruntime")
         return 1
 
-    if not validate_onnx_feature_config(args.onnx, args.feature_config):
-        print("Validation failed: inference or shape check failed.")
+    opset = get_onnx_opset(args.onnx)
+    if opset is not None:
+        print(f"ONNX opset: {opset}")
+    if not validate_onnx_feature_config(args.onnx, args.feature_config, target_opset=args.target_opset):
+        print("Validation failed: inference, shape check, or opset check failed.")
         return 1
 
     session = ort.InferenceSession(str(args.onnx), providers=["CPUExecutionProvider"])

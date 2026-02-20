@@ -68,9 +68,59 @@ def test_run_pipeline_e2e(tmp_path: pytest.TempPathFactory) -> None:
     assert result.onnx_path.is_file()
     assert result.feature_config_path.is_file()
     assert result.short_doc_path.is_file()
+    assert (out_dir / "test_model_feature_importance.json").is_file()
+    assert "Feature importance" in result.short_doc_path.read_text()
     assert result.train_result.val_accuracy >= 0
     assert result.backtest_result.num_trades >= 0
     assert result.backtest_result.final_equity == result.backtest_result.net_pnl + 100_000.0
+
+
+def test_run_pipeline_exports_model_version(tmp_path: pytest.TempPathFactory) -> None:
+    """When model_version is set, pipeline writes manifest and short_doc Version section."""
+    parquet_path = tmp_path / "data.parquet"
+    _make_synthetic_parquet(str(parquet_path), n_rows=200)
+    out_dir = tmp_path / "models"
+    config = PipelineConfig(
+        data_path=parquet_path,
+        output_dir=out_dir,
+        model_name="v_model",
+        min_train=30,
+        min_val=10,
+        min_test=10,
+        model_version="0.2.0",
+    )
+    result = run_pipeline(config)
+    manifest_path = out_dir / "v_model_manifest.json"
+    assert manifest_path.is_file()
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest.get("version") == "0.2.0"
+    assert "created_at" in manifest
+    assert "## Version" in result.short_doc_path.read_text()
+    assert "0.2.0" in result.short_doc_path.read_text()
+
+
+def test_run_pipeline_writes_data_manifest(tmp_path: pytest.TempPathFactory) -> None:
+    """When write_data_manifest=True, pipeline writes data_manifest.json with paths and timestamp range."""
+    parquet_path = tmp_path / "data.parquet"
+    _make_synthetic_parquet(str(parquet_path), n_rows=200)
+    out_dir = tmp_path / "models"
+    config = PipelineConfig(
+        data_path=parquet_path,
+        output_dir=out_dir,
+        model_name="dm_model",
+        min_train=30,
+        min_val=10,
+        min_test=10,
+        write_data_manifest=True,
+    )
+    result = run_pipeline(config)
+    manifest_path = out_dir / "dm_model_data_manifest.json"
+    assert manifest_path.is_file()
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["rows_total"] == 200
+    assert "timestamp_min" in manifest
+    assert "timestamp_max" in manifest
+    assert manifest.get("data_path") == str(parquet_path.resolve())
 
 
 def test_run_pipeline_backtest_gate_raises(tmp_path: pytest.TempPathFactory) -> None:

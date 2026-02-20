@@ -66,6 +66,61 @@ Optional extensions to the research app; not required for Phase 2.
 
 ---
 
+## Future (Mentat) v2 / Backlog
+
+Optional extensions; canonical checklist below. See [docs/FUTURE_OUTLOOK.md](docs/FUTURE_OUTLOOK.md) for summary and prioritization. All items keep the Crank artifact contract unchanged.
+
+### Data and ingestion
+
+- [ ] Multiple symbols in one run: pipeline/CLI option to train on multiple symbols (concatenate or per-symbol); document symbol in short doc.
+- [ ] Incremental / append load: load new Parquet and append or retrain from checkpoint for walk-forward.
+- [x] Data versioning / manifest: optional manifest (JSON) with Parquet paths, timestamp ranges, optional checksums; pipeline `write_data_manifest` and `--write-data-manifest`.
+- [ ] Compression and format options: document or support alternative encodings (e.g. Zstd) if Crank adopts; schema unchanged.
+
+### Feature engineering
+
+- [ ] Windowed / history features: extend beyond `WINDOW_LENGTH=1` (e.g. rolling mean); document in DATA_CONTRACTS and feature config for Crank FeaturePipe.
+- [x] Feature selection and importance: report feature importance (sklearn |coef_|) in short doc and optional feature_importance.json.
+- [ ] Pluggable feature modules: load feature sets from config or plugin; emit single ordered list and config for Crank.
+- [ ] Feature drift inputs: export train-set summary stats (mean, std, quantiles) per feature for drift monitoring (feature config or `feature_stats.json`).
+
+### Training and validation
+
+- [x] Hyperparameter search: CLI/API for grid/random search over C, alpha, forward_n_steps, etc.; save best config and model.
+- [ ] Multiple model types: support additional sklearn or lightweight PyTorch (e.g. RandomForest, MLP) with same ONNX + config + short doc export.
+- [ ] Cross-validation reporting: k-fold or walk-forward with mean ± std of val and backtest metrics; document in short doc or report artifact.
+- [ ] Calibration (classifier): optional probability calibration (e.g. Platt); document in short doc for Crank thresholds.
+
+### Backtesting
+
+- [x] Position sizing: configurable size per trade (fixed or fixed_fraction of equity); document in short doc when non-constant; BacktestConfig and CLI support.
+- [ ] Multi-symbol backtest: run backtest across symbols; aggregate or per-symbol metrics; optional artifact for Crank Control.
+- [x] Equity curve export: option to write equity curve (and optional trade list) to JSON/CSV for Backtest Lab or plotting.
+- [ ] Backtest scenarios: preset or configurable scenarios (e.g. high slippage, low liquidity) for stress-test before export.
+
+### Export and artifacts
+
+- [x] Model versioning and registry: tag exports with version (semver or run id); optional manifest JSON and short doc Version section; GET /api/models returns version when present.
+- [x] Bundle artifact: single bundle (ZIP or dir) with ONNX + feature config + short doc (`mentat bundle`; optional feature_stats and dataset manifest still backlog).
+- [x] ONNX opset and runtime check: validate exported ONNX against target opset and quick onnxruntime inference check; CI or pre-export.
+- [x] Short doc extensions: optional section for feature importance (|coefficient|); timestamp unit already documented; tune result / manifest link remain optional.
+
+### APIs and Crank Control integration
+
+- [x] Backtest API: HTTP API to submit backtest job (Parquet, model, config) and return BacktestResult (and optional equity curve).
+- [x] Health and version endpoint: GET /api/health with app version for Crank Control compatibility checks.
+- [x] List models: GET /api/models (ML registry first step); full ML service API (upload, drift) still backlog.
+- [ ] ML service API: model registry upload/get, feature-config upload, optional drift endpoint.
+
+### Developer experience and ops
+
+- [x] Notebooks and examples: Jupyter notebooks for first pipeline run and run-backtest-only (parity-style); example configs in examples/.
+- [x] CLI improvements: `mentat list-models`, `mentat run-backtest-only`, `mentat validate-bundle`, `mentat bundle`.
+- [x] CI and parity in CI: GitHub Action runs pipeline on fixture, validate_export, and parity script (Mentat backtest → JSON); Mentat vs Crank comparison remains manual (Crank in separate repo).
+- [x] Logging and observability: structured (JSON) logging when `MENTAT_JSON_LOGS=1`; see [docs/LOGGING.md](docs/LOGGING.md). Optional metrics remain backlog.
+
+---
+
 ## Phase 2: Crank integration (Crank repo)
 
 These items are implemented in Crank, not in Mentat. Kept here for context.
