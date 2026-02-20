@@ -18,7 +18,7 @@ The single source of truth for the full hybrid system is Crank’s [docs/ML_QUAN
 - **Pipeline (Python):** `from mentat import run_pipeline, PipelineConfig; run_pipeline(PipelineConfig(data_path="data.parquet", output_dir="models", model_name="my_model"))` runs load → features → label → split → train → backtest → export. Optional `min_sharpe_for_export` / `max_drawdown_pct_for_export` refuse export if backtest fails thresholds.
 - **CLI:** `mentat --data path.parquet --output models [--model-name NAME] [--min-sharpe R] [--max-drawdown-pct PCT]` (or `python -m mentat ...`). Use `--from-dir` if `--data` is a directory of Parquet files.
 - **Config file:** `mentat --config path/to/config.toml` loads options from a TOML file (`[pipeline]` section). See `examples/pipeline_config.toml`. CLI flags override config.
-- **Checklist before handing off:** (1) `*.onnx` exists; (2) `*_feature_config.json` has same feature order as training; (3) `*_short_doc.md` documents labeling rule, periods, and signal thresholds.
+- **Checklist before handing off:** (1) `*.onnx` exists; (2) `*_feature_config.json` has same feature order as training; (3) `*_short_doc.md` documents labeling rule, periods, and signal thresholds; (4) optionally run `python examples/validate_export.py --onnx ... --feature-config ...` to verify ONNX and feature config shapes.
 - **Crank replay / live data:** If Crank writes Parquet with the same snapshot schema, Mentat can load it directly. See [CRANK_REPLAY.md](CRANK_REPLAY.md).
 
 ---
@@ -73,5 +73,7 @@ Crank does not run training or research code; it only loads these artifacts and 
 ---
 
 ## 5. Backtest parity
+
+Mentat's backtest supports `latency_snapshots` (fill N snapshots after the signal; 0 = same bar). Set it in pipeline config or via `--latency-snapshots N` to match Crank's fill delay when testing parity.
 
 Crank’s backtest engine will run the same pipeline (FeaturePipe + Inference) on the same Parquet data. For a given snapshot stream and model, Mentat’s backtest metrics (PnL, Sharpe, Sortino, drawdown) should align with Crank’s backtest once FeaturePipe and inference match the feature config and ONNX contract. Use this to validate that Crank’s implementation is correct.
