@@ -1,0 +1,69 @@
+# Data Contracts
+
+This document defines the data formats and contracts used by Mentat and shared with Crank. Implement loaders, feature pipelines, and exports to match these so both systems stay compatible.
+
+---
+
+## 1. Snapshot schema (Parquet)
+
+Used for historical order-book snapshots. Same schema as Crank’s `BacktestEngine::load_data` in `src/backtest_engine.rs`.
+
+| Column        | Type          | Description |
+|---------------|---------------|-------------|
+| `timestamp`   | UInt64        | Unix timestamp. Prefer milliseconds; document if using seconds. |
+| `bid_prices`  | List<Float64> | Bid price levels, best bid first (descending). |
+| `bid_qtys`    | List<Float64> | Quantities at each bid price; same length and order as `bid_prices`. |
+| `ask_prices`  | List<Float64> | Ask price levels, best ask first (ascending). |
+| `ask_qtys`    | List<Float64> | Quantities at each ask price; same length and order as `ask_prices`. |
+
+- Rows can be ordered by `timestamp` for time-series processing.
+- Number of levels per side can vary (e.g. top 5, 20, or full depth); document the depth used for training and backtest.
+- Crank produces or consumes Parquet with this schema for backtesting; Mentat’s loader must read it without changing column names or types.
+
+---
+
+## 2. Feature vector contract
+
+- **Type:** Ordered list of scalar features; all f64 is recommended for simplicity.
+- **Owner:** Mentat defines the list. Crank’s FeaturePipe reproduces the same order and formulas.
+- **Schema artifact:** A config file (JSON or TOML) produced by Mentat with:
+  - `feature_names`: list of strings (order matters).
+  - Optional: `normalization` (e.g. mean/std or min/max per feature).
+  - Optional: `window_length` or history length for windowed features.
+
+Example (conceptual):
+
+```json
+{
+  "feature_names": ["imbalance", "spread_pct", "bid_depth_5", "ask_depth_5"],
+  "normalization": { "imbalance": {"mean": 0, "std": 0.5}, "spread_pct": {"mean": 0.0001, "std": 0.0002} }
+}
+```
+
+Crank will use this to build the FeaturePipe and to validate that inference input shape is `[1, len(feature_names)]`.
+
+---
+
+## 3. Model contract (ONNX)
+
+- **Format:** ONNX (e.g. opset 14 or higher for broad compatibility).
+- **Input:** One tensor, typically float32, shape `[1, num_features]`. Name and exact shape must be documented (e.g. `float_input`, `[1, 4]`).
+- **Output:** Document tensor name and shape, e.g.:
+  - Regression: `[1, 1]` — single score; document threshold (e.g. > 0 → buy, < 0 → sell).
+  - Classification: `[1, 3]` — logits or probs for e.g. sell/hold/buy; document which index is which and thresholds.
+
+Mentat must document:
+- Input name and shape.
+- Output name and shape.
+- How to map output to a trading signal (e.g. score > 0.5 → buy, < 0.5 → sell; or argmax of 3 classes).
+- Any preprocessing (normalization) applied before the model so Crank can apply the same.
+
+---
+
+## 4. Train/val/test and labeling
+
+- **Splits:** Document how you split data (e.g. by time: train 70%, val 15%, test 15%). No look-ahead: labels must use only past or current information.
+- **Labeling rule:** Define the target (e.g. forward return over next N snapshots, or binary “price up/down” over N steps). Document N and any minimum sample requirements.
+- **Periods:** Document the date/symbol ranges used for train/val/test so runs are reproducible and Crank can compare backtest on the same test set.
+
+These are not “contracts” consumed by Crank directly but are required for reproducibility and for the short doc delivered with the model.

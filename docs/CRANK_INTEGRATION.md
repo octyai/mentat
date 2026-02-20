@@ -1,0 +1,67 @@
+# Crank Integration
+
+Mentat is the **Research Application** for the [Crank](https://github.com/madmansn0w/crank) trading framework. Crank runs live inference using artifacts produced here. This doc summarizes the data contracts and where they are implemented so both codebases stay aligned.
+
+---
+
+## High-level flow
+
+1. **Mentat:** Load Parquet (shared schema) → features → train → backtest → export ONNX + feature config.
+2. **Crank:** Load ONNX at startup; on each book update: FeaturePipe computes same features → Inference runs model → strategies receive `book` + `features` + `ml_score`.
+
+The single source of truth for the full hybrid system is Crank’s [docs/ML_QUANT_ROADMAP.md](https://github.com/madmansn0w/crank/blob/main/docs/ML_QUANT_ROADMAP.md).
+
+---
+
+## 1. Snapshot schema (shared)
+
+Used by both Mentat (data loading) and Crank (backtest `BacktestEngine::load_data`).
+
+| Column       | Type        | Description                          |
+|-------------|-------------|--------------------------------------|
+| `timestamp` | UInt64      | Unix timestamp (ms or s, be consistent). |
+| `bid_prices`| List<Float64>| Bid prices, best first (descending).  |
+| `bid_qtys`  | List<Float64>| Bid quantities, same order as prices. |
+| `ask_prices`| List<Float64>| Ask prices, best first (ascending).  |
+| `ask_qtys`  | List<Float64>| Ask quantities, same order as prices. |
+
+- Crank reference: `src/backtest_engine.rs` — `load_data`, `HistoricalSnapshot`.
+- Mentat: implement loader in `src/` that reads this schema; use same column names and types for any Parquet you produce so Crank can read it.
+
+---
+
+## 2. Feature vector contract
+
+- **Owner:** Mentat defines the feature list, formulas, order, and types (e.g. all f64).
+- **Artifact:** Feature config file (e.g. JSON/TOML) with: ordered feature names, types, optional normalization (mean/std or min/max), window lengths.
+- **Crank:** FeaturePipe in Crank must produce a vector in the **exact same order** and use the same formulas so live features match training.
+- **Mentat:** Implement feature computation in `src/features/`; export the schema and any normalization params in the feature config consumed by Crank.
+
+Document any formulas that Crank must mirror (e.g. imbalance = (bid_vol - ask_vol) / (bid_vol + ask_vol) at best bid/ask, spread, depth sums). Crank’s order book already has `imbalance()` in `src/order_book.rs`; multi-level or windowed features must be defined here and replicated there.
+
+---
+
+## 3. Model contract (ONNX)
+
+- **Format:** ONNX.
+- **Input:** Document tensor name and shape (e.g. `float_input`, shape `[1, num_features]`). Feature order must match the feature vector contract.
+- **Output:** Document tensor name and meaning (e.g. single score in `[1, 1]`, or three logits for buy/hold/sell in `[1, 3]`). Document how Crank should interpret it (e.g. threshold above 0.5 → buy, below 0.5 → sell).
+- **Preprocessing:** Any normalization applied before calling the model must be documented (and applied in Crank before inference).
+
+Mentat exports the `.onnx` file and a short doc (or section in feature config) describing input name/shape, output name/shape, and signal thresholds. Crank’s inference layer uses this to load the model and map output to strategy signals.
+
+---
+
+## 4. Artifacts to deliver to Crank
+
+1. **Trained model:** `*.onnx`
+2. **Feature config:** Feature names, order, types, normalization params (file path or embedded in config).
+3. **Short doc:** Labeling rule, train/val/test periods, thresholds for converting model output to buy/sell/none.
+
+Crank does not run training or research code; it only loads these artifacts and runs inference.
+
+---
+
+## 5. Backtest parity
+
+Crank’s backtest engine will run the same pipeline (FeaturePipe + Inference) on the same Parquet data. For a given snapshot stream and model, Mentat’s backtest metrics (PnL, Sharpe, Sortino, drawdown) should align with Crank’s backtest once FeaturePipe and inference match the feature config and ONNX contract. Use this to validate that Crank’s implementation is correct.

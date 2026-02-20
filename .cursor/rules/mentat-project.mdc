@@ -1,0 +1,14 @@
+---
+description: Mentat is the Research Application for Crank; produce ONNX and feature config for Crank's inference layer.
+alwaysApply: true
+---
+
+# Mentat Project Context
+
+- **Mentat** is the Research Application for the [Crank](https://github.com/madmansn0w/crank) crypto trading framework. It does **not** run in the live trading loop.
+- **Scope:** Data ingestion (Parquet), feature engineering, training, validation, backtesting of ML strategies, and export of ONNX models + feature config. Crank consumes these artifacts for inference.
+- **Language:** Python. Use type hints and docstrings; prefer standard library and common scientific stack (e.g. pandas, numpy, pyarrow for Parquet; sklearn or PyTorch for models; onnx/onnxruntime for export).
+- **Data contracts:** Follow `docs/DATA_CONTRACTS.md` (snapshot schema, feature vector, model I/O). The Parquet schema must match Crank's `BacktestEngine::load_data` (timestamp, bid_prices, bid_qtys, ask_prices, ask_qtys).
+- **Artifacts for Crank:** (1) Trained model in ONNX format, (2) feature config (names, order, normalization) so Crank's FeaturePipe can reproduce the same feature vector, (3) short doc with labeling rule and signal thresholds.
+- **Backtest metrics:** Align with Crank's `BacktestResult` (PnL, Sharpe, Sortino, max drawdown, win rate) so results can be compared when Crank runs the same model on the same data.
+- **Roadmap:** Implementation checklist is in `ROADMAP.md`. Full hybrid system spec is in Crank's repo: `docs/ML_QUANT_ROADMAP.md`.
