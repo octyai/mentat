@@ -400,6 +400,11 @@ def main() -> int:
         action="store_true",
         help="When --write-data-manifest, add file checksums (slower for large files).",
     )
+    parser.add_argument(
+        "--backtest-scenarios",
+        metavar="NAMES",
+        help="Comma-separated scenario names for stress-test (e.g. high_slippage,low_liquidity); results in short doc.",
+    )
     # Subcommands: list-models, run-backtest-only (no subcommand = run pipeline).
     subparsers.add_parser("list-models", help="List exported models (ONNX + config + doc) in output directory.")
     vp = subparsers.add_parser("validate-bundle", help="Validate a model bundle: ONNX + feature config + short doc exist and shapes/inference OK.")
@@ -494,6 +499,8 @@ def main() -> int:
             config.write_data_manifest = True
         if getattr(args, "include_data_checksums", False):
             config.include_data_checksums = True
+        if getattr(args, "backtest_scenarios", None):
+            config.backtest_scenarios = [s.strip() for s in args.backtest_scenarios.split(",") if s.strip()]
         if args.train_ratio != 0.7:
             config.train_ratio = args.train_ratio
         if args.val_ratio != 0.15:
@@ -559,6 +566,7 @@ def main() -> int:
             model_version=args.model_version,
             write_data_manifest=getattr(args, "write_data_manifest", False),
             include_data_checksums=getattr(args, "include_data_checksums", False),
+            backtest_scenarios=[s.strip() for s in args.backtest_scenarios.split(",") if s.strip()] if getattr(args, "backtest_scenarios", None) else None,
         )
     try:
         result = run_pipeline(config)

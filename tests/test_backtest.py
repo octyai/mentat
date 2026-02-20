@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from mentat.backtest import run_backtest, BacktestConfig, BacktestResult
+from mentat.backtest.scenarios import BACKTEST_SCENARIOS, apply_scenario
 
 
 def _dummy_df(n: int = 5) -> pd.DataFrame:
@@ -15,6 +16,17 @@ def _dummy_df(n: int = 5) -> pd.DataFrame:
         "ask_prices": [[101.0 + i * 0.01] for i in range(n)],
         "ask_qtys": [[1.0] * 1] * n,
     })
+
+
+def test_apply_scenario_overrides_config() -> None:
+    """apply_scenario returns config with scenario overrides (e.g. high_slippage)."""
+    base = BacktestConfig(slippage_bps=0.0, taker_fee_bps=10.0)
+    out = apply_scenario(base, "high_slippage")
+    assert out.slippage_bps == 50.0
+    assert out.taker_fee_bps == 15.0
+    # Unknown scenario returns base unchanged
+    out2 = apply_scenario(base, "unknown")
+    assert out2.slippage_bps == base.slippage_bps
 
 
 def test_backtest_result_has_all_crank_fields() -> None:

@@ -67,6 +67,8 @@ class PipelineConfig:
     # Backtest validation gate (optional): skip export if backtest fails thresholds.
     min_sharpe_for_export: Optional[float] = None  # e.g. 0.5; if set, require backtest Sharpe >= this.
     max_drawdown_pct_for_export: Optional[float] = None  # e.g. 20.0 = 20% max DD allowed; if set, require DD% <= this.
+    # Optional stress-test scenarios: run backtest with preset params (e.g. high_slippage) and report in short doc.
+    backtest_scenarios: Optional[list[str]] = None  # e.g. ["high_slippage", "low_liquidity"]; see backtest.scenarios.BACKTEST_SCENARIOS.
 
     # Features: if set, use this subset (order preserved) for train/backtest/export; must be subset of default feature_names().
     feature_names_override: Optional[list[str]] = None
@@ -274,6 +276,23 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
                 f"exceeds allowed {config.max_drawdown_pct_for_export}%. Refusing to export."
             )
 
+    # Optional stress-test scenarios: run backtest with preset params and collect for short doc.
+    scenario_results: list[tuple[str, BacktestResult]] = []
+    if config.backtest_scenarios:
+        from mentat.backtest.scenarios import apply_scenario
+        for name in config.backtest_scenarios:
+            scenario_cfg = apply_scenario(backtest_cfg, name)
+            scenario_result = run_backtest(
+                test_df,
+                train_result.model,
+                config=scenario_cfg,
+                buy_threshold=config.buy_threshold,
+                sell_threshold=config.sell_threshold,
+                scaler=train_result.scaler,
+                feature_indices=feature_indices,
+            )
+            scenario_results.append((name, scenario_result))
+
     # 7. Export
     out_dir = Path(config.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -341,6 +360,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         feature_importance=importance,
         model_version=config.model_version,
         position_sizing=position_sizing_desc,
+        backtest_scenarios=scenario_results if scenario_results else None,
     )
     # Optional manifest for Crank Control ML panel (version, created_at).
     if config.model_version:

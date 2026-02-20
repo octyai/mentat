@@ -22,6 +22,7 @@ def write_short_doc(
     feature_importance: Optional[dict[str, float]] = None,
     model_version: Optional[str] = None,
     position_sizing: Optional[str] = None,
+    backtest_scenarios: Optional[list[tuple[str, Any]]] = None,
 ) -> None:
     """Write short doc for Crank: labeling rule, periods, thresholds. Part of export artifacts.
 
@@ -38,6 +39,7 @@ def write_short_doc(
         feature_importance: Optional dict feature_name -> importance (e.g. from |coef_|); adds a section.
         model_version: Optional version tag (semver or run id) for registry; adds a Version section.
         position_sizing: Optional description of position sizing (e.g. "fixed_fraction 10% of equity"); when set, adds a Position sizing section.
+        backtest_scenarios: Optional list of (scenario_name, BacktestResult) for stress-test runs; adds a Backtest scenarios section.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -72,6 +74,11 @@ def write_short_doc(
             position_sizing,
             "",
         ])
+    if backtest_scenarios:
+        lines.append("## Backtest scenarios (stress-test)")
+        for name, res in backtest_scenarios:
+            lines.append(f"- {name}: Sharpe={getattr(res, 'sharpe_ratio', 0):.4f}, net_pnl={getattr(res, 'net_pnl', 0):.2f}, max_dd={getattr(res, 'max_drawdown', 0):.2f}")
+        lines.append("")
     if model_doc:
         lines.extend([
             "## Model contract (ONNX)",

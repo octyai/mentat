@@ -128,6 +128,26 @@ def test_run_pipeline_writes_data_manifest(tmp_path: pytest.TempPathFactory) -> 
     assert manifest.get("data_path") == str(parquet_path.resolve())
 
 
+def test_run_pipeline_backtest_scenarios(tmp_path: pytest.TempPathFactory) -> None:
+    """When backtest_scenarios is set, pipeline runs stress-test and adds section to short doc."""
+    parquet_path = tmp_path / "data.parquet"
+    _make_synthetic_parquet(str(parquet_path), n_rows=200)
+    out_dir = tmp_path / "models"
+    config = PipelineConfig(
+        data_path=parquet_path,
+        output_dir=out_dir,
+        model_name="scenario_model",
+        min_train=30,
+        min_val=10,
+        min_test=10,
+        backtest_scenarios=["high_slippage"],
+    )
+    result = run_pipeline(config)
+    doc_text = result.short_doc_path.read_text()
+    assert "## Backtest scenarios" in doc_text
+    assert "high_slippage" in doc_text
+
+
 def test_run_pipeline_backtest_gate_raises(tmp_path: pytest.TempPathFactory) -> None:
     """When min_sharpe_for_export is set and backtest Sharpe is below it, pipeline raises."""
     parquet_path = tmp_path / "data.parquet"

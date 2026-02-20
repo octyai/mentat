@@ -96,7 +96,7 @@ Optional extensions; canonical checklist below. See [docs/FUTURE_OUTLOOK.md](doc
 - [x] Position sizing: configurable size per trade (fixed or fixed_fraction of equity); document in short doc when non-constant; BacktestConfig and CLI support.
 - [ ] Multi-symbol backtest: run backtest across symbols; aggregate or per-symbol metrics; optional artifact for Crank Control.
 - [x] Equity curve export: option to write equity curve (and optional trade list) to JSON/CSV for Backtest Lab or plotting.
-- [ ] Backtest scenarios: preset or configurable scenarios (e.g. high slippage, low liquidity) for stress-test before export.
+- [x] Backtest scenarios: preset scenarios (high_slippage, low_liquidity) for stress-test; pipeline/CLI `backtest_scenarios`; results in short doc.
 
 ### Export and artifacts
 
