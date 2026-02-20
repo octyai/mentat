@@ -1,0 +1,12 @@
+---
+description: Align Mentat with Crank's requirements; data contracts, artifacts, backtest parity.
+alwaysApply: true
+---
+
+# Crank alignment
+
+- **Data contracts:** Parquet schema must match Crank's `BacktestEngine::load_data`: columns `timestamp` (UInt64), `bid_prices`, `bid_qtys`, `ask_prices`, `ask_qtys` (List&lt;Float64&gt;). Do not rename or change types. Reference: `docs/DATA_CONTRACTS.md` and Crank repo `src/backtest_engine.rs`.
+- **Feature vector:** Feature names, order, and formulas must be documented so Crank's FeaturePipe can reproduce the same vector. Emit a feature config artifact (names, order, normalization). For any formula (e.g. imbalance), ensure it matches Crank where it exists (e.g. `OrderBook::imbalance()` in `src/order_book.rs`: (bid_vol - ask_vol) / (bid_vol + ask_vol)).
+- **Backtest metrics:** Mentat's backtest must report the same metrics as Crank's `BacktestResult`: total_pnl, total_fees, net_pnl, max_drawdown, num_trades, win_rate, sharpe_ratio, sortino_ratio, final_equity. Same definitions so Crank and Mentat can be compared on the same data/model.
+- **Artifacts for Crank:** Every export must include (1) ONNX model with documented input/output names and shapes, (2) feature config (names, order, normalization), (3) short doc (labeling rule, thresholds). Before considering "done," verify these three are present and documented.
+- **When in doubt:** Prefer Crank's repo as source of truth for schema and behavior; refer to `~/github.com/crank` (or Crank's `docs/ML_QUANT_ROADMAP.md` and `src/backtest_engine.rs`).

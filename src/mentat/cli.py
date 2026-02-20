@@ -1,0 +1,125 @@
+# CLI entry point: run pipeline from the command line.
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+
+def main() -> int:
+    """Run the Mentat pipeline from the command line. Returns 0 on success, 1 on error."""
+    parser = argparse.ArgumentParser(
+        description="Mentat — Research application for Crank. Run the full pipeline: load Parquet → features → label → split → train → backtest → export.",
+    )
+    parser.add_argument(
+        "--data",
+        required=True,
+        metavar="PATH",
+        help="Path to Parquet file or directory of Parquet files.",
+    )
+    parser.add_argument(
+        "--from-dir",
+        action="store_true",
+        help="Treat --data as a directory and load all *.parquet files.",
+    )
+    parser.add_argument(
+        "--output",
+        default="models",
+        metavar="DIR",
+        help="Output directory for ONNX, feature config, and short doc (default: models).",
+    )
+    parser.add_argument(
+        "--model-name",
+        default="model",
+        metavar="NAME",
+        help="Base name for exported artifacts (default: model).",
+    )
+    parser.add_argument(
+        "--train-ratio",
+        type=float,
+        default=0.7,
+        help="Fraction of data for training (default: 0.7).",
+    )
+    parser.add_argument(
+        "--val-ratio",
+        type=float,
+        default=0.15,
+        help="Fraction for validation (default: 0.15).",
+    )
+    parser.add_argument(
+        "--test-ratio",
+        type=float,
+        default=0.15,
+        help="Fraction for test/backtest (default: 0.15).",
+    )
+    parser.add_argument(
+        "--min-train",
+        type=int,
+        default=100,
+        help="Minimum training rows (default: 100).",
+    )
+    parser.add_argument(
+        "--min-val",
+        type=int,
+        default=20,
+        help="Minimum validation rows (default: 20).",
+    )
+    parser.add_argument(
+        "--min-test",
+        type=int,
+        default=20,
+        help="Minimum test rows (default: 20).",
+    )
+    parser.add_argument(
+        "--forward-steps",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Forward return horizon for labeling (default: 1).",
+    )
+    parser.add_argument(
+        "--min-sharpe",
+        type=float,
+        default=None,
+        metavar="R",
+        help="Minimum backtest Sharpe to allow export (optional).",
+    )
+    parser.add_argument(
+        "--max-drawdown-pct",
+        type=float,
+        default=None,
+        metavar="PCT",
+        help="Maximum allowed backtest drawdown %% to allow export (optional).",
+    )
+    args = parser.parse_args()
+
+    from mentat.pipeline import run_pipeline, PipelineConfig
+
+    config = PipelineConfig(
+        data_path=Path(args.data),
+        from_directory=args.from_dir,
+        output_dir=Path(args.output),
+        model_name=args.model_name,
+        train_ratio=args.train_ratio,
+        val_ratio=args.val_ratio,
+        test_ratio=args.test_ratio,
+        min_train=args.min_train,
+        min_val=args.min_val,
+        min_test=args.min_test,
+        forward_n_steps=args.forward_steps,
+        min_sharpe_for_export=args.min_sharpe,
+        max_drawdown_pct_for_export=args.max_drawdown_pct,
+    )
+    try:
+        result = run_pipeline(config)
+    except (ValueError, FileNotFoundError, NotADirectoryError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    print(f"Exported: {result.onnx_path}, {result.feature_config_path}, {result.short_doc_path}")
+    print(f"Backtest: Sharpe={result.backtest_result.sharpe_ratio:.4f}, net_pnl={result.backtest_result.net_pnl:.2f}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,243 @@
+# End-to-end pipeline: load Parquet -> features -> label -> split -> train -> backtest -> export.
+# Produces ONNX + feature config + short doc for Crank.
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+import pandas as pd
+
+from mentat.backtest import run_backtest, BacktestConfig, BacktestResult
+from mentat.export import export_sklearn_to_onnx, write_short_doc
+from mentat.export.onnx_export import ModelDoc
+from mentat.features import export_feature_config, feature_names
+from mentat.features.pipeline import compute_features_batch
+from mentat.labeling import compute_forward_returns, label_direction, time_split
+from mentat.loaders import load_snapshots, load_snapshots_from_directory
+from mentat.training import train_classifier, TrainResult
+
+
+@dataclass
+class PipelineConfig:
+    """Configuration for the end-to-end pipeline."""
+
+    # Data
+    data_path: str | Path
+    from_directory: bool = False
+    time_min_ms: Optional[int] = None
+    time_max_ms: Optional[int] = None
+    symbol: Optional[str] = None
+
+    # Labeling
+    forward_n_steps: int = 1
+    label_threshold: float = 0.0
+
+    # Split
+    train_ratio: float = 0.7
+    val_ratio: float = 0.15
+    test_ratio: float = 0.15
+    min_train: int = 100
+    min_val: int = 20
+    min_test: int = 20
+
+    # Training
+    scale: bool = True
+    C: float = 1.0
+    max_iter: int = 1000
+    random_state: int = 42
+
+    # Backtest
+    buy_threshold: float = 0.0
+    sell_threshold: float = 0.0
+    backtest_size: float = 1.0
+    taker_fee_bps: float = 10.0
+
+    # Backtest validation gate (optional): skip export if backtest fails thresholds.
+    min_sharpe_for_export: Optional[float] = None  # e.g. 0.5; if set, require backtest Sharpe >= this.
+    max_drawdown_pct_for_export: Optional[float] = None  # e.g. 20.0 = 20% max DD allowed; if set, require DD% <= this.
+
+    # Export
+    output_dir: str | Path = "models"
+    model_name: str = "model"
+    labeling_rule_doc: str = "Forward return over N snapshots; direction label (1 / -1) with threshold."
+
+
+@dataclass
+class PipelineResult:
+    """Result of running the pipeline; includes all artifacts and metrics."""
+
+    train_result: TrainResult
+    backtest_result: BacktestResult
+    test_time_range: tuple[int, int]
+    onnx_path: Path
+    feature_config_path: Path
+    short_doc_path: Path
+    model_doc: ModelDoc
+
+
+def run_pipeline(config: PipelineConfig) -> PipelineResult:
+    """Run the full pipeline: load -> features -> label -> split -> train -> backtest -> export.
+
+    Reads data from config.data_path (file or directory), splits by time, trains a classifier,
+    runs backtest on the test set, and writes ONNX + feature config + short doc to config.output_dir.
+
+    Args:
+        config: PipelineConfig with data path, labeling/split/training/backtest/export options.
+
+    Returns:
+        PipelineResult with train/backtest results and paths to emitted artifacts.
+
+    Raises:
+        ValueError: If data is too small for the requested splits or no valid labels.
+    """
+    # 1. Load data
+    if config.from_directory:
+        df = load_snapshots_from_directory(
+            config.data_path,
+            time_min_ms=config.time_min_ms,
+            time_max_ms=config.time_max_ms,
+            symbol=config.symbol,
+        )
+    else:
+        df = load_snapshots(
+            config.data_path,
+            time_min_ms=config.time_min_ms,
+            time_max_ms=config.time_max_ms,
+            symbol=config.symbol,
+        )
+    df = df.sort_values("timestamp").reset_index(drop=True)
+
+    # 2. Labels
+    fwd = compute_forward_returns(df, n_steps=config.forward_n_steps)
+    labels = label_direction(fwd, threshold=config.label_threshold)
+    df = df.assign(forward_return=fwd, label=labels)
+
+    # 3. Features (batch)
+    X = compute_features_batch(df)
+    y = df["label"].values.astype(np.float64)
+    # Drop rows with no label for training
+    valid = ~np.isnan(y)
+    X_valid = np.nan_to_num(X[valid], nan=0.0)
+    y_valid = y[valid]
+    if len(y_valid) < config.min_train + config.min_val + config.min_test:
+        raise ValueError(
+            f"Not enough labeled rows: {len(y_valid)} (need at least "
+            f"{config.min_train + config.min_val + config.min_test})"
+        )
+
+    # 4. Time split (contiguous by row order)
+    splits = time_split(
+        df,
+        train_ratio=config.train_ratio,
+        val_ratio=config.val_ratio,
+        test_ratio=config.test_ratio,
+        min_train=config.min_train,
+        min_val=config.min_val,
+        min_test=config.min_test,
+    )
+    n_train = len(splits.train)
+    n_val = len(splits.val)
+    train_slice = slice(0, n_train)
+    val_slice = slice(n_train, n_train + n_val)
+
+    # Training/val use only rows with valid labels
+    train_mask = np.zeros(len(df), dtype=bool)
+    train_mask[train_slice] = True
+    train_mask &= valid
+    val_mask = np.zeros(len(df), dtype=bool)
+    val_mask[val_slice] = True
+    val_mask &= valid
+    X_train = np.nan_to_num(X[train_mask], nan=0.0)
+    y_train = y[train_mask]
+    X_val = np.nan_to_num(X[val_mask], nan=0.0)
+    y_val = y[val_mask]
+    if len(y_train) < 2 or len(y_val) < 1:
+        raise ValueError("Train or validation set too small after filtering labeled rows.")
+
+    # 5. Train
+    names = feature_names()
+    train_result = train_classifier(
+        X_train,
+        y_train,
+        X_val,
+        y_val,
+        feature_names=names,
+        train_time_range=splits.train_time_range,
+        val_time_range=splits.val_time_range,
+        scale=config.scale,
+        C=config.C,
+        max_iter=config.max_iter,
+        random_state=config.random_state,
+    )
+
+    # 6. Backtest on test set
+    test_df = splits.test
+    backtest_cfg = BacktestConfig(
+        size=config.backtest_size,
+        taker_fee_bps=config.taker_fee_bps,
+    )
+    backtest_result = run_backtest(
+        test_df,
+        train_result.model,
+        config=backtest_cfg,
+        buy_threshold=config.buy_threshold,
+        sell_threshold=config.sell_threshold,
+        scaler=train_result.scaler,
+    )
+
+    # 6b. Backtest validation gate (optional): require min Sharpe and/or max drawdown before export.
+    if config.min_sharpe_for_export is not None and backtest_result.sharpe_ratio < config.min_sharpe_for_export:
+        raise ValueError(
+            f"Backtest validation failed: Sharpe {backtest_result.sharpe_ratio:.4f} "
+            f"below minimum {config.min_sharpe_for_export}. Refusing to export."
+        )
+    if config.max_drawdown_pct_for_export is not None:
+        dd_pct = (backtest_result.max_drawdown / backtest_cfg.starting_equity) * 100.0
+        if dd_pct > config.max_drawdown_pct_for_export:
+            raise ValueError(
+                f"Backtest validation failed: max drawdown {dd_pct:.2f}% "
+                f"exceeds allowed {config.max_drawdown_pct_for_export}%. Refusing to export."
+            )
+
+    # 7. Export
+    out_dir = Path(config.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    onnx_path = out_dir / f"{config.model_name}.onnx"
+    model_doc = export_sklearn_to_onnx(
+        train_result.model,
+        num_features=len(names),
+        path=onnx_path,
+    )
+    feature_config_path = out_dir / f"{config.model_name}_feature_config.json"
+    export_feature_config(feature_config_path)
+    short_doc_path = out_dir / f"{config.model_name}_short_doc.md"
+    write_short_doc(
+        short_doc_path,
+        labeling_rule=config.labeling_rule_doc,
+        train_time_range=splits.train_time_range,
+        val_time_range=splits.val_time_range,
+        test_time_range=splits.test_time_range,
+        buy_threshold=config.buy_threshold,
+        sell_threshold=config.sell_threshold,
+        model_doc=model_doc,
+        extra={
+            "forward_n_steps": config.forward_n_steps,
+            "label_threshold": config.label_threshold,
+            "val_accuracy": train_result.val_accuracy,
+            "backtest_sharpe": backtest_result.sharpe_ratio,
+            "backtest_net_pnl": backtest_result.net_pnl,
+        },
+    )
+
+    return PipelineResult(
+        train_result=train_result,
+        backtest_result=backtest_result,
+        test_time_range=splits.test_time_range,
+        onnx_path=onnx_path,
+        feature_config_path=feature_config_path,
+        short_doc_path=short_doc_path,
+        model_doc=model_doc,
+    )

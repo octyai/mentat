@@ -8,41 +8,41 @@ This roadmap is the **Research Application** track of the hybrid ML/quant system
 
 ### 1. Data & schema
 
-- [ ] Define and document snapshot schema (Parquet) shared with Crank.
+- [x] Define and document snapshot schema (Parquet) shared with Crank.
   - Columns: `timestamp` (UInt64), `bid_prices`, `bid_qtys`, `ask_prices`, `ask_qtys` (list of float).
   - See [docs/DATA_CONTRACTS.md](docs/DATA_CONTRACTS.md) and Crank’s `BacktestEngine::load_data`.
-- [ ] Implement loader for Parquet snapshots (single file or directory); support multiple symbols and time ranges for train/val/test splits.
+- [x] Implement loader for Parquet snapshots (single file or directory); support multiple symbols and time ranges for train/val/test splits.
 - [ ] Optional: consume live or replay data from Crank (e.g. Crank writes snapshots to file/queue).
 
 ### 2. Feature engineering
 
-- [ ] Implement feature engineering pipeline: feature list, formulas, window lengths.
-- [ ] Document feature vector schema (names, types, order) so Crank’s FeaturePipe can mirror it.
-- [ ] Emit feature config artifact (e.g. JSON/TOML) with names, order, and normalization params for Crank.
+- [x] Implement feature engineering pipeline: feature list, formulas, window lengths.
+- [x] Document feature vector schema (names, types, order) so Crank’s FeaturePipe can mirror it.
+- [x] Emit feature config artifact (e.g. JSON/TOML) with names, order, and normalization params for Crank.
 
 ### 3. Labeling & train/val/test
 
-- [ ] Implement labeling rule (e.g. forward return over N steps or N seconds).
-- [ ] Document train/validation/test split policy and minimum sample counts; avoid look-ahead.
-- [ ] Optional: walk-forward or rolling validation to align with backtest.
+- [x] Implement labeling rule (e.g. forward return over N steps or N seconds).
+- [x] Document train/validation/test split policy and minimum sample counts; avoid look-ahead.
+- [x] Optional: walk-forward or rolling validation to align with backtest (`mentat.labeling.walk_forward_splits`).
 
 ### 4. Training & validation
 
-- [ ] Train at least one model (e.g. classifier for direction or regressor for score).
-- [ ] Validate with proper metrics; document hyperparameters and data periods.
+- [x] Train at least one model (e.g. classifier for direction or regressor for score).
+- [x] Validate with proper metrics; document hyperparameters and data periods.
 
 ### 5. Backtesting
 
-- [ ] Run backtests: at each snapshot, compute features → model inference → map output to signal (e.g. threshold on score → buy/sell/none).
-- [ ] Compute PnL, Sharpe, Sortino, max drawdown, win rate (same metrics as Crank’s `BacktestResult`).
-- [ ] Validate that the ML strategy is profitable and robust before exporting.
+- [x] Run backtests: at each snapshot, compute features → model inference → map output to signal (e.g. threshold on score → buy/sell/none).
+- [x] Compute PnL, Sharpe, Sortino, max drawdown, win rate (same metrics as Crank’s `BacktestResult`).
+- [x] Validate that the ML strategy is profitable and robust before exporting (optional `min_sharpe_for_export` / `max_drawdown_pct_for_export` in pipeline; CLI `--min-sharpe`, `--max-drawdown-pct`).
 
 ### 6. Model export & artifacts
 
-- [ ] Export model to ONNX; document input tensor shape/name and output shape/meaning.
-- [ ] Document preprocessing (normalization, feature order) so Crank’s inference matches.
-- [ ] Produce feature config artifact (names, order, normalization) for Crank.
-- [ ] Write short doc: labeling rule, train/val/test periods, thresholds used to convert model output to signals.
+- [x] Export model to ONNX; document input tensor shape/name and output shape/meaning.
+- [x] Document preprocessing (normalization, feature order) so Crank’s inference matches.
+- [x] Produce feature config artifact (names, order, normalization) for Crank.
+- [x] Write short doc: labeling rule, train/val/test periods, thresholds used to convert model output to signals.
 
 ---
 

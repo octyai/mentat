@@ -31,8 +31,9 @@ See [docs/CRANK_INTEGRATION.md](docs/CRANK_INTEGRATION.md) for data contracts (s
 - `data/` — Parquet datasets (gitignored by default; add sample or schema docs).
 - `models/` — Exported ONNX models and feature configs (gitignored; document naming).
 - `notebooks/` — Jupyter notebooks for exploration and experiments.
-- `src/` — Python package: data loaders, feature pipeline, training, backtest, export.
+- `src/mentat/` — Python package: `loaders`, `features`, `labeling`, `training`, `backtest`, `export`.
 - `docs/` — Data contracts, Crank integration, and references.
+- `tests/` — Unit and integration tests; fixtures in `tests/fixtures/`.
 
 ---
 
@@ -41,20 +42,25 @@ See [docs/CRANK_INTEGRATION.md](docs/CRANK_INTEGRATION.md) for data contracts (s
 ```bash
 python -m venv .venv
 source .venv/bin/activate   # or .venv\Scripts\activate on Windows
-pip install -r requirements.txt
+pip install -e .
 ```
 
 Place Parquet files (from Crank’s pipeline or Binance-style exports) in `data/` or set paths in config/notebooks.
 
 ---
 
-## Usage (planned)
+## Usage
 
-- **Load data:** Use shared snapshot schema (see `docs/DATA_CONTRACTS.md`).
-- **Features:** Implement in `src/features/`; emit feature config for Crank.
-- **Train:** Script or notebook → train model → validate.
-- **Backtest:** Run ML strategy over snapshots; compare metrics to Crank’s `BacktestResult`.
-- **Export:** Save ONNX + feature config to `models/`; document in `models/README.md` or per-run doc.
+- **Load data:** `mentat.loaders.load_snapshots(path)` or `load_snapshots_from_directory(dir_path)` — schema matches Crank (see `docs/DATA_CONTRACTS.md`).
+- **Features:** `mentat.features.compute_features(row)`, `export_feature_config(path)` for Crank.
+- **Labeling / splits:** `mentat.labeling.compute_forward_returns`, `label_direction`, `time_split`.
+- **Train:** `mentat.training.train_classifier`; document hyperparameters and periods.
+- **Backtest:** `mentat.backtest.run_backtest(df, model, ...)` — metrics align with Crank’s `BacktestResult`.
+- **Export:** `mentat.export.export_sklearn_to_onnx`, `write_short_doc`; emit ONNX + feature config + short doc to `models/`.
+- **End-to-end:** `mentat.run_pipeline(mentat.PipelineConfig(data_path=..., output_dir=...))` runs load → features → label → split → train → backtest → export in one call.
+- **CLI:** `mentat --data path.parquet --output models [--model-name NAME] [--min-sharpe R] [--max-drawdown-pct PCT] ...` runs the same pipeline from the command line.
+- **Walk-forward:** `mentat.labeling.walk_forward_splits(df, n_folds=5)` yields (train_df, val_df, train_range, val_range) for expanding-window validation.
+- **Example:** `python examples/run_pipeline.py` runs the pipeline on synthetic data; see [examples/README.md](examples/README.md).
 
 ---
 

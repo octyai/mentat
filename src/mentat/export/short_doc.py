@@ -1,0 +1,69 @@
+# Short doc: labeling rule, train/val/test periods, signal thresholds for Crank.
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Optional
+
+from mentat.export.onnx_export import ModelDoc
+
+
+def write_short_doc(
+    path: str | Path,
+    *,
+    labeling_rule: str = "Forward return over N snapshots; direction label (1 / -1) with threshold.",
+    train_time_range: Optional[tuple[int, int]] = None,
+    val_time_range: Optional[tuple[int, int]] = None,
+    test_time_range: Optional[tuple[int, int]] = None,
+    buy_threshold: float = 0.0,
+    sell_threshold: float = 0.0,
+    model_doc: Optional[ModelDoc] = None,
+    extra: Optional[dict[str, Any]] = None,
+) -> None:
+    """Write short doc for Crank: labeling rule, periods, thresholds. Part of export artifacts.
+
+    Args:
+        path: Output file path (e.g. .md or .txt).
+        labeling_rule: Description of how labels were computed.
+        train_time_range: (min_ts, max_ts) for training data.
+        val_time_range: (min_ts, max_ts) for validation.
+        test_time_range: (min_ts, max_ts) for test (Crank backtest parity).
+        buy_threshold: Model score above this -> buy.
+        sell_threshold: Model score below this -> sell.
+        model_doc: Optional ModelDoc (input/output names and shapes).
+        extra: Optional key-value pairs to append.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "# Model short doc (for Crank)",
+        "",
+        "## Labeling rule",
+        labeling_rule,
+        "",
+        "## Train/val/test periods (timestamp ranges)",
+        f"- Train: {train_time_range or 'not set'}",
+        f"- Val:   {val_time_range or 'not set'}",
+        f"- Test:  {test_time_range or 'not set'}",
+        "",
+        "## Signal thresholds",
+        f"- Buy:  score > {buy_threshold}",
+        f"- Sell: score < {sell_threshold}",
+        "",
+    ]
+    if model_doc:
+        lines.extend([
+            "## Model contract (ONNX)",
+            f"- Input:  name={model_doc.input_name}, shape={model_doc.input_shape}",
+            f"- Output: name={model_doc.output_name}, shape={model_doc.output_shape}",
+            f"- Signal: {model_doc.signal_mapping}",
+            f"- Preprocessing: {model_doc.preprocessing}",
+            "",
+        ])
+    if extra:
+        lines.append("## Extra")
+        for k, v in extra.items():
+            lines.append(f"- {k}: {v}")
+        lines.append("")
+    with open(path, "w") as f:
+        f.write("\n".join(lines))

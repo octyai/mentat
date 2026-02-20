@@ -1,0 +1,78 @@
+# Backtest tests: result structure matches Crank BacktestResult; metrics computed.
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mentat.backtest import run_backtest, BacktestConfig, BacktestResult
+
+
+def _dummy_df(n: int = 5) -> pd.DataFrame:
+    return pd.DataFrame({
+        "timestamp": list(range(1000, 1000 + n)),
+        "bid_prices": [[100.0 - i * 0.01] for i in range(n)],
+        "bid_qtys": [[1.0] * 1] * n,
+        "ask_prices": [[101.0 + i * 0.01] for i in range(n)],
+        "ask_qtys": [[1.0] * 1] * n,
+    })
+
+
+def test_backtest_result_has_all_crank_fields() -> None:
+    """BacktestResult must have same fields as Crank for parity."""
+    df = _dummy_df(10)
+    # Model that always predicts 0 (no trades)
+    class NoTradeModel:
+        def predict(self, X):
+            return np.zeros(X.shape[0])
+    result = run_backtest(df, NoTradeModel(), config=BacktestConfig())
+    assert hasattr(result, "total_pnl")
+    assert hasattr(result, "total_fees")
+    assert hasattr(result, "net_pnl")
+    assert hasattr(result, "max_drawdown")
+    assert hasattr(result, "num_trades")
+    assert hasattr(result, "win_rate")
+    assert hasattr(result, "sharpe_ratio")
+    assert hasattr(result, "sortino_ratio")
+    assert hasattr(result, "final_equity")
+
+
+def test_backtest_no_trades() -> None:
+    class NoTradeModel:
+        def predict(self, X):
+            return np.zeros(X.shape[0])
+    df = _dummy_df(5)
+    result = run_backtest(df, NoTradeModel(), config=BacktestConfig())
+    assert result.num_trades == 0
+    assert result.total_pnl == 0.0
+    assert result.total_fees == 0.0
+    assert result.net_pnl == 0.0
+    assert result.final_equity == BacktestConfig().starting_equity
+    assert result.win_rate == 0.0
+
+
+def test_backtest_with_trades() -> None:
+    # Rows 0-3: bid_qtys > ask_qtys -> positive imbalance -> buy; rows 4-6: negative -> sell
+    df = pd.DataFrame({
+        "timestamp": list(range(1000, 1010)),
+        "bid_prices": [[100.0]] * 10,
+        "bid_qtys": [[2.0]] * 4 + [[0.5]] * 6,
+        "ask_prices": [[101.0]] * 10,
+        "ask_qtys": [[0.5]] * 4 + [[2.0]] * 6,
+    })
+    # Model: predict 0.5 when first feature (imbalance) > 0, else -0.5
+    class DummyModel:
+        def predict(self, X):
+            out = np.where(X[:, 0] > 0, 0.5, -0.5)
+            return out
+    result = run_backtest(
+        df,
+        DummyModel(),
+        config=BacktestConfig(size=0.5, taker_fee_bps=0),
+        buy_threshold=0.3,
+        sell_threshold=-0.3,
+    )
+    assert result.num_trades >= 1
+    assert result.final_equity == result.total_pnl - result.total_fees + BacktestConfig().starting_equity
+    assert result.net_pnl == result.total_pnl - result.total_fees
+    assert 0 <= result.win_rate <= 1
+    assert result.max_drawdown >= 0

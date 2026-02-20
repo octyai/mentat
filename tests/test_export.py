@@ -1,0 +1,57 @@
+# Export tests: ONNX load and run; output shape; feature config and short doc.
+
+import numpy as np
+import pytest
+
+from mentat.export import export_sklearn_to_onnx, ModelDoc, write_short_doc
+from mentat.features import feature_names
+
+
+def test_export_sklearn_to_onnx_and_run(tmp_path: pytest.TempPathFactory) -> None:
+    from sklearn.linear_model import LogisticRegression
+    n_features = len(feature_names())
+    clf = LogisticRegression()
+    X = np.random.randn(20, n_features).astype(np.float32)
+    y = np.array([1, -1] * 10)  # binary
+    clf.fit(X, y)
+    onnx_path = tmp_path / "model.onnx"
+    doc = export_sklearn_to_onnx(clf, num_features=n_features, path=onnx_path)
+    assert onnx_path.is_file()
+    assert doc.input_name == "float_input"
+    assert doc.input_shape == [1, n_features]
+
+    # Load with onnxruntime and run
+    import onnxruntime as rt
+    sess = rt.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    inp = sess.get_inputs()[0]
+    out_names = [o.name for o in sess.get_outputs()]
+    X_one = np.random.randn(1, n_features).astype(np.float32)
+    pred = sess.run(out_names, {inp.name: X_one})[0]
+    assert pred.shape[0] == 1
+    assert pred.ndim >= 1
+
+
+def test_write_short_doc(tmp_path: pytest.TempPathFactory) -> None:
+    path = tmp_path / "short_doc.md"
+    write_short_doc(
+        path,
+        labeling_rule="Forward return over 1 step; direction with threshold 0.005",
+        train_time_range=(1000, 2000),
+        test_time_range=(2001, 3000),
+        buy_threshold=0.0,
+        sell_threshold=0.0,
+        model_doc=ModelDoc(
+            input_name="float_input",
+            input_shape=[1, 4],
+            output_name="label",
+            output_shape=[1, 1],
+            signal_mapping="score > 0 -> buy",
+            preprocessing="StandardScaler; feature order: imbalance, spread_pct, bid_depth_5, ask_depth_5",
+        ),
+    )
+    assert path.is_file()
+    content = path.read_text()
+    assert "Labeling rule" in content
+    assert "Forward return" in content
+    assert "float_input" in content
+    assert "Train: (1000, 2000)" in content
