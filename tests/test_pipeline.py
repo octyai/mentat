@@ -147,6 +147,76 @@ def test_pipeline_exports_normalization_when_scaled(tmp_path: pytest.TempPathFac
         assert isinstance(norm[name]["std"], (int, float))
 
 
+def test_pipeline_no_normalization_when_not_scaled(tmp_path: pytest.TempPathFactory) -> None:
+    """When scale=False, feature config does not include normalization."""
+    parquet_path = tmp_path / "data.parquet"
+    _make_synthetic_parquet(str(parquet_path), n_rows=200)
+    config = PipelineConfig(
+        data_path=parquet_path,
+        output_dir=tmp_path / "out",
+        model_name="m",
+        min_train=30,
+        min_val=10,
+        min_test=10,
+        scale=False,
+    )
+    result = run_pipeline(config)
+    with open(result.feature_config_path) as f:
+        cfg = json.load(f)
+    assert "feature_names" in cfg
+    assert cfg.get("normalization") is None
+
+
+def test_pipeline_feature_names_override(tmp_path: pytest.TempPathFactory) -> None:
+    """When feature_names_override is set, pipeline trains and exports only that subset."""
+    parquet_path = tmp_path / "data.parquet"
+    _make_synthetic_parquet(str(parquet_path), n_rows=200)
+    config = PipelineConfig(
+        data_path=parquet_path,
+        output_dir=tmp_path / "out",
+        model_name="m",
+        min_train=30,
+        min_val=10,
+        min_test=10,
+        feature_names_override=["imbalance", "spread_pct"],
+    )
+    result = run_pipeline(config)
+    with open(result.feature_config_path) as f:
+        cfg = json.load(f)
+    assert cfg["feature_names"] == ["imbalance", "spread_pct"]
+    # ONNX input should have 2 features
+    import onnxruntime as ort
+    sess = ort.InferenceSession(str(result.onnx_path), providers=["CPUExecutionProvider"])
+    shape = sess.get_inputs()[0].shape
+    assert len(shape) == 2
+    assert shape[1] == 2, f"Expected 2 features in ONNX input, got {shape[1]}"
+
+
+def test_pipeline_regressor(tmp_path: pytest.TempPathFactory) -> None:
+    """Pipeline with model_type=regressor trains Ridge, exports ONNX and short doc with val_r2/val_mae."""
+    parquet_path = tmp_path / "data.parquet"
+    _make_synthetic_parquet(str(parquet_path), n_rows=200)
+    config = PipelineConfig(
+        data_path=parquet_path,
+        output_dir=tmp_path / "out",
+        model_name="m",
+        min_train=30,
+        min_val=10,
+        min_test=10,
+        model_type="regressor",
+        alpha=0.5,
+    )
+    result = run_pipeline(config)
+    assert result.train_result.model_type == "regressor"
+    assert result.train_result.val_r2 is not None
+    assert result.train_result.val_mae is not None
+    assert result.onnx_path.exists()
+    doc_text = result.short_doc_path.read_text()
+    assert "continuous score" in doc_text or "predicted forward return" in doc_text
+    assert "val_r2" in doc_text
+    assert "val_mae" in doc_text
+
+
 def test_backtest_parity_script(tmp_path: pytest.TempPathFactory) -> None:
     """backtest_parity_metrics.py runs with pipeline artifacts and writes JSON with BacktestResult fields."""
     parquet_path = tmp_path / "data.parquet"

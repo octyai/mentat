@@ -76,6 +76,44 @@ starting_equity = 50_000.0
     assert config.starting_equity == 50_000.0
 
 
+def test_load_config_feature_names(tmp_path: pytest.TempPathFactory) -> None:
+    """Config can set feature_names as array for feature subset."""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("""
+[pipeline]
+data_path = "data.parquet"
+feature_names = ["imbalance", "spread_pct"]
+""")
+    config = load_config(cfg_path)
+    assert config.feature_names_override == ["imbalance", "spread_pct"]
+
+
+def test_load_config_model_type_and_alpha(tmp_path: pytest.TempPathFactory) -> None:
+    """Config can set model_type regressor and alpha for Ridge."""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("""
+[pipeline]
+data_path = "data.parquet"
+model_type = "regressor"
+alpha = 0.5
+""")
+    config = load_config(cfg_path)
+    assert config.model_type == "regressor"
+    assert config.alpha == 0.5
+
+
+def test_load_config_invalid_model_type(tmp_path: pytest.TempPathFactory) -> None:
+    """Config with model_type other than classifier/regressor raises."""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("""
+[pipeline]
+data_path = "data.parquet"
+model_type = "forest"
+""")
+    with pytest.raises(ValueError, match="model_type"):
+        load_config(cfg_path)
+
+
 def test_load_config_missing_data_path(tmp_path: pytest.TempPathFactory) -> None:
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text("""

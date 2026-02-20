@@ -56,6 +56,16 @@ This roadmap is the **Research Application** track of the hybrid ML/quant system
 
 ---
 
+## Future (Mentat)
+
+Optional extensions to the research app; not required for Phase 2.
+
+- [x] **Parity testing guide:** Step-by-step doc for running Mentat backtest, then Crank backtest on the same data/model and comparing metrics. See [docs/PARITY_TESTING.md](docs/PARITY_TESTING.md).
+- [x] **Regressor support:** Train a regressor (e.g. predict forward return), export to ONNX; document output meaning for Crank (short doc: continuous score, val_r2/val_mae; DATA_CONTRACTS and signal thresholds).
+- [x] **Configurable feature list:** Pipeline/CLI/config support optional feature subset (`feature_names_override`, `--features`, TOML `feature_names`); export and backtest use the subset.
+
+---
+
 ## Phase 2: Crank integration (Crank repo)
 
 These items are implemented in Crank, not in Mentat. Kept here for context.

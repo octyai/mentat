@@ -12,6 +12,7 @@ from mentat.features.pipeline import FEATURE_NAMES, WINDOW_LENGTH
 def export_feature_config(
     path: str | Path,
     *,
+    feature_names_list: Optional[list[str]] = None,
     normalization: Optional[dict[str, dict[str, float]]] = None,
     window_length: int = WINDOW_LENGTH,
 ) -> None:
@@ -19,11 +20,13 @@ def export_feature_config(
 
     Args:
         path: Output file path (e.g. models/feature_config.json).
+        feature_names_list: Feature names and order to write; default is FEATURE_NAMES.
         normalization: Optional per-feature stats, e.g. {"imbalance": {"mean": 0, "std": 0.5}}.
         window_length: Number of snapshots used per feature vector (for Crank's buffer).
     """
+    names = feature_names_list if feature_names_list is not None else FEATURE_NAMES
     payload: dict[str, Any] = {
-        "feature_names": FEATURE_NAMES,
+        "feature_names": names,
         "window_length": window_length,
     }
     if normalization:

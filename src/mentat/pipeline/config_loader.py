@@ -43,6 +43,9 @@ def load_config(path: str | Path) -> PipelineConfig:
     data_path = path.parent / str(data_path)
     def get(key: str, default: Any = None) -> Any:
         return section.get(key, default)
+    model_type_val = str(get("model_type", "classifier"))
+    if model_type_val not in ("classifier", "regressor"):
+        raise ValueError(f"pipeline.model_type must be 'classifier' or 'regressor'; got {model_type_val!r}")
     return PipelineConfig(
         data_path=data_path,
         from_directory=bool(get("from_directory", False)),
@@ -58,10 +61,12 @@ def load_config(path: str | Path) -> PipelineConfig:
         min_val=int(get("min_val", 20)),
         min_test=int(get("min_test", 20)),
         min_samples_per_class=int(get("min_samples_per_class")) if get("min_samples_per_class") is not None else None,
+        model_type=model_type_val,
         scale=bool(get("scale", True)),
         C=float(get("C", 1.0)),
         max_iter=int(get("max_iter", 1000)),
         random_state=int(get("random_state", 42)),
+        alpha=float(get("alpha", 1.0)),
         buy_threshold=float(get("buy_threshold", 0.0)),
         sell_threshold=float(get("sell_threshold", 0.0)),
         backtest_size=float(get("backtest_size", 1.0)),
@@ -71,7 +76,17 @@ def load_config(path: str | Path) -> PipelineConfig:
         latency_snapshots=int(get("latency_snapshots", 0)),
         min_sharpe_for_export=float(get("min_sharpe_for_export")) if get("min_sharpe_for_export") is not None else None,
         max_drawdown_pct_for_export=float(get("max_drawdown_pct_for_export")) if get("max_drawdown_pct_for_export") is not None else None,
+        feature_names_override=_list_or_none(section.get("feature_names")),
         output_dir=Path(get("output_dir", "models")),
         model_name=str(get("model_name", "model")),
         labeling_rule_doc=str(get("labeling_rule_doc", "Forward return over N snapshots; direction label (1 / -1) with threshold.")),
     )
+
+
+def _list_or_none(val: Any) -> list[str] | None:
+    """Convert TOML array to list of strings, or return None if not present/invalid."""
+    if val is None:
+        return None
+    if isinstance(val, list):
+        return [str(x) for x in val]
+    return None

@@ -10,6 +10,9 @@ python examples/run_pipeline.py
 
 # Your own Parquet file
 python examples/run_pipeline.py --data path/to/snapshots.parquet --output my_models --model-name my_model
+
+# Regressor (train on forward return instead of direction label)
+mentat --data path/to/snapshots.parquet --output my_models --model-name my_reg --model-type regressor
 ```
 
 ## pipeline_config.toml
@@ -46,4 +49,4 @@ python examples/backtest_parity_metrics.py --data path.parquet --onnx model.onnx
 python examples/backtest_parity_metrics.py --data path.parquet --onnx model.onnx --feature-config feature_config.json --output metrics.json
 ```
 
-Optional: `--buy-threshold`, `--sell-threshold`, `--latency-snapshots`, `--starting-equity`, `--slippage-bps`, `--taker-fee-bps`, `--size`. Requires `onnxruntime`.
+For a full parity workflow, see [docs/PARITY_TESTING.md](../docs/PARITY_TESTING.md). Optional: `--buy-threshold`, `--sell-threshold`, `--latency-snapshots`, `--starting-equity`, `--slippage-bps`, `--taker-fee-bps`, `--size`. Requires `onnxruntime`.

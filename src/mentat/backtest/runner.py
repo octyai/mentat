@@ -74,6 +74,7 @@ def run_backtest(
     buy_threshold: float = 0.0,
     sell_threshold: float = 0.0,
     scaler: Optional[Any] = None,
+    feature_indices: Optional[list[int]] = None,
 ) -> BacktestResult:
     """Run ML backtest: at each snapshot compute features -> model -> signal -> fill -> PnL.
 
@@ -88,6 +89,8 @@ def run_backtest(
         buy_threshold: Score > this -> buy.
         sell_threshold: Score < this -> sell.
         scaler: Optional StandardScaler; transform features before predict.
+        feature_indices: Optional list of column indices into the full feature vector; when set,
+            only these columns are passed to the model (for pipelines that train on a subset).
 
     Returns:
         BacktestResult with same fields as Crank's BacktestResult.
@@ -164,6 +167,8 @@ def run_backtest(
 
         # 2) Model signal at this snapshot
         X = compute_features(row)
+        if feature_indices is not None:
+            X = X[feature_indices]
         X = np.nan_to_num(X, nan=0.0)
         if X.ndim == 1:
             X = X.reshape(1, -1)

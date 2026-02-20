@@ -124,6 +124,24 @@ def main() -> int:
         metavar="EQ",
         help="Backtest starting equity (default 100000).",
     )
+    parser.add_argument(
+        "--features",
+        metavar="NAMES",
+        help="Comma-separated feature subset (e.g. imbalance,spread_pct). Must be subset of default features.",
+    )
+    parser.add_argument(
+        "--model-type",
+        choices=["classifier", "regressor"],
+        default="classifier",
+        help="Train classifier (direction label) or regressor (forward return as target; default: classifier).",
+    )
+    parser.add_argument(
+        "--alpha",
+        type=float,
+        default=1.0,
+        metavar="A",
+        help="Ridge regularization when --model-type regressor (default 1.0).",
+    )
     args = parser.parse_args()
 
     from mentat.pipeline import run_pipeline, PipelineConfig
@@ -166,6 +184,12 @@ def main() -> int:
             config.slippage_bps = args.slippage_bps
         if args.starting_equity != 100_000.0:
             config.starting_equity = args.starting_equity
+        if args.features is not None:
+            config.feature_names_override = [s.strip() for s in args.features.split(",") if s.strip()]
+        if args.model_type != "classifier":
+            config.model_type = args.model_type
+        if args.alpha != 1.0:
+            config.alpha = args.alpha
     else:
         if args.data is None:
             parser.error("--data PATH is required when not using --config")
@@ -187,6 +211,9 @@ def main() -> int:
             latency_snapshots=args.latency_snapshots,
             slippage_bps=args.slippage_bps,
             starting_equity=args.starting_equity,
+            feature_names_override=([s.strip() for s in args.features.split(",") if s.strip()] if args.features else None),
+            model_type=args.model_type,
+            alpha=args.alpha,
         )
     try:
         result = run_pipeline(config)

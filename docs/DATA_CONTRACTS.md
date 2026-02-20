@@ -51,8 +51,8 @@ Crank will use this to build the FeaturePipe and to validate that inference inpu
 - **Format:** ONNX (e.g. opset 14 or higher for broad compatibility).
 - **Input:** One tensor, typically float32, shape `[1, num_features]`. Name and exact shape must be documented (e.g. `float_input`, `[1, 4]`).
 - **Output:** Document tensor name and shape, e.g.:
-  - Regression: `[1, 1]` — single score; document threshold (e.g. > 0 → buy, < 0 → sell).
-  - Classification: `[1, 3]` — logits or probs for e.g. sell/hold/buy; document which index is which and thresholds.
+  - **Regressor:** `[1, 1]` — single continuous score (e.g. predicted forward return). Crank uses the same thresholds as Mentat: score > buy_threshold → buy, score < sell_threshold → sell. The short doc includes val_r2/val_mae and states that the output is a continuous score.
+  - **Classifier:** `[1, 1]` or `[1, 3]` — class or logits; document threshold (e.g. > 0 → buy, < 0 → sell) or which index maps to sell/hold/buy.
 
 Mentat must document:
 - Input name and shape.

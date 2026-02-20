@@ -20,7 +20,12 @@ forward_n_steps = 1
 label_threshold = 0.0
 # min_samples_per_class = 10  # Optional: require at least N labels per class (1 and -1) or raise
 
-# Training
+# Features: optional subset (must be subset of default: imbalance, spread_pct, bid_depth_5, ask_depth_5)
+# feature_names = ["imbalance", "spread_pct"]
+
+# Training: classifier (direction label) or regressor (forward return as target)
+# model_type = "classifier"  # or "regressor"
+# alpha = 1.0  # Ridge regularization when model_type = "regressor"
 scale = true
 C = 1.0
 max_iter = 1000

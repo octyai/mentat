@@ -16,7 +16,7 @@ The single source of truth for the full hybrid system is Crank’s [docs/ML_QUAN
 ## How to produce artifacts for Crank
 
 - **Pipeline (Python):** `from mentat import run_pipeline, PipelineConfig; run_pipeline(PipelineConfig(data_path="data.parquet", output_dir="models", model_name="my_model"))` runs load → features → label → split → train → backtest → export. Optional `min_sharpe_for_export` / `max_drawdown_pct_for_export` refuse export if backtest fails thresholds.
-- **CLI:** `mentat --data path.parquet --output models [--model-name NAME] [--min-sharpe R] [--max-drawdown-pct PCT]` (or `python -m mentat ...`). Use `--from-dir` if `--data` is a directory of Parquet files. Optional: `--min-samples-per-class N`, `--latency-snapshots N`, `--slippage-bps`, `--starting-equity`.
+- **CLI:** `mentat --data path.parquet --output models [--model-name NAME] [--min-sharpe R] [--max-drawdown-pct PCT]` (or `python -m mentat ...`). Use `--from-dir` if `--data` is a directory of Parquet files. Optional: `--model-type regressor` (train on forward return; default classifier), `--alpha A` (Ridge when regressor), `--min-samples-per-class N`, `--latency-snapshots N`, `--slippage-bps`, `--starting-equity`, `--features imbalance,spread_pct` (feature subset).
 - **Config file:** `mentat --config path/to/config.toml` loads options from a TOML file (`[pipeline]` section). See `examples/pipeline_config.toml`. CLI flags override config.
 - **Checklist before handing off:** (1) `*.onnx` exists; (2) `*_feature_config.json` has same feature order as training; (3) `*_short_doc.md` documents labeling rule, periods, and signal thresholds; (4) optionally run `python examples/validate_export.py --onnx ... --feature-config ...` to verify ONNX and feature config shapes.
 - **Crank replay / live data:** If Crank writes Parquet with the same snapshot schema, Mentat can load it directly. See [CRANK_REPLAY.md](CRANK_REPLAY.md).
@@ -73,6 +73,8 @@ Crank does not run training or research code; it only loads these artifacts and 
 ---
 
 ## 5. Backtest parity
+
+See **[PARITY_TESTING.md](PARITY_TESTING.md)** for a step-by-step guide to running Mentat backtest, then Crank backtest on the same data/model and comparing metrics.
 
 Mentat's backtest supports `latency_snapshots` (fill N snapshots after the signal; 0 = same bar). Set it in pipeline config or via `--latency-snapshots N` to match Crank's fill delay when testing parity. To compare metrics: run `python examples/backtest_parity_metrics.py --data test.parquet --onnx model.onnx --feature-config feature_config.json --output mentat_metrics.json`, then run Crank's backtest on the same data/model and compare the JSON fields (e.g. `net_pnl`, `sharpe_ratio`, `num_trades`).
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 import numpy as np
 import pandas as pd
@@ -18,7 +18,7 @@ from mentat.features.pipeline import compute_features_batch
 from mentat.labeling import compute_forward_returns, label_direction, time_split
 from mentat.labeling.labels import minimum_samples_ok
 from mentat.loaders import load_snapshots, load_snapshots_from_directory
-from mentat.training import train_classifier, TrainResult
+from mentat.training import train_classifier, train_regressor, TrainResult
 
 
 @dataclass
@@ -46,10 +46,12 @@ class PipelineConfig:
     min_samples_per_class: Optional[int] = None  # If set, require at least this many labels per class (1/-1) or raise.
 
     # Training
+    model_type: Literal["classifier", "regressor"] = "classifier"  # Regressor uses forward return as y.
     scale: bool = True
     C: float = 1.0
     max_iter: int = 1000
     random_state: int = 42
+    alpha: float = 1.0  # Ridge regularization when model_type == "regressor"
 
     # Backtest
     buy_threshold: float = 0.0
@@ -63,6 +65,9 @@ class PipelineConfig:
     # Backtest validation gate (optional): skip export if backtest fails thresholds.
     min_sharpe_for_export: Optional[float] = None  # e.g. 0.5; if set, require backtest Sharpe >= this.
     max_drawdown_pct_for_export: Optional[float] = None  # e.g. 20.0 = 20% max DD allowed; if set, require DD% <= this.
+
+    # Features: if set, use this subset (order preserved) for train/backtest/export; must be subset of default feature_names().
+    feature_names_override: Optional[list[str]] = None
 
     # Export
     output_dir: str | Path = "models"
@@ -115,13 +120,31 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         )
     df = df.sort_values("timestamp").reset_index(drop=True)
 
-    # 2. Labels
+    # 2. Labels / target
     fwd = compute_forward_returns(df, n_steps=config.forward_n_steps)
-    labels = label_direction(fwd, threshold=config.label_threshold)
-    df = df.assign(forward_return=fwd, label=labels)
+    df = df.assign(forward_return=fwd)
+    if config.model_type == "classifier":
+        labels = label_direction(fwd, threshold=config.label_threshold)
+        df = df.assign(label=labels)
+        y_col = "label"
+    else:
+        # Regressor: use forward return as continuous target; no label column.
+        df = df.assign(label=fwd)  # reuse "label" for pipeline uniformity
+        y_col = "label"
 
     # 3. Features (batch)
+    all_names = feature_names()
+    names = config.feature_names_override if config.feature_names_override is not None else all_names
+    if config.feature_names_override is not None:
+        allowed = set(all_names)
+        for n in names:
+            if n not in allowed:
+                raise ValueError(f"feature_names_override contains unknown feature {n!r}; allowed: {all_names}")
+    feature_indices = [all_names.index(n) for n in names] if names != all_names else None
+
     X = compute_features_batch(df)
+    if feature_indices is not None:
+        X = X[:, feature_indices]
     y = df["label"].values.astype(np.float64)
     # Drop rows with no label for training
     valid = ~np.isnan(y)
@@ -132,7 +155,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             f"Not enough labeled rows: {len(y_valid)} (need at least "
             f"{config.min_train + config.min_val + config.min_test})"
         )
-    if config.min_samples_per_class is not None and not minimum_samples_ok(
+    if config.model_type == "classifier" and config.min_samples_per_class is not None and not minimum_samples_ok(
         df, "label", min_per_class=config.min_samples_per_class
     ):
         raise ValueError(
@@ -170,20 +193,33 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         raise ValueError("Train or validation set too small after filtering labeled rows.")
 
     # 5. Train
-    names = feature_names()
-    train_result = train_classifier(
-        X_train,
-        y_train,
-        X_val,
-        y_val,
-        feature_names=names,
-        train_time_range=splits.train_time_range,
-        val_time_range=splits.val_time_range,
-        scale=config.scale,
-        C=config.C,
-        max_iter=config.max_iter,
-        random_state=config.random_state,
-    )
+    if config.model_type == "regressor":
+        train_result = train_regressor(
+            X_train,
+            y_train,
+            X_val,
+            y_val,
+            feature_names=names,
+            train_time_range=splits.train_time_range,
+            val_time_range=splits.val_time_range,
+            scale=config.scale,
+            alpha=config.alpha,
+            random_state=config.random_state,
+        )
+    else:
+        train_result = train_classifier(
+            X_train,
+            y_train,
+            X_val,
+            y_val,
+            feature_names=names,
+            train_time_range=splits.train_time_range,
+            val_time_range=splits.val_time_range,
+            scale=config.scale,
+            C=config.C,
+            max_iter=config.max_iter,
+            random_state=config.random_state,
+        )
 
     # 6. Backtest on test set
     test_df = splits.test
@@ -201,6 +237,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         buy_threshold=config.buy_threshold,
         sell_threshold=config.sell_threshold,
         scaler=train_result.scaler,
+        feature_indices=feature_indices,
     )
 
     # 6b. Backtest validation gate (optional): require min Sharpe and/or max drawdown before export.
@@ -226,6 +263,15 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         num_features=len(names),
         path=onnx_path,
     )
+    if train_result.model_type == "regressor":
+        model_doc = ModelDoc(
+            input_name=model_doc.input_name,
+            input_shape=model_doc.input_shape,
+            output_name=model_doc.output_name,
+            output_shape=model_doc.output_shape,
+            signal_mapping="Output: continuous score (e.g. predicted forward return). score > buy_threshold -> buy, score < sell_threshold -> sell.",
+            preprocessing=model_doc.preprocessing,
+        )
     feature_config_path = out_dir / f"{config.model_name}_feature_config.json"
     normalization: dict[str, dict[str, float]] | None = None
     if train_result.scaler is not None:
@@ -237,8 +283,19 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             }
             for i in range(len(names))
         }
-    export_feature_config(feature_config_path, normalization=normalization)
+    export_feature_config(feature_config_path, feature_names_list=names, normalization=normalization)
     short_doc_path = out_dir / f"{config.model_name}_short_doc.md"
+    extra: dict = {
+        "forward_n_steps": config.forward_n_steps,
+        "backtest_sharpe": backtest_result.sharpe_ratio,
+        "backtest_net_pnl": backtest_result.net_pnl,
+    }
+    if train_result.model_type == "classifier":
+        extra["label_threshold"] = config.label_threshold
+        extra["val_accuracy"] = train_result.val_accuracy
+    else:
+        extra["val_r2"] = train_result.val_r2
+        extra["val_mae"] = train_result.val_mae
     write_short_doc(
         short_doc_path,
         labeling_rule=config.labeling_rule_doc,
@@ -248,13 +305,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         buy_threshold=config.buy_threshold,
         sell_threshold=config.sell_threshold,
         model_doc=model_doc,
-        extra={
-            "forward_n_steps": config.forward_n_steps,
-            "label_threshold": config.label_threshold,
-            "val_accuracy": train_result.val_accuracy,
-            "backtest_sharpe": backtest_result.sharpe_ratio,
-            "backtest_net_pnl": backtest_result.net_pnl,
-        },
+        extra=extra,
     )
 
     return PipelineResult(
