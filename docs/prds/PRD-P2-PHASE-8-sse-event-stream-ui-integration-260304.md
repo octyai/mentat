@@ -3,7 +3,7 @@
 **Doc ID:** M-PRD-074
 **Priority:** P2
 **Phase scope:** Phase 8 — Track F
-**Status:** Planned
+**Status:** Complete
 **Owner:** Crank-Control (spec authored by Mentat)
 **Platforms:** Crank-Control (Next.js dashboard)
 **Last updated:** 2026-03-04

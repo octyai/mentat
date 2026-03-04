@@ -34,7 +34,7 @@ Phase 8 focuses on end-to-end integration: wiring Crank (Rust trading engine) an
 | Phase 5c/5d | Vol regime forecasting API, inference job API, ruin analysis API, microstructure analysis completion | Done |
 | Phase 6 | Production hardening, automation layer, advanced analytics — 12 PRDs, 187 tests | Done |
 | Phase 7 | Real-time streaming, model governance, cross-repo contracts — 10 PRDs, 108 tests | Done |
-| Phase 8 | End-to-end integration: Crank consumption, Crank-Control UI — 9 PRDs | Planned |
+| Phase 8 | End-to-end integration: Crank consumption, Crank-Control UI — 9 PRDs | Done |
 
 Archived: `docs/prds/archive/FUTURE_OUTLOOK.md`
 
@@ -48,11 +48,11 @@ Archived: `docs/prds/archive/FUTURE_OUTLOOK.md`
 | Crank SSE Subscription Module | M-PRD-067 | A | P0 | Complete |
 | Promotion Hot-Swap & Retraining Proxy | M-PRD-068 | A | P0 | Complete |
 | Quantitative API Wiring | M-PRD-069 | B | P0 | Complete |
-| Governance UI Pages | M-PRD-070 | C | P1 | Planned |
-| Execution Metrics, Retraining & Promotion Pages | M-PRD-071 | D | P1 | Planned |
-| Strategy Drift Visualization | M-PRD-072 | D | P1 | Planned |
-| Quantitative Analysis Tools | M-PRD-073 | E | P1 | Planned |
-| SSE Event Stream UI Integration | M-PRD-074 | F | P2 | Planned |
+| Governance UI Pages | M-PRD-070 | C | P1 | Complete |
+| Execution Metrics, Retraining & Promotion Pages | M-PRD-071 | D | P1 | Complete |
+| Strategy Drift Visualization | M-PRD-072 | D | P1 | Complete |
+| Quantitative Analysis Tools | M-PRD-073 | E | P1 | Complete |
+| SSE Event Stream UI Integration | M-PRD-074 | F | P2 | Complete |
 
 Phase 8 total: 9 PRDs.
 
