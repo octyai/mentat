@@ -2178,6 +2178,38 @@ def check_execution_drift(model_id: str, body: DriftCheckBody | None = None) -> 
     }
 
 
+class CreateRetrainingBody(BaseModel):
+    """Body for creating a retraining request manually."""
+
+    model_id: str = Field(..., description="Model ID to retrain")
+    strategy_id: str = Field("", description="Associated strategy ID")
+    reason: str = Field("manual", description="Reason: performance_degradation, prediction_drift, consecutive_losses, manual")
+    priority: str = Field("normal", description="Priority: low, normal, high, critical")
+    details: dict[str, Any] = Field(default_factory=dict, description="Additional details/context")
+
+
+@app.post("/api/retraining/requests")
+def create_retraining_request(body: CreateRetrainingBody) -> dict[str, Any]:
+    """Create a retraining request (pending human approval).
+
+    This is the standalone create endpoint for external callers (e.g. Crank)
+    to request retraining when local drift is detected.
+    """
+    from mentat.execution.retraining import RetrainingRequest
+
+    queue = _get_retraining_queue()
+    request = RetrainingRequest(
+        request_id=str(uuid4()),
+        model_id=body.model_id,
+        strategy_id=body.strategy_id,
+        reason=body.reason,
+        priority=body.priority,
+        details=body.details,
+    )
+    queue.submit(request)
+    return request.to_dict()
+
+
 @app.get("/api/retraining/requests")
 def list_retraining_requests(
     status: str | None = Query(None, description="Filter by status: pending_approval, approved, rejected, completed, failed"),

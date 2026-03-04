@@ -295,6 +295,78 @@ Phase 7: 10 PRDs, 6 new source modules, 11 new API endpoints, 108 new tests — 
 
 ---
 
+## Phase 8: End-to-End Integration — Crank Consumption & Crank-Control UI (this repo — planned)
+
+PRDs under `docs/prds/`. Rollup: [PRDS-repo-rollup-phase8-260304.md](docs/prds/PRDS-repo-rollup-phase8-260304.md).
+
+Phase 8: 9 PRDs across 6 tracks. Mentat-side: 1 new route, API contract docs, integration tests. Cross-repo: Crank SSE client, quantitative wiring, Crank-Control governance/operations/tools pages.
+
+### Track F — Mentat Contract Hardening (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [API contract hardening](docs/prds/PRD-P0-PHASE-8-api-contract-hardening-260304.md) | M-PRD-066 — Document Phase 7 endpoints, add POST /api/retraining/requests, integration tests |
+
+### Track A — Crank SSE & Reactive Integration (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [SSE subscription module](docs/prds/PRD-P0-PHASE-8-crank-sse-subscription-module-260304.md) | M-PRD-067 — SSE client in mentat_client.rs, reconnection, event parsing |
+| [Promotion hot-swap & retraining proxy](docs/prds/PRD-P0-PHASE-8-crank-promotion-hotswap-retraining-proxy-260304.md) | M-PRD-068 — ONNX hot-swap on promotion, drift→retraining proxy |
+
+### Track B — Crank Quantitative Wiring (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [Quantitative API wiring](docs/prds/PRD-P0-PHASE-8-crank-quantitative-api-wiring-260304.md) | M-PRD-069 — Kelly sizing, CVaR limits, optimal-split execution |
+
+### Track C — Crank-Control Governance Pages (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Governance UI pages](docs/prds/PRD-P1-PHASE-8-crank-control-governance-pages-260304.md) | M-PRD-070 — Audit log, lineage DAG, model card browser |
+
+### Track D — Crank-Control Operations Pages (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Execution, retraining & promotion pages](docs/prds/PRD-P1-PHASE-8-crank-control-execution-retraining-pages-260304.md) | M-PRD-071 — Execution metrics, retraining approve/reject, promotion history |
+| [Strategy drift visualization](docs/prds/PRD-P1-PHASE-8-crank-control-drift-visualization-260304.md) | M-PRD-072 — Sharpe decay, IC aging, regime mismatch, composite gauge |
+
+### Track E — Crank-Control Quantitative Tools (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Quantitative analysis tools](docs/prds/PRD-P1-PHASE-8-crank-control-quantitative-tools-260304.md) | M-PRD-073 — Kelly calculator, tail risk analyzer, exec algo comparison |
+
+### Track F — Crank-Control Real-Time Enhancement (P2)
+
+| PRD | Description |
+|-----|-------------|
+| [SSE event stream UI](docs/prds/PRD-P2-PHASE-8-sse-event-stream-ui-integration-260304.md) | M-PRD-074 — EventSource hook, toasts, auto-refresh, event log panel |
+
+---
+
+### Dependency graph (Phase 8)
+
+```
+Wave 1:  066 API Contract Hardening
+
+Wave 2:  067 SSE Module               [depends on 066]
+         069 Quant Wiring              [independent]
+
+Wave 3:  070 Governance UI             [parallel]
+         071 Operations UI             [parallel]
+         072 Drift Viz                 [parallel]
+         073 Quant Tools              [parallel]
+
+Wave 4:  068 Hot-Swap + Retrain       [depends on 067]
+
+Wave 5:  074 SSE UI                   [depends on 070-073]
+```
+
+---
+
 ## Success criteria
 
 - Parquet data loaded and split for train/val/test.

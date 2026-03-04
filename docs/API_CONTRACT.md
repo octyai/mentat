@@ -113,6 +113,7 @@ Set **`NEXT_PUBLIC_MENTAT_API_URL`** in Crank Control's `.env` to the Mentat ser
 | GET | `/api/execution/timeline/{model_id}` | Get execution timeline |
 | GET | `/api/execution/comparison/{model_id}` | Compare live vs backtest |
 | POST | `/api/execution/check-drift/{model_id}` | Check execution drift |
+| POST | `/api/retraining/requests` | Create retraining request |
 | GET | `/api/retraining/requests` | List retraining requests |
 | POST | `/api/retraining/requests/{request_id}/approve` | Approve retraining |
 | POST | `/api/retraining/requests/{request_id}/reject` | Reject retraining |
@@ -163,6 +164,17 @@ Set **`NEXT_PUBLIC_MENTAT_API_URL`** in Crank Control's `.env` to the Mentat ser
 | GET | `/api/ml/auth/me` | Alias for auth/me |
 | GET | `/api/roles` | List role definitions (id, name, description) for Settings |
 | GET | `/api/ml/roles` | Alias for roles |
+| GET | `/api/events/stream` | SSE event stream (real-time) |
+| GET | `/api/events/history` | Recent events from ring buffer |
+| GET | `/api/events/types` | List all event types |
+| GET | `/api/governance/audit-log` | Query governance audit log |
+| GET | `/api/governance/lineage/{model_id}` | Model lineage chain |
+| GET | `/api/governance/lineage/{model_id}/graph` | Model lineage DAG |
+| GET | `/api/governance/model-cards` | List model cards |
+| GET | `/api/governance/model-cards/{model_id}` | Get model card |
+| POST | `/api/governance/model-cards/{model_id}` | Create/update model card |
+| GET | `/api/governance/promotion-decisions` | List promotion decisions |
+| GET | `/api/governance/promotion-decisions/{decision_id}` | Get promotion decision |
 
 ---
 
@@ -1797,6 +1809,54 @@ If no critical drift, `retraining_request` is `null`.
 
 ## Retraining
 
+### POST /api/retraining/requests
+
+**Purpose:** Create a retraining request (pending human approval). Intended for external callers (e.g. Crank) to request retraining when local drift is detected.
+
+**Request body:** JSON:
+
+```json
+{
+  "model_id": "my_model_v1",
+  "strategy_id": "strategy_001",
+  "reason": "performance_degradation",
+  "priority": "high",
+  "details": {
+    "drift_score": 0.85,
+    "source": "crank_local_drift"
+  }
+}
+```
+
+- `model_id` (required): Model ID to retrain.
+- `strategy_id` (optional, default `""`): Associated strategy ID.
+- `reason` (optional, default `"manual"`): One of `performance_degradation`, `prediction_drift`, `consecutive_losses`, `manual`.
+- `priority` (optional, default `"normal"`): One of `low`, `normal`, `high`, `critical`.
+- `details` (optional): Arbitrary JSON object with additional context.
+
+**Response:** `201 OK`, JSON:
+
+```json
+{
+  "request_id": "req_uuid",
+  "model_id": "my_model_v1",
+  "strategy_id": "strategy_001",
+  "reason": "performance_degradation",
+  "status": "pending_approval",
+  "priority": "high",
+  "created_at": "2026-03-04T10:00:00Z",
+  "approved_at": null,
+  "approved_by": null,
+  "completed_at": null,
+  "details": {
+    "drift_score": 0.85,
+    "source": "crank_local_drift"
+  }
+}
+```
+
+---
+
 ### GET /api/retraining/requests
 
 **Purpose:** List retraining requests, optionally filtered by status and model.
@@ -3103,3 +3163,300 @@ Returns an empty array if no jobs exist.
 
 **Errors:**
 - `400` — array lengths mismatch, input exceeds 10,000 points, or ValueError.
+
+---
+
+## SSE Event Streaming (Phase 7)
+
+### GET /api/events/stream
+
+**Purpose:** Server-Sent Events (SSE) stream of real-time events from the in-process event bus. Supports filtering by event type and replay from a specific event ID.
+
+**Query params:**
+- `types` (optional): Comma-separated event types to filter (e.g. `drift.alert,promotion.decided`).
+- `since_id` (optional): Replay events after this event ID (for reconnection).
+
+**Response:** `200 OK`, `text/event-stream`:
+
+```
+id:evt_001
+event:drift.alert
+data:{"model_id":"my_model","severity":"critical","timestamp":"2026-03-04T10:00:00Z"}
+
+:keepalive
+
+id:evt_002
+event:promotion.decided
+data:{"model_id":"my_model","action":"promoted","auto_promoted":true}
+
+```
+
+**Event types (15):**
+`trade.ingested`, `trade.settled`, `drift.alert`, `retrain.requested`, `retrain.approved`, `retrain.stage_changed`, `retrain.completed`, `retrain.failed`, `promotion.decided`, `promotion.rolled_back`, `ab_test.completed`, `scheduler.job_completed`, `scheduler.job_failed`, `snapshot.aggregated`, `model.exported`
+
+**Reconnection protocol:**
+1. Client stores last received `id:` value.
+2. On disconnect, reconnect with `?since_id=<last_id>`.
+3. Server replays missed events from ring buffer (max 5000).
+4. Keepalive comment (`:keepalive\n\n`) every 30 seconds.
+
+**Errors:** `503` if event bus not initialized.
+
+---
+
+### GET /api/events/history
+
+**Purpose:** JSON array of recent events from the ring buffer. Useful for initial page load before connecting to SSE.
+
+**Query params:**
+- `types` (optional): Comma-separated event types to filter.
+- `limit` (1-1000, default 50): Max events to return.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "events": [
+    {
+      "id": "evt_001",
+      "type": "drift.alert",
+      "data": {"model_id": "my_model", "severity": "critical"},
+      "timestamp": "2026-03-04T10:00:00Z"
+    }
+  ],
+  "count": 1
+}
+```
+
+**Errors:** `503` if event bus not initialized.
+
+---
+
+### GET /api/events/types
+
+**Purpose:** List all supported event type values.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "types": [
+    "trade.ingested",
+    "trade.settled",
+    "drift.alert",
+    "retrain.requested",
+    "retrain.approved",
+    "retrain.stage_changed",
+    "retrain.completed",
+    "retrain.failed",
+    "promotion.decided",
+    "promotion.rolled_back",
+    "ab_test.completed",
+    "scheduler.job_completed",
+    "scheduler.job_failed",
+    "snapshot.aggregated",
+    "model.exported"
+  ]
+}
+```
+
+---
+
+## Model Governance (Phase 7)
+
+### GET /api/governance/audit-log
+
+**Purpose:** Query the immutable governance audit log. Filterable by entity, event type, and time range.
+
+**Query params:**
+- `entity_id` (optional): Filter by entity (model) ID.
+- `event_type` (optional): Filter by event type.
+- `since` (optional): ISO timestamp lower bound.
+- `limit` (1-1000, default 100): Max entries.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "entries": [
+    {
+      "id": 1,
+      "entity_id": "my_model_v1",
+      "event_type": "model.promoted",
+      "details": {"from": "challenger", "to": "champion"},
+      "correlation_id": "corr_001",
+      "created_at": "2026-03-04T10:00:00Z"
+    }
+  ],
+  "count": 1
+}
+```
+
+---
+
+### GET /api/governance/lineage/{model_id}
+
+**Purpose:** Get the lineage chain for a model — ordered list of parent models back to the root.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "model_id": "my_model_v3",
+  "chain": [
+    {"model_id": "my_model_v1", "dataset_hash": "abc123", "config_hash": "def456", "created_at": "2026-03-01T..."},
+    {"model_id": "my_model_v2", "parent_id": "my_model_v1", "dataset_hash": "abc124", "created_at": "2026-03-02T..."},
+    {"model_id": "my_model_v3", "parent_id": "my_model_v2", "dataset_hash": "abc125", "created_at": "2026-03-04T..."}
+  ]
+}
+```
+
+**Errors:** `404` if model_id not found in lineage records.
+
+---
+
+### GET /api/governance/lineage/{model_id}/graph
+
+**Purpose:** Get the full lineage DAG (directed acyclic graph) for visualization. Returns root, nodes, and edges suitable for graph rendering.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "root": "my_model_v1",
+  "nodes": [
+    {"model_id": "my_model_v1", "created_at": "2026-03-01T..."},
+    {"model_id": "my_model_v2", "parent_id": "my_model_v1", "created_at": "2026-03-02T..."}
+  ],
+  "edges": [
+    {"from": "my_model_v1", "to": "my_model_v2"}
+  ]
+}
+```
+
+**Errors:** `404` if model_id not found.
+
+---
+
+### GET /api/governance/model-cards
+
+**Purpose:** List all model cards (auto-generated or manually created).
+
+**Response:** `200 OK`, JSON array:
+
+```json
+[
+  {
+    "model_id": "my_model_v1",
+    "name": "my_model_v1",
+    "description": "XGBoost binary classifier for BTC/USDT",
+    "metrics": {"accuracy": 0.72, "sharpe": 1.45},
+    "created_at": "2026-03-01T...",
+    "updated_at": "2026-03-04T..."
+  }
+]
+```
+
+---
+
+### GET /api/governance/model-cards/{model_id}
+
+**Purpose:** Get a single model card by model ID.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "model_id": "my_model_v1",
+  "name": "my_model_v1",
+  "description": "XGBoost binary classifier for BTC/USDT",
+  "metrics": {"accuracy": 0.72, "sharpe": 1.45},
+  "features": ["spread_bps", "mid_price_return_5s"],
+  "training_data": {"rows": 50000, "date_range": "2025-01-01 to 2026-02-28"},
+  "created_at": "2026-03-01T...",
+  "updated_at": "2026-03-04T..."
+}
+```
+
+**Errors:** `404` if model_id not found.
+
+---
+
+### POST /api/governance/model-cards/{model_id}
+
+**Purpose:** Create or update a model card. Upserts by model_id.
+
+**Request body:** JSON:
+
+```json
+{
+  "name": "my_model_v1",
+  "description": "XGBoost binary classifier for BTC/USDT",
+  "metrics": {"accuracy": 0.72, "sharpe": 1.45},
+  "features": ["spread_bps", "mid_price_return_5s"],
+  "training_data": {"rows": 50000}
+}
+```
+
+**Response:** `200 OK`, the upserted model card JSON.
+
+---
+
+### GET /api/governance/promotion-decisions
+
+**Purpose:** List promotion decisions (champion vs challenger evaluations).
+
+**Query params:**
+- `limit` (1-500, default 50): Max decisions.
+
+**Response:** `200 OK`, JSON array:
+
+```json
+[
+  {
+    "decision_id": "dec_001",
+    "champion_id": "my_model_v1",
+    "challenger_id": "my_model_v2",
+    "action": "promoted",
+    "auto_promoted": true,
+    "metrics": {"champion_sharpe": 1.2, "challenger_sharpe": 1.8},
+    "decided_at": "2026-03-04T10:00:00Z"
+  }
+]
+```
+
+---
+
+### GET /api/governance/promotion-decisions/{decision_id}
+
+**Purpose:** Get a specific promotion decision by ID.
+
+**Response:** `200 OK`, JSON (same shape as list item).
+
+**Errors:** `404` if decision_id not found.
+
+---
+
+## Optimal Order Splitting Response Schema
+
+The `POST /api/exec-algos/optimal-split` endpoint returns:
+
+```json
+{
+  "total_size": 10000.0,
+  "n_slices": 10,
+  "kyle_lambda": 0.0001,
+  "optimal_slice_sizes": [1000.0, 1000.0, 1000.0, "..."],
+  "expected_total_impact_bps": 4.5,
+  "naive_impact_bps": 50.0,
+  "impact_savings_bps": 45.5
+}
+```
+
+- `total_size`: Original order size.
+- `n_slices`: Number of time slices used.
+- `kyle_lambda`: Kyle's lambda (price impact coefficient) used.
+- `optimal_slice_sizes`: Array of optimal sizes per slice.
+- `expected_total_impact_bps`: Expected total market impact with splitting (basis points).
+- `naive_impact_bps`: Impact if executed all at once (basis points).
+- `impact_savings_bps`: Cost savings from splitting (basis points).

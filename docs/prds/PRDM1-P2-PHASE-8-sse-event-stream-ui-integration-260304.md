@@ -1,0 +1,49 @@
+# PRDM1 — SSE Event Stream UI Integration: Hook, Toasts, Auto-Refresh, Event Panel
+
+**PRD:** `PRD-P2-PHASE-8-sse-event-stream-ui-integration-260304.md`
+**Status:** Planned
+**Last updated:** 2026-03-04
+
+> PRDM1 covers EventSource client hook, toast notifications, auto-refresh on events, and event log panel for Crank-Control.
+
+---
+
+## Milestone Goal
+
+Integrate Mentat's SSE event stream into Crank-Control for real-time updates, notifications, and automatic data refresh.
+
+---
+
+## Tasks
+
+- [ ] T1: `useEventStream` React hook — singleton EventSource connecting to `GET /api/events/stream`, provides `{ connected, lastEvent, subscribe() }`
+- [ ] T2: Reconnection handling — store last event ID, reconnect with `?since_id={last_id}`, cleanup on unmount
+- [ ] T3: Toast notifications — display toasts for critical events: drift.alert, promotion.decided, promotion.rolled_back, retrain.completed, retrain.failed
+- [ ] T4: Toast configuration — auto-dismiss 8s, click-to-navigate to relevant page, rate limiting
+- [ ] T5: Auto-refresh wiring — pages subscribe to relevant events, refresh data on receive, debounce max 1 per 5s
+- [ ] T6: Auto-refresh page mapping — audit-log (all), retraining (retrain.*), promotion-history (promotion.*), execution-quality (trade.*), model-cards (model.exported)
+- [ ] T7: Event log panel — slide-out panel from header icon, chronological event list (max 100), type filter, click-to-navigate
+- [ ] T8: Unread badge — badge on header icon showing unread event count
+- [ ] T9: Graceful degradation — pages work with manual refresh when SSE unavailable
+- [ ] T10: Tests — hook unit tests, toast display tests, auto-refresh debounce tests
+
+---
+
+## Checklist
+
+- [ ] dataset contract changes: None
+- [ ] feature contract changes: None
+- [ ] training + evaluation outputs: N/A (UI integration only)
+- [ ] export + ingestion validation: N/A
+- [ ] parity test pass/fail: Hook, toast, and auto-refresh tests
+
+---
+
+## Artifacts
+
+| File | Description |
+|------|-------------|
+| `[crank-control] hooks/useEventStream.ts` | Singleton SSE hook |
+| `[crank-control] components/EventToast.tsx` | Toast notification component |
+| `[crank-control] components/EventLogPanel.tsx` | Slide-out event log panel |
+| `[crank-control] tests/sse/` | SSE integration tests |
