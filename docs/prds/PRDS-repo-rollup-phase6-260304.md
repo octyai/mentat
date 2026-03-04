@@ -249,17 +249,23 @@ Wave 4 (parallel):  050 Model Promotion Pipeline       [depends on 049]
 
 ### Crank
 
-- `[repo: crank]` Consume Kelly sizing output (`kelly_fraction`) from `POST /api/models/{id}/backtest` for live position sizing.
-- `[repo: crank]` Ingest tail risk thresholds (CVaR, ES) from `TailRiskAnalyzer` to gate order submission under stress.
-- `[repo: crank]` Apply execution algorithm recommendations from `compare_algorithms()` when routing fills (TWAP/VWAP selection).
-- `[repo: crank]` Handle model promotion events: subscribe to promotion decisions and swap active ONNX artifact on `MENTAT_AUTO_PROMOTE` approval.
-- `[repo: crank]` POST retraining approval to Mentat to trigger `RetrainExecutor.poll_and_execute()`.
+**PRD:** `crank/docs/prds/PRD-P1-PHASE-6-mentat-phase6-ingestion-260304.md`
+
+- `[repo: crank]` Consume Kelly sizing output (`kelly_fraction`) from `POST /api/kelly/sizing` for live position sizing — `config.rs`, `execution_safeguards.rs`.
+- `[repo: crank]` Ingest tail risk thresholds (CVaR, ES) from `POST /api/tail-risk/cvar` to gate order submission under stress — `config.rs`, `execution_safeguards.rs`.
+- `[repo: crank]` Apply execution algorithm recommendations from `POST /api/exec-algos/compare` when routing fills (TWAP/VWAP selection) — `exchange_executor.rs`.
+- `[repo: crank]` Handle model promotion events: poll `GET /api/promotion/history` and swap active ONNX artifact on promotion — `inference.rs`, `config.rs`.
+- `[repo: crank]` POST retraining approval to `POST /api/retraining/requests/{id}/approve` to trigger `RetrainExecutor.poll_and_execute()` — `main.rs`.
+- `[repo: crank]` New `mentat_client.rs` module: reqwest HTTP client, `MENTAT_API_URL` env var, graceful degradation.
 
 ### Crank Control
 
-- `[repo: crank-control]` Display scheduler status (`GET /api/scheduler/status`) and expose start/stop controls.
-- `[repo: crank-control]` Render retraining pipeline progress (6-stage: preparing → training → backtesting → validating → exporting → completed).
-- `[repo: crank-control]` Promotion history and decision detail pages (`GET /api/promotion/history`, `GET /api/promotion/decisions/{id}`).
-- `[repo: crank-control]` Strategy drift score dashboard using composite 0–100 score with A–F grades from `POST /api/strategy-drift/check`.
-- `[repo: crank-control]` Snapshot timeline visualization (`GET /api/snapshots/timeline/{model_id}`) with rolling 7d/30d/90d stat overlays.
-- `[repo: crank-control]` Retention policy management UI (`GET /api/retention/policies`, `PUT /api/retention/policies/{name}`).
+**PRD:** `crank-control/docs/prd/PRD-P1-PHASE-6-mentat-phase6-ui-260304.md`
+
+- `[repo: crank-control]` Scheduler dashboard: `GET /api/scheduler/status`, `POST start/stop`, `POST trigger`, `PUT configure` — `src/app/scheduler/page.tsx`.
+- `[repo: crank-control]` Promotion history: `GET /api/promotion/history`, `GET decisions/{id}`, `POST rollback/{id}` — `src/app/promotions/page.tsx`.
+- `[repo: crank-control]` Strategy drift score dashboard: `POST /api/strategy-drift/check` (composite 0–100, A–F grades) — `src/app/strategy-drift/page.tsx`.
+- `[repo: crank-control]` Snapshot timeline: `POST aggregate`, `GET summary/timeline/history` with rolling 7d/30d/90d stat overlays — `src/app/snapshots/page.tsx`.
+- `[repo: crank-control]` Retention policy management: `GET/PUT policies`, `POST purge`, `GET history` — `src/app/retention/page.tsx`.
+- `[repo: crank-control]` Kelly calculator: `POST /api/kelly/sizing`, `POST /api/kelly/ruin` — `src/app/kelly/page.tsx`.
+- `[repo: crank-control]` Tail risk + exec algos: `POST analyze/cvar`, `POST compare` — `src/app/risk-analytics/page.tsx`.

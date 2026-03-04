@@ -14,6 +14,17 @@ from uuid import uuid4
 logger = logging.getLogger(__name__)
 
 
+def _try_emit(event_type: str, payload: dict) -> None:
+    """Emit an event to the bus if available. Never raises."""
+    try:
+        from mentat.api.event_bus import EventType, get_event_bus
+        bus = get_event_bus()
+        if bus is not None:
+            bus.publish(EventType(event_type), payload)
+    except Exception:
+        pass
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -149,6 +160,7 @@ class RetrainingQueue:
         conn.commit()
         approved = cursor.rowcount > 0
         if approved:
+            _try_emit("retrain.approved", {"request_id": request_id, "approved_by": approved_by})
             logger.info("retraining request approved id=%s by=%s", request_id, approved_by)
         return approved
 
@@ -292,6 +304,12 @@ def maybe_trigger_retraining(
     )
 
     queue.submit(request)
+    _try_emit("retrain.requested", {
+        "request_id": request.request_id,
+        "model_id": model_id,
+        "reason": reason,
+        "priority": priority,
+    })
     logger.info("retraining request created id=%s model=%s reason=%s priority=%s",
                  request.request_id, model_id, reason, priority)
     return request

@@ -140,7 +140,7 @@ Phase 4: 3 PRDs, 6 milestones, 30 tasks, 219 tests — all passing.
 
 ---
 
-## Phase 5: Forecasting, Microstructure, Integration & Documentation (this repo — active)
+## Phase 5: Forecasting, Microstructure, Integration & Documentation (this repo — complete)
 
 ### Phase 5a — Crank Backend Integration (crank repo, CRITICAL PATH)
 
@@ -163,13 +163,13 @@ Tracked here for dependency visibility.
 - **M8:** Reports & artifacts browser (`/artifacts`). Independent, foundational.
 - **M9:** Drawdown & kill-switch on `/risk` page. Partially blocked on Crank risk API.
 
-### Phase 5c — Forecasting & Simulation (this repo — in progress)
+### Phase 5c — Forecasting & Simulation (this repo — complete)
 
 PRDs under `docs/prds/`.
 
 | PRD | Description | Status |
 |-----|-------------|--------|
-| [Vol regime forecasting API](docs/prds/PRD-P1-PHASE-5-volatility-regime-forecasting-api-260303.md) | Production API wrapping Phase 2 vol transition models: predict, calibration, status, reload | **In Progress** |
+| [Vol regime forecasting API](docs/prds/PRD-P1-PHASE-5-volatility-regime-forecasting-api-260303.md) | Production API wrapping Phase 2 vol transition models: predict, calibration, status, reload | **Complete** |
 
 **M10 — Volatility Regime Forecasting API:**
 - `src/mentat/forecasting/vol_transition_service.py` — model loading, caching, prediction serving
@@ -224,6 +224,74 @@ Phase 5c (Mentat Research — this repo)
 Phase 5d (Future)
   M13-M15 ──→ blocked on various backend APIs
 ```
+
+---
+
+## Phase 6: Production Hardening, Automation Layer, Advanced Analytics (this repo — complete)
+
+PRDs under `docs/prds/`. Rollup: [PRDS-repo-rollup-phase6-260304.md](docs/prds/PRDS-repo-rollup-phase6-260304.md).
+
+Phase 6: 12 PRDs, 14 new source modules, 187 new tests — all passing.
+
+### Track A — Production Hardening (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [Thread-safe job stores](docs/prds/PRD-P0-PHASE-6-thread-safe-job-stores-260304.md) | M-PRD-044 — Generic `JobStore` with threading.Lock, atomic JSON persistence, capacity eviction |
+| [Database hardening](docs/prds/PRD-P0-PHASE-6-database-hardening-260304.md) | M-PRD-045 — WAL mode, ConnectionPool, graceful shutdown via lifespan |
+| [Data retention](docs/prds/PRD-P0-PHASE-6-data-retention-260304.md) | M-PRD-046 — RetentionManager with 7 configurable policies, purge endpoints |
+| [Structured logging](docs/prds/PRD-P0-PHASE-6-structured-logging-260304.md) | M-PRD-047 — CorrelationIdMiddleware, StructuredFormatter, context vars |
+
+### Track B — Automation Layer (P0–P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Drift monitor scheduler](docs/prds/PRD-P0-PHASE-6-drift-monitor-scheduler-260304.md) | M-PRD-048 — Background scheduler with 4 default jobs |
+| [Auto-execute retraining](docs/prds/PRD-P1-PHASE-6-auto-execute-retraining-260304.md) | M-PRD-049 — 6-stage retraining pipeline executor |
+| [Model promotion](docs/prds/PRD-P1-PHASE-6-model-promotion-260304.md) | M-PRD-050 — Promote/rollback with auto-promote toggle |
+| [Snapshot aggregation](docs/prds/PRD-P1-PHASE-6-snapshot-aggregation-260304.md) | M-PRD-051 — Rolling 7d/30d/90d stats, drift severity |
+
+### Track C — Advanced Analytics (P1–P2)
+
+| PRD | Description |
+|-----|-------------|
+| [Kelly criterion](docs/prds/PRD-P1-PHASE-6-kelly-criterion-260304.md) | M-PRD-052 — Binary/general/trade-based Kelly, ruin-adjusted sizing |
+| [Tail risk & CVaR](docs/prds/PRD-P2-PHASE-6-tail-risk-cvar-260304.md) | M-PRD-053 — Historical/parametric CVaR, ES decomposition, EVT/GPD |
+| [Strategy drift](docs/prds/PRD-P2-PHASE-6-strategy-drift-260304.md) | M-PRD-054 — Sharpe CUSUM, IC decay, regime mismatch, composite score |
+| [Execution algorithms](docs/prds/PRD-P2-PHASE-6-execution-algorithms-260304.md) | M-PRD-055 — TWAP/VWAP/optimal split simulation and comparison |
+
+---
+
+## Phase 7: Real-Time Streaming, Model Governance, Cross-Repo Contracts (this repo — complete)
+
+PRDs under `docs/prds/`. Rollup: [PRDS-repo-rollup-phase7-260304.md](docs/prds/PRDS-repo-rollup-phase7-260304.md).
+
+Phase 7: 10 PRDs, 6 new source modules, 11 new API endpoints, 108 new tests — all passing.
+
+### Track B — Real-Time Streaming & Event Architecture
+
+| PRD | Description |
+|-----|-------------|
+| [In-process event bus](docs/prds/PRD-P0-PHASE-7-event-bus-260304.md) | M-PRD-056 — EventType enum (15 types), ring buffer, subscriber management |
+| [SSE streaming endpoint](docs/prds/PRD-P0-PHASE-7-sse-endpoint-260304.md) | M-PRD-057 — Server-Sent Events with filtering, replay, keepalive |
+| [Event instrumentation](docs/prds/PRD-P1-PHASE-7-event-instrumentation-260304.md) | M-PRD-058 — Wire 7 modules to emit events via `_try_emit()` pattern |
+
+### Track D — Model Governance & Audit
+
+| PRD | Description |
+|-----|-------------|
+| [Governance database](docs/prds/PRD-P0-PHASE-7-governance-db-260304.md) | M-PRD-059 — SQLite schema: audit_log, model_lineage, promotion_decisions, model_cards |
+| [Governance service](docs/prds/PRD-P0-PHASE-7-governance-service-260304.md) | M-PRD-060 — Audit, lineage chain/graph, model cards, promotion persistence |
+| [Governance API](docs/prds/PRD-P1-PHASE-7-governance-api-260304.md) | M-PRD-061 — 8 REST endpoints for audit, lineage, model cards, decisions |
+| [Promoter persistence](docs/prds/PRD-P1-PHASE-7-promoter-persistence-260304.md) | M-PRD-062 — Write-behind promotion decisions to governance DB |
+| [Pipeline lineage](docs/prds/PRD-P1-PHASE-7-pipeline-lineage-260304.md) | M-PRD-063 — Record lineage + model card at end of run_pipeline() |
+| [Event bridge](docs/prds/PRD-P2-PHASE-7-event-bridge-260304.md) | M-PRD-064 — Auto-log EventBus events to governance audit log |
+
+### Track E — Cross-Repo Debt
+
+| PRD | Description |
+|-----|-------------|
+| [Cross-repo PRD](docs/prds/PRD-P2-PHASE-7-cross-repo-streaming-governance-260304.md) | M-PRD-065 — SSE + governance contracts for Crank/Crank-Control, 12 carried-forward items |
 
 ---
 

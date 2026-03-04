@@ -17,6 +17,17 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+def _try_emit(event_type: str, payload: dict) -> None:
+    """Emit an event to the bus if available. Never raises."""
+    try:
+        from mentat.api.event_bus import EventType, get_event_bus
+        bus = get_event_bus()
+        if bus is not None:
+            bus.publish(EventType(event_type), payload)
+    except Exception:
+        pass
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -59,12 +70,19 @@ class RetrainProgress:
 
     def advance_stage(self, new_stage: str) -> None:
         """Record stage transition."""
+        old_stage = self.stage
         self.stage_history.append({
-            "from": self.stage,
+            "from": old_stage,
             "to": new_stage,
             "at": _now_iso(),
         })
         self.stage = new_stage
+        _try_emit("retrain.stage_changed", {
+            "request_id": self.request_id,
+            "model_id": self.model_id,
+            "from_stage": old_stage,
+            "to_stage": new_stage,
+        })
 
 
 @dataclass
@@ -253,11 +271,21 @@ class RetrainExecutor:
                 except Exception:
                     pass
 
+            _try_emit("retrain.completed", {
+                "request_id": request_id,
+                "model_id": model_id,
+                "validation_passed": True,
+            })
             logger.info("retrain completed request=%s model=%s", request_id, model_id)
 
         except Exception as e:
             progress.advance_stage("failed")
             progress.error = str(e)
+            _try_emit("retrain.failed", {
+                "request_id": request_id,
+                "model_id": model_id,
+                "error": str(e),
+            })
             logger.exception("retrain failed request=%s: %s", request_id, e)
             if queue:
                 try:

@@ -16,6 +16,17 @@ from uuid import uuid4
 logger = logging.getLogger(__name__)
 
 
+def _try_emit(event_type: str, payload: dict) -> None:
+    """Emit an event to the bus if available. Never raises."""
+    try:
+        from mentat.api.event_bus import EventType, get_event_bus
+        bus = get_event_bus()
+        if bus is not None:
+            bus.publish(EventType(event_type), payload)
+    except Exception:
+        pass
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -154,6 +165,11 @@ class SnapshotAggregator:
         )
 
         self._history.append(result)
+        _try_emit("snapshot.aggregated", {
+            "model_id": model_id,
+            "total_pnl": snapshot.get("total_pnl", 0),
+            "n_trades": snapshot.get("n_trades", 0),
+        })
         logger.info("snapshot aggregated model=%s pnl=%.2f trades=%d",
                      model_id, snapshot.get("total_pnl", 0), snapshot.get("n_trades", 0))
 

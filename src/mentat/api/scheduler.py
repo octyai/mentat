@@ -13,6 +13,17 @@ from typing import Any, Callable
 logger = logging.getLogger(__name__)
 
 
+def _try_emit(event_type: str, payload: dict) -> None:
+    """Emit an event to the bus if available. Never raises."""
+    try:
+        from mentat.api.event_bus import EventType, get_event_bus
+        bus = get_event_bus()
+        if bus is not None:
+            bus.publish(EventType(event_type), payload)
+    except Exception:
+        pass
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -126,6 +137,7 @@ class MentatScheduler:
                 job.last_error = None
                 job.last_duration_ms = round(duration, 2)
                 job.run_count += 1
+            _try_emit("scheduler.job_completed", {"job_id": job.job_id, "duration_ms": round(duration, 2)})
             logger.debug("scheduler job %s completed in %.1fms", job.job_id, duration)
         except Exception as e:
             duration = (time.monotonic() - start) * 1000
@@ -135,6 +147,7 @@ class MentatScheduler:
                 job.last_error = str(e)
                 job.last_duration_ms = round(duration, 2)
                 job.run_count += 1
+            _try_emit("scheduler.job_failed", {"job_id": job.job_id, "error": str(e), "duration_ms": round(duration, 2)})
             logger.warning("scheduler job %s failed: %s", job.job_id, e)
 
     def stop(self) -> None:

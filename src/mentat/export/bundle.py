@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import zipfile
@@ -17,6 +18,7 @@ def create_bundle(
     *,
     as_zip: bool | None = None,
     write_bundle_json: bool = False,
+    include_lineage: bool = False,
 ) -> Path:
     """Create a single bundle (directory or ZIP) with ONNX, feature_config, and short_doc.
 
@@ -57,6 +59,22 @@ def create_bundle(
     optional_paths = [artifacts_dir / f"{model_name}{s}" for s in optional_suffixes]
     files_to_bundle: list[Path] = [onnx_path, feature_config_path, short_doc_path]
     files_to_bundle.extend(p for p in optional_paths if p.is_file())
+
+    # Optionally write lineage.json from governance DB
+    if include_lineage:
+        try:
+            from mentat.governance.service import get_governance_service
+            gov = get_governance_service()
+            if gov is not None:
+                chain = gov.get_lineage_chain(model_name)
+                if chain:
+                    lineage_path = artifacts_dir / f"{model_name}_lineage.json"
+                    with open(lineage_path, "w", encoding="utf-8") as f:
+                        json.dump({"model_id": model_name, "chain": chain}, f, indent=2, default=str)
+                    files_to_bundle.append(lineage_path)
+                    logger.info("lineage.json added to bundle for %s", model_name)
+        except Exception as e:
+            logger.debug("lineage.json skipped: %s", e)
 
     if as_zip is None:
         as_zip = bundle_out.suffix.lower() == ".zip"

@@ -584,6 +584,48 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }, f, indent=2)
 
+    # ── Governance: record lineage and model card (best-effort) ──
+    try:
+        from mentat.governance.service import get_governance_service
+        gov = get_governance_service()
+        if gov is not None:
+            import hashlib
+            cfg_hash = hashlib.sha256(str(sorted(vars(config).items())).encode()).hexdigest()[:16]
+            feat_hash = hashlib.sha256(",".join(feature_config.get("feature_names", [])).encode()).hexdigest()[:16]
+            lineage_id = gov.record_lineage(
+                model_id=config.model_name,
+                dataset_hash=cfg_hash,
+                feature_hash=feat_hash,
+                config_hash=cfg_hash,
+                metadata={
+                    "estimator": config.estimator,
+                    "model_type": config.model_type,
+                    "onnx_path": str(onnx_path),
+                },
+            )
+            gov.upsert_model_card(
+                model_id=config.model_name,
+                model_name=config.model_name,
+                model_type=config.model_type,
+                performance_metrics={
+                    "sharpe_ratio": backtest_result.sharpe_ratio,
+                    "net_pnl": backtest_result.net_pnl,
+                    "max_drawdown": backtest_result.max_drawdown,
+                    "num_trades": backtest_result.num_trades,
+                    "win_rate": backtest_result.win_rate,
+                },
+                feature_names=feature_config.get("feature_names", []),
+                hyperparameters={
+                    "estimator": config.estimator,
+                    "C": config.C,
+                    "random_state": config.random_state,
+                },
+                lineage_id=lineage_id,
+            )
+            logger.info("governance: lineage + model card recorded for %s", config.model_name)
+    except Exception as e:
+        logger.debug("governance integration skipped: %s", e)
+
     logger.info(
         "pipeline done onnx=%s feature_config=%s short_doc=%s",
         onnx_path, feature_config_path, short_doc_path,

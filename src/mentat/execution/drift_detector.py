@@ -11,6 +11,17 @@ from mentat.polymarket.monitor import Alert, MonitorConfig
 logger = logging.getLogger(__name__)
 
 
+def _try_emit(event_type: str, payload: dict) -> None:
+    """Emit an event to the bus if available. Never raises."""
+    try:
+        from mentat.api.event_bus import EventType, get_event_bus
+        bus = get_event_bus()
+        if bus is not None:
+            bus.publish(EventType(event_type), payload)
+    except Exception:
+        pass
+
+
 class LivePerformanceDriftDetector:
     """Detect when live performance degrades vs backtest expectations."""
 
@@ -150,6 +161,14 @@ def run_execution_monitor_check(
                 )
             except Exception:
                 pass  # best effort
+
+    for alert in all_alerts:
+        _try_emit("drift.alert", {
+            "model_id": model_id,
+            "alert_type": alert.alert_type,
+            "severity": alert.severity,
+            "message": alert.message,
+        })
 
     logger.info("execution monitor check for %s: %d alerts", model_id, len(all_alerts))
     return all_alerts

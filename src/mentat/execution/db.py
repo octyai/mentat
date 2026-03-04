@@ -14,6 +14,17 @@ from mentat.execution.schema import ExecutionResult, PredictionRecord
 logger = logging.getLogger(__name__)
 
 
+def _try_emit(event_type: str, payload: dict) -> None:
+    """Emit an event to the bus if available. Never raises."""
+    try:
+        from mentat.api.event_bus import EventType, get_event_bus
+        bus = get_event_bus()
+        if bus is not None:
+            bus.publish(EventType(event_type), payload)
+    except Exception:
+        pass
+
+
 class ExecutionDB:
     """SQLite database for execution results and prediction tracking."""
 
@@ -132,6 +143,7 @@ class ExecutionDB:
             )
             conn.commit()
             logger.debug("inserted execution trade_id=%s", result.trade_id)
+            _try_emit("trade.ingested", {"trade_id": result.trade_id, "model_id": result.model_id, "side": result.side})
         finally:
             self._return_conn(conn)
 
@@ -148,6 +160,7 @@ class ExecutionDB:
             updated = cursor.rowcount > 0
             if updated:
                 logger.debug("settled execution trade_id=%s pnl=%.4f", trade_id, realized_pnl)
+                _try_emit("trade.settled", {"trade_id": trade_id, "realized_pnl": realized_pnl})
             return updated
         finally:
             self._return_conn(conn)

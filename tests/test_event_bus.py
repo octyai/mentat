@@ -1,0 +1,253 @@
+"""Tests for the in-process event bus (M-PRD-056)."""
+
+from __future__ import annotations
+
+import threading
+import time
+
+from mentat.api.event_bus import (
+    Event,
+    EventBus,
+    EventSubscription,
+    EventType,
+    get_event_bus,
+    init_event_bus,
+    reset_event_bus,
+)
+from mentat.api.middleware import request_id_var
+
+
+# ---------------------------------------------------------------------------
+# EventType enum
+# ---------------------------------------------------------------------------
+
+
+def test_event_type_has_15_members() -> None:
+    assert len(EventType) == 15
+
+
+def test_event_type_values_are_dotted() -> None:
+    for et in EventType:
+        assert "." in et.value
+
+
+# ---------------------------------------------------------------------------
+# Event dataclass
+# ---------------------------------------------------------------------------
+
+
+def test_event_to_dict() -> None:
+    e = Event(
+        event_id="e1",
+        event_type=EventType.DRIFT_ALERT,
+        timestamp="2026-01-01T00:00:00+00:00",
+        correlation_id="req-1",
+        payload={"model_id": "m1"},
+    )
+    d = e.to_dict()
+    assert d["event_type"] == "drift.alert"
+    assert d["event_id"] == "e1"
+    assert d["payload"]["model_id"] == "m1"
+
+
+# ---------------------------------------------------------------------------
+# EventBus — publish / subscribe
+# ---------------------------------------------------------------------------
+
+
+def test_publish_returns_event() -> None:
+    bus = EventBus()
+    event = bus.publish(EventType.TRADE_INGESTED, {"trade_id": "t1"})
+    assert isinstance(event, Event)
+    assert event.event_type == EventType.TRADE_INGESTED
+    assert event.payload["trade_id"] == "t1"
+    assert event.event_id  # non-empty uuid
+
+
+def test_subscribe_receives_published_events() -> None:
+    bus = EventBus()
+    sub = bus.subscribe()
+    bus.publish(EventType.TRADE_INGESTED, {"n": 1})
+    bus.publish(EventType.DRIFT_ALERT, {"n": 2})
+    e1 = sub.get(timeout=1)
+    e2 = sub.get(timeout=1)
+    assert e1 is not None and e1.payload["n"] == 1
+    assert e2 is not None and e2.payload["n"] == 2
+
+
+def test_subscribe_with_filter() -> None:
+    bus = EventBus()
+    sub = bus.subscribe(filter_types={EventType.DRIFT_ALERT})
+    bus.publish(EventType.TRADE_INGESTED)
+    bus.publish(EventType.DRIFT_ALERT, {"severity": "critical"})
+    e = sub.get(timeout=1)
+    assert e is not None
+    assert e.event_type == EventType.DRIFT_ALERT
+    # No second event should be available
+    e2 = sub.get(timeout=0.1)
+    assert e2 is None
+
+
+def test_unsubscribe_removes_subscriber() -> None:
+    bus = EventBus()
+    sub = bus.subscribe()
+    assert bus.subscriber_count == 1
+    bus.unsubscribe(sub)
+    assert bus.subscriber_count == 0
+    assert sub.closed
+
+
+# ---------------------------------------------------------------------------
+# EventSubscription
+# ---------------------------------------------------------------------------
+
+
+def test_subscription_iter() -> None:
+    bus = EventBus()
+    sub = bus.subscribe()
+    bus.publish(EventType.TRADE_INGESTED, {"i": 0})
+    bus.publish(EventType.TRADE_SETTLED, {"i": 1})
+
+    # Close after a short delay so __iter__ terminates
+    def _close():
+        time.sleep(0.3)
+        sub.close()
+
+    t = threading.Thread(target=_close, daemon=True)
+    t.start()
+
+    collected = list(sub)
+    assert len(collected) >= 2
+    t.join(timeout=2)
+
+
+def test_subscription_overflow_drops() -> None:
+    sub = EventSubscription(sub_id="s1", maxsize=2)
+    e = Event("e1", EventType.TRADE_INGESTED, "ts", "", {})
+    sub.put(e)
+    sub.put(e)
+    sub.put(e)  # should be silently dropped
+    assert sub.get(timeout=0.1) is not None
+    assert sub.get(timeout=0.1) is not None
+    assert sub.get(timeout=0.1) is None  # nothing left
+
+
+def test_subscription_close_unblocks_get() -> None:
+    sub = EventSubscription(sub_id="s1")
+
+    def _close():
+        time.sleep(0.1)
+        sub.close()
+
+    t = threading.Thread(target=_close, daemon=True)
+    t.start()
+    result = sub.get(timeout=2)
+    assert result is None
+    assert sub.closed
+    t.join(timeout=2)
+
+
+# ---------------------------------------------------------------------------
+# Ring buffer / get_history
+# ---------------------------------------------------------------------------
+
+
+def test_ring_buffer_limits_size() -> None:
+    bus = EventBus(history_size=5)
+    for i in range(10):
+        bus.publish(EventType.TRADE_INGESTED, {"i": i})
+    assert bus.history_size == 5
+    history = bus.get_history()
+    assert len(history) == 5
+    assert history[0].payload["i"] == 5  # oldest kept
+
+
+def test_get_history_filter_by_type() -> None:
+    bus = EventBus()
+    bus.publish(EventType.TRADE_INGESTED)
+    bus.publish(EventType.DRIFT_ALERT)
+    bus.publish(EventType.TRADE_SETTLED)
+    history = bus.get_history(event_types={EventType.DRIFT_ALERT})
+    assert len(history) == 1
+    assert history[0].event_type == EventType.DRIFT_ALERT
+
+
+def test_get_history_since_id() -> None:
+    bus = EventBus()
+    e1 = bus.publish(EventType.TRADE_INGESTED, {"i": 1})
+    bus.publish(EventType.TRADE_INGESTED, {"i": 2})
+    bus.publish(EventType.TRADE_INGESTED, {"i": 3})
+    history = bus.get_history(since_id=e1.event_id)
+    assert len(history) == 2
+    assert history[0].payload["i"] == 2
+
+
+def test_get_history_limit() -> None:
+    bus = EventBus()
+    for i in range(20):
+        bus.publish(EventType.TRADE_INGESTED, {"i": i})
+    history = bus.get_history(limit=5)
+    assert len(history) == 5
+    # Should be the last 5 events
+    assert history[0].payload["i"] == 15
+
+
+# ---------------------------------------------------------------------------
+# Correlation ID propagation
+# ---------------------------------------------------------------------------
+
+
+def test_correlation_id_propagated() -> None:
+    bus = EventBus()
+    token = request_id_var.set("req-abc")
+    try:
+        event = bus.publish(EventType.DRIFT_ALERT)
+        assert event.correlation_id == "req-abc"
+    finally:
+        request_id_var.reset(token)
+
+
+# ---------------------------------------------------------------------------
+# Concurrency
+# ---------------------------------------------------------------------------
+
+
+def test_concurrent_publish_subscribe() -> None:
+    bus = EventBus()
+    sub = bus.subscribe()
+    n = 100
+    barrier = threading.Barrier(n)
+
+    def _publish(idx: int):
+        barrier.wait()
+        bus.publish(EventType.TRADE_INGESTED, {"idx": idx})
+
+    threads = [threading.Thread(target=_publish, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    received = []
+    for _ in range(n):
+        e = sub.get(timeout=2)
+        if e:
+            received.append(e)
+    assert len(received) == n
+    assert bus.history_size == n
+
+
+# ---------------------------------------------------------------------------
+# Singleton accessor
+# ---------------------------------------------------------------------------
+
+
+def test_singleton_init_and_reset() -> None:
+    reset_event_bus()
+    assert get_event_bus() is None
+    bus = init_event_bus(history_size=100)
+    assert get_event_bus() is bus
+    bus2 = init_event_bus(history_size=200)  # idempotent
+    assert bus2 is bus
+    reset_event_bus()
+    assert get_event_bus() is None
