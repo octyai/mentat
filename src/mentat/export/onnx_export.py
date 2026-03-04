@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
 from skl2onnx import convert_sklearn
 from skl2onnx.common.data_types import FloatTensorType
+
+logger = logging.getLogger(__name__)
 
 
 # Default input name for Crank inference; document in short doc.
@@ -54,6 +57,7 @@ def export_sklearn_to_onnx(
     onx = convert_sklearn(model, initial_types=initial_type, target_opset=target_opset)
     with open(path, "wb") as f:
         f.write(onx.SerializeToString())
+    logger.info("onnx export model_type=%s n_features=%d path=%s", type(model).__name__, num_features, path)
 
     # Infer output name and shape from the ONNX graph
     out = onx.graph.output[0]

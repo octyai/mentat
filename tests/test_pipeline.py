@@ -104,6 +104,30 @@ def test_run_pipeline_multi_symbol_data_paths(tmp_path: pytest.TempPathFactory) 
     assert "btc" in doc_text and "eth" in doc_text
 
 
+def test_run_pipeline_per_symbol_backtest(tmp_path: pytest.TempPathFactory) -> None:
+    """When per_symbol_backtest=True and test set has symbol column, short doc gets Per-symbol backtest section."""
+    btc_path = tmp_path / "btc.parquet"
+    eth_path = tmp_path / "eth.parquet"
+    _make_synthetic_parquet(str(btc_path), n_rows=80)
+    _make_synthetic_parquet(str(eth_path), n_rows=80)
+    out_dir = tmp_path / "models"
+    config = PipelineConfig(
+        data_path=btc_path,
+        data_paths=[btc_path, eth_path],
+        output_dir=out_dir,
+        model_name="ps_model",
+        min_train=30,
+        min_val=10,
+        min_test=10,
+        per_symbol_backtest=True,
+    )
+    result = run_pipeline(config)
+    doc_text = result.short_doc_path.read_text()
+    assert "## Per-symbol backtest" in doc_text
+    assert "btc:" in doc_text or "btc " in doc_text
+    assert "eth:" in doc_text or "eth " in doc_text
+
+
 def test_run_pipeline_cv_folds(tmp_path: pytest.TempPathFactory) -> None:
     """When cv_folds is set, pipeline runs walk-forward CV and writes Cross-validation section and cv_report.json."""
     parquet_path = tmp_path / "data.parquet"
@@ -338,6 +362,51 @@ def test_pipeline_feature_names_override(tmp_path: pytest.TempPathFactory) -> No
     shape = sess.get_inputs()[0].shape
     assert len(shape) == 2
     assert shape[1] == 2, f"Expected 2 features in ONNX input, got {shape[1]}"
+
+
+def test_pipeline_feature_sets(tmp_path: pytest.TempPathFactory) -> None:
+    """When feature_sets is set, pipeline uses resolved list (e.g. imbalance,spread) and exports that subset."""
+    parquet_path = tmp_path / "data.parquet"
+    _make_synthetic_parquet(str(parquet_path), n_rows=200)
+    config = PipelineConfig(
+        data_path=parquet_path,
+        output_dir=tmp_path / "out",
+        model_name="m",
+        min_train=30,
+        min_val=10,
+        min_test=10,
+        feature_sets=["imbalance", "spread"],
+    )
+    result = run_pipeline(config)
+    with open(result.feature_config_path) as f:
+        cfg = json.load(f)
+    assert cfg["feature_names"] == ["imbalance", "spread_pct"]
+    import onnxruntime as ort
+    sess = ort.InferenceSession(str(result.onnx_path), providers=["CPUExecutionProvider"])
+    assert sess.get_inputs()[0].shape[1] == 2
+
+
+def test_pipeline_estimator_random_forest(tmp_path: pytest.TempPathFactory) -> None:
+    """Pipeline with estimator=random_forest trains RandomForestClassifier, exports ONNX and feature importance."""
+    parquet_path = tmp_path / "data.parquet"
+    _make_synthetic_parquet(str(parquet_path), n_rows=200)
+    config = PipelineConfig(
+        data_path=parquet_path,
+        output_dir=tmp_path / "out",
+        model_name="m",
+        min_train=30,
+        min_val=10,
+        min_test=10,
+        estimator="random_forest",
+        n_estimators=20,
+    )
+    result = run_pipeline(config)
+    assert result.onnx_path.exists()
+    assert result.train_result.hyperparameters.get("estimator") == "random_forest"
+    imp_path = tmp_path / "out" / "m_feature_importance.json"
+    assert imp_path.is_file()
+    imp = json.loads(imp_path.read_text())
+    assert set(imp.keys()) == set(result.train_result.feature_names)
 
 
 def test_pipeline_regressor(tmp_path: pytest.TempPathFactory) -> None:

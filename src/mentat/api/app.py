@@ -6,20 +6,35 @@ from mentat.log_config import configure_logging
 
 configure_logging()
 
+import json
+import logging
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
+import time
 import zipfile
-from dataclasses import asdict
+from collections import defaultdict
+from dataclasses import asdict, fields
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from uuid import uuid4
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from starlette.middleware.base import BaseHTTPMiddleware
 
-from mentat.backtest import run_backtest_onnx
+from mentat.backtest import run_backtest_onnx, run_monte_carlo
+from mentat.export.feature_stats import compare_feature_stats
 from mentat.export.validate_export import validate_onnx_feature_config
+from mentat.pipeline.run import PipelineConfig
+from mentat.tuning.search import TUNEABLE_PARAMS, run_grid_search, run_random_search
+
+logger = logging.getLogger(__name__)
 
 # Version for /api/health
 def _version() -> str:
@@ -42,6 +57,16 @@ def _base_dir() -> Path | None:
     return Path(raw).resolve()
 
 
+def _max_upload_bytes() -> int:
+    """Max allowed upload body size (bytes). From MENTAT_MAX_UPLOAD_BYTES; default 50 MiB."""
+    raw = os.environ.get("MENTAT_MAX_UPLOAD_BYTES", str(50 * 1024 * 1024))
+    try:
+        n = int(raw)
+        return max(0, n) if n >= 0 else 50 * 1024 * 1024
+    except ValueError:
+        return 50 * 1024 * 1024
+
+
 def _resolve_path(path_str: str, base: Path | None) -> Path:
     """Resolve path; if base is set, path must be under base (no escape)."""
     p = Path(path_str)
@@ -61,73 +86,429 @@ def _cors_origins() -> list[str]:
     return [o.strip() for o in raw.split(",") if o.strip()]
 
 
+# --- RBAC (wire-ready for Crank Control Settings) ---
+# When no real auth is configured, defaults from env allow Settings to call real APIs.
+# Later: swap for API key / JWT; same response contract.
+
+# Role definitions for GET /api/roles (id, name, description).
+_RBAC_ROLES: list[dict[str, str]] = [
+    {"id": "viewer", "name": "Viewer", "description": "Read-only: models, backtest results, feature contract."},
+    {"id": "operator", "name": "Operator", "description": "Run backtests, upload models; no delete or settings."},
+    {"id": "admin", "name": "Admin", "description": "Full access: delete models, change settings."},
+]
+
+# Role -> permissions (scopes) for /api/auth/me.
+_RBAC_ROLE_PERMISSIONS: dict[str, list[str]] = {
+    "viewer": ["models:read", "backtest:read", "contract:read"],
+    "operator": ["models:read", "models:write", "backtest:read", "backtest:run", "contract:read"],
+    "admin": ["models:read", "models:write", "models:delete", "backtest:read", "backtest:run", "contract:read", "settings:read", "settings:write"],
+}
+
+
+def _rbac_default_user() -> str:
+    """Default user id when no auth header is present (for Settings placeholder wiring)."""
+    return os.environ.get("MENTAT_RBAC_DEFAULT_USER", "default").strip() or "default"
+
+
+def _rbac_default_roles() -> list[str]:
+    """Default roles when no auth header is present (comma-separated env)."""
+    raw = os.environ.get("MENTAT_RBAC_DEFAULT_ROLES", "viewer").strip()
+    return [r.strip() for r in raw.split(",") if r.strip()] or ["viewer"]
+
+
+def _rbac_current_principal(request: Request) -> dict[str, Any]:
+    """Current principal from headers (X-User-Id, X-Roles) or env defaults. For Settings API wiring."""
+    user_id = request.headers.get("X-User-Id", "").strip() or _rbac_default_user()
+    roles_header = request.headers.get("X-Roles", "").strip()
+    roles = [r.strip() for r in roles_header.split(",") if r.strip()] if roles_header else _rbac_default_roles()
+    permissions: list[str] = []
+    seen: set[str] = set()
+    for r in roles:
+        for p in _RBAC_ROLE_PERMISSIONS.get(r, []):
+            if p not in seen:
+                seen.add(p)
+                permissions.append(p)
+    return {
+        "user_id": user_id,
+        "display_name": user_id,
+        "roles": roles,
+        "permissions": permissions,
+    }
+
+
+# In-memory metrics for GET /api/metrics (request counts, uptime, latency percentiles).
+_metrics_start_time: float = time.monotonic()
+_metrics_requests: defaultdict[str, int] = defaultdict(int)
+_metrics_by_status: defaultdict[int, int] = defaultdict(int)
+_metrics_latencies: list[float] = []
+_MAX_LATENCIES = 10_000
+
+# In-memory backtest jobs for Backtest Lab table (future-proofed API).
+_BACKTEST_JOBS: dict[str, dict[str, Any]] = {}
+_BACKTEST_JOB_ORDER: list[str] = []
+_MAX_BACKTEST_JOBS = 1_000
+_BACKTEST_JOBS_LOADED = False
+_BACKTEST_JOBS_LOADED_FROM: Path | None = None
+
+# Parameter search jobs (grid/random tuning) for Backtest Lab future workflow.
+_PARAMETER_SEARCH_JOBS: dict[str, dict[str, Any]] = {}
+_PARAMETER_SEARCH_JOB_ORDER: list[str] = []
+_MAX_PARAMETER_SEARCH_JOBS = 500
+_PARAMETER_SEARCH_JOBS_LOADED = False
+_PARAMETER_SEARCH_JOBS_LOADED_FROM: Path | None = None
+_PIPELINE_CONFIG_FIELDS = {f.name for f in fields(PipelineConfig)}
+
+# Inference jobs (Strategy Inference UI — M13).
+_INFERENCE_JOBS: dict[str, dict[str, Any]] = {}
+_INFERENCE_JOB_ORDER: list[str] = []
+_MAX_INFERENCE_JOBS = 1_000
+_INFERENCE_JOBS_LOADED = False
+_INFERENCE_JOBS_LOADED_FROM: Path | None = None
+
+# Ruin analysis jobs (Ruin UI — M15).
+_RUIN_JOBS: dict[str, dict[str, Any]] = {}
+_RUIN_JOB_ORDER: list[str] = []
+_MAX_RUIN_JOBS = 500
+_RUIN_JOBS_LOADED = False
+_RUIN_JOBS_LOADED_FROM: Path | None = None
+
+
+class MetricsMiddleware(BaseHTTPMiddleware):
+    """Record request path, status, and duration for GET /api/metrics."""
+
+    async def dispatch(self, request, call_next):
+        start = time.monotonic()
+        response = await call_next(request)
+        path = request.url.path or "/"
+        status = response.status_code
+        duration = time.monotonic() - start
+        _metrics_requests[path] += 1
+        _metrics_by_status[status] += 1
+        _metrics_latencies.append(duration)
+        if len(_metrics_latencies) > _MAX_LATENCIES:
+            _metrics_latencies.pop(0)
+        return response
+
+
 app = FastAPI(title="Mentat API", description="Backtest and ML for Crank Control", version=_version())
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
     allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+app.add_middleware(MetricsMiddleware)
+
+
+@app.get("/api")
+def api_info() -> dict[str, Any]:
+    """Discovery: service name, version, and links to health, auth, roles, docs, and OpenAPI schema."""
+    return {
+        "service": "Mentat API",
+        "version": _version(),
+        "links": {
+            "health": "/api/health",
+            "auth": "/api/auth/me",
+            "roles": "/api/roles",
+            "model_compare": "/api/models/compare",
+            "parameter_search_jobs": "/api/backtest/parameter-search/jobs",
+            "polymarket_analyze": "/api/polymarket/analyze",
+            "polymarket_leaders": "/api/polymarket/leaders",
+            "polymarket_portfolio": "/api/polymarket/portfolio/optimize",
+            "polymarket_monitors": "/api/polymarket/monitors",
+            "polymarket_alerts": "/api/polymarket/alerts",
+            "ab_tests": "/api/ab-tests",
+            "kalshi_bundle": "/api/kalshi/bundle",
+            "execution_trades": "/api/execution/trades",
+            "execution_metrics": "/api/execution/metrics/{model_id}",
+            "retraining_requests": "/api/retraining/requests",
+            "strategies_ab_roles": "/api/strategies/ab-roles",
+            "inference_jobs": "/api/inference/jobs",
+            "ruin_analyze": "/api/ruin/analyze",
+            "docs": "/docs",
+            "openapi": "/openapi.json",
+        },
+    }
+
+
+@app.get("/api/ml")
+def api_ml_info() -> dict[str, Any]:
+    """Discovery at ML base path: service, version, and links for ML operations (health, models, backtest, auth, roles, docs)."""
+    return {
+        "service": "Mentat ML API",
+        "version": _version(),
+        "links": {
+            "health": "/api/ml/health",
+            "models": "/api/ml/models",
+            "backtest": "/api/ml/backtest",
+            "model_compare": "/api/ml/models/compare",
+            "parameter_search_jobs": "/api/ml/backtest/parameter-search/jobs",
+            "data_download_latest": "/api/data/download-latest",
+            "auth": "/api/ml/auth/me",
+            "roles": "/api/ml/roles",
+            "docs": "/docs",
+            "openapi": "/openapi.json",
+        },
+    }
+
+
+# --- Data: download latest historical (for Crank Control) ---
+
+def _data_scripts_dir() -> Path:
+    """Directory containing scripts (download_binance_historical.py, etc.). Resolved from MENTAT_BASE_DIR or cwd."""
+    base = _base_dir() or Path.cwd()
+    # Scripts may live at repo root (mentat/scripts/) or next to api (mentat/src/mentat/api/ -> ../../.. = mentat)
+    for candidate in [base / "scripts", base, Path(__file__).resolve().parent.parent.parent / "scripts"]:
+        if (candidate / "download_binance_historical.py").is_file():
+            return candidate
+    return base / "scripts"
+
+
+class DownloadLatestRequest(BaseModel):
+    """Optional overrides for download-latest (default: use scripts/binance_download_config.toml)."""
+    config_path: str | None = Field(None, description="Relative or absolute path to TOML config (default: binance_download_config.toml under scripts)")
+    force: bool = Field(False, description="Re-download existing zips")
+    timeout_seconds: int = Field(600, ge=60, le=3600, description="Max time to wait for download (60–3600)")
+
+
+@app.post("/api/data/download-latest")
+def post_data_download_latest(req: DownloadLatestRequest | None = None) -> dict[str, Any]:
+    """Run the Binance historical download script (latest data). Uses monthly for completed months and daily for the current month.
+    Intended for Crank Control to trigger 'download latest'. Blocks until done or timeout; returns status and message."""
+    req = req or DownloadLatestRequest()
+    scripts_dir = _data_scripts_dir()
+    script = scripts_dir / "download_binance_historical.py"
+    if not script.is_file():
+        raise HTTPException(status_code=503, detail="Download script not found; set MENTAT_BASE_DIR to repo root")
+    config_name = req.config_path or "binance_download_config.toml"
+    config_path = Path(config_name)
+    if not config_path.is_absolute():
+        config_path = scripts_dir / config_path.name
+    if not config_path.is_file():
+        raise HTTPException(status_code=400, detail=f"Config not found: {config_path}")
+    cwd = scripts_dir.parent
+    cmd = [sys.executable, str(script), "--config", str(config_path)]
+    if req.force:
+        cmd.append("--force")
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=max(60, min(3600, req.timeout_seconds)),
+        )
+        out = (result.stdout or "").strip()
+        err = (result.stderr or "").strip()
+        if result.returncode == 0:
+            return {"status": "ok", "message": "Download completed", "stdout": out, "stderr": err}
+        return {
+            "status": "failed",
+            "message": err or f"Exit code {result.returncode}",
+            "exit_code": result.returncode,
+            "stdout": out,
+            "stderr": err,
+        }
+    except subprocess.TimeoutExpired:
+        return {"status": "timeout", "message": "Download timed out; may still be running on the server"}
+    except Exception as e:
+        logger.exception("Data download-latest failed")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request) -> dict[str, Any]:
+    """Current principal (user_id, display_name, roles, permissions). Wire-ready for Settings.
+
+    When no real auth is configured, uses MENTAT_RBAC_DEFAULT_USER and MENTAT_RBAC_DEFAULT_ROLES.
+    Optional headers: X-User-Id, X-Roles (comma-separated) for gateway or test overrides.
+    """
+    return _rbac_current_principal(request)
+
+
+@app.get("/api/roles")
+def list_roles() -> dict[str, Any]:
+    """List role definitions (id, name, description). Wire-ready for Settings role picker."""
+    return {"roles": _RBAC_ROLES}
+
+
+@app.get("/api/ml/auth/me")
+def ml_auth_me(request: Request) -> dict[str, Any]:
+    """Alias for GET /api/auth/me so Crank Control Settings can use base path /api/ml."""
+    return auth_me(request)
+
+
+@app.get("/api/ml/roles")
+def ml_list_roles() -> dict[str, Any]:
+    """Alias for GET /api/roles so Crank Control Settings can use base path /api/ml."""
+    return list_roles()
 
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    """Health and version for Crank Control connectivity check."""
-    return {"status": "ok", "version": _version()}
+    """Health and version for Crank Control connectivity check. Includes models_dir and models_dir_accessible for UI hints."""
+    root = _models_dir()
+    try:
+        # Accessible if dir exists or parent exists (we can create the dir on first upload).
+        models_accessible = root.is_dir() or (not root.exists() and root.parent.exists())
+    except OSError:
+        models_accessible = False
+    return {
+        "status": "ok",
+        "version": _version(),
+        "models_dir": str(root),
+        "models_dir_accessible": models_accessible,
+    }
 
 
-@app.get("/api/models")
-def list_models() -> list[dict[str, Any]]:
-    """List exported models (ONNX + feature_config + short_doc) in the models directory (MENTAT_MODELS_DIR or ./models)."""
-    import json
+@app.get("/api/metrics")
+def metrics() -> dict[str, Any]:
+    """Observability: uptime, request counts by path and status, and latency percentiles (p50, p95).
+
+    Suitable for gateways or monitoring; does not expose Prometheus text format (use a sidecar if needed).
+    """
+    uptime = time.monotonic() - _metrics_start_time
+    out: dict[str, Any] = {
+        "uptime_seconds": round(uptime, 2),
+        "requests_total": sum(_metrics_requests.values()),
+        "requests_by_path": dict(_metrics_requests),
+        "requests_by_status": {str(k): v for k, v in _metrics_by_status.items()},
+    }
+    if _metrics_latencies:
+        s = sorted(_metrics_latencies)
+        n = len(s)
+        out["latency_seconds"] = {
+            "p50": round(s[int(n * 0.5)] if n else 0, 4),
+            "p95": round(s[int(n * 0.95)] if n else 0, 4),
+        }
+    return out
+
+
+def _model_item(root: Path, base: str) -> dict[str, Any] | None:
+    """Build one model metadata dict; returns None if ONNX not present."""
+    onnx_path = root / f"{base}.onnx"
+    if not onnx_path.is_file():
+        return None
+    fc = root / f"{base}_feature_config.json"
+    doc = root / f"{base}_short_doc.md"
+    manifest_path = root / f"{base}_manifest.json"
+    feature_stats_path = root / f"{base}_feature_stats.json"
+    data_manifest_path = root / f"{base}_data_manifest.json"
+    version: str | None = None
+    if manifest_path.is_file():
+        try:
+            with open(manifest_path) as f:
+                manifest = json.load(f)
+                version = manifest.get("version")
+        except (json.JSONDecodeError, OSError):
+            pass
+    item: dict[str, Any] = {
+        "name": base,
+        "onnx": onnx_path.name,
+        "feature_config": fc.is_file(),
+        "short_doc": doc.is_file(),
+        "feature_stats": feature_stats_path.is_file(),
+        "data_manifest": data_manifest_path.is_file(),
+        "manifest": manifest_path.is_file(),
+    }
+    if version is not None:
+        item["version"] = version
+    return item
+
+
+def _list_models_raw() -> list[dict[str, Any]]:
+    """Build full list of model items (for list_models / list_ml_models)."""
     root = _models_dir()
     if not root.is_dir():
         return []
     result: list[dict[str, Any]] = []
     for onnx_path in sorted(root.glob("*.onnx")):
         base = onnx_path.stem
-        fc = root / f"{base}_feature_config.json"
-        doc = root / f"{base}_short_doc.md"
-        manifest_path = root / f"{base}_manifest.json"
-        feature_stats_path = root / f"{base}_feature_stats.json"
-        data_manifest_path = root / f"{base}_data_manifest.json"
-        version: str | None = None
-        if manifest_path.is_file():
-            try:
-                with open(manifest_path) as f:
-                    manifest = json.load(f)
-                    version = manifest.get("version")
-            except (json.JSONDecodeError, OSError):
-                pass
-        item: dict[str, Any] = {
-            "name": base,
-            "onnx": onnx_path.name,
-            "feature_config": fc.is_file(),
-            "short_doc": doc.is_file(),
-            "feature_stats": feature_stats_path.is_file(),
-            "data_manifest": data_manifest_path.is_file(),
-            "manifest": manifest_path.is_file(),
-        }
-        if version is not None:
-            item["version"] = version
-        result.append(item)
+        item = _model_item(root, base)
+        if item is not None:
+            result.append(item)
     return result
 
 
-@app.post("/api/models/upload")
-async def upload_model(bundle: UploadFile = File(..., description="ZIP bundle (ONNX + feature_config + short_doc)")) -> dict[str, Any]:
-    """Upload a model bundle (ZIP). Validate ONNX + feature config + short doc, then extract to models directory."""
-    if not bundle.filename or not bundle.filename.lower().endswith(".zip"):
-        raise HTTPException(status_code=400, detail="Upload must be a .zip file")
+@app.get("/api/models")
+def list_models(
+    limit: int | None = Query(None, ge=0, description="Max number of models to return (default: all)."),
+    offset: int | None = Query(None, ge=0, description="Number of models to skip (default: 0)."),
+) -> JSONResponse:
+    """List exported models (ONNX + feature_config + short_doc). Optional limit/offset for pagination; X-Total-Count header set to total."""
+    raw = _list_models_raw()
+    total = len(raw)
+    if limit is not None or offset is not None:
+        off = offset if offset is not None else 0
+        lim = limit if limit is not None else total
+        raw = raw[off : off + lim]
+    return JSONResponse(content=raw, headers={"X-Total-Count": str(total)})
+
+
+@app.get("/api/models/{model_name}")
+def get_model(model_name: str, request: Request) -> dict[str, Any]:
+    """Return metadata for a single model (same shape as one element of GET /api/models). 404 if not found."""
+    if model_name == "compare":
+        include_curves = request.query_params.get("include_curves", "").strip().lower() in ("1", "true", "yes", "on")
+        return compare_models(model_ids=request.query_params.get("model_ids"), include_curves=include_curves)
+    root = _models_dir()
+    # Restrict to stem-like name (no path segments)
+    if "/" in model_name or "\\" in model_name or not model_name.strip():
+        raise HTTPException(status_code=400, detail="Invalid model name")
+    item = _model_item(root, model_name.strip()) if root.is_dir() else None
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"Model not found: {model_name}")
+    return item
+
+
+# Known artifact suffixes for a model bundle; delete only these to avoid removing unrelated files.
+_MODEL_ARTIFACT_SUFFIXES = [
+    ".onnx",
+    "_feature_config.json",
+    "_short_doc.md",
+    "_feature_stats.json",
+    "_data_manifest.json",
+    "_manifest.json",
+    "_feature_importance.json",
+    "_cv_report.json",
+    "_calibration_params.json",
+    "_roc_report.json",
+]
+
+
+def _delete_model_artifacts(model_name: str) -> dict[str, Any]:
+    """Remove all known artifact files for the model from the models dir. 404 if model (onnx) missing."""
+    root = _models_dir()
+    if "/" in model_name or "\\" in model_name or not model_name.strip():
+        raise HTTPException(status_code=400, detail="Invalid model name")
+    base = model_name.strip()
+    onnx_path = root / f"{base}.onnx"
+    if not onnx_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Model not found: {model_name}")
+    for suffix in _MODEL_ARTIFACT_SUFFIXES:
+        p = root / f"{base}{suffix}"
+        if p.is_file():
+            p.unlink()
+    return {"name": base, "status": "deleted"}
+
+
+@app.delete("/api/models/{model_name}")
+def delete_model(model_name: str) -> dict[str, Any]:
+    """Remove a model and its artifacts from the registry. For Crank Control ML page."""
+    return _delete_model_artifacts(model_name)
+
+
+@app.delete("/api/ml/models/{model_id}")
+def delete_ml_model(model_id: str) -> dict[str, Any]:
+    """Alias for DELETE /api/models/{name} so Crank Control can use base path /api/ml."""
+    return _delete_model_artifacts(model_id)
+
+
+def _upload_bundle_bytes(contents: bytes) -> dict[str, Any]:
+    """Validate and extract ZIP bundle to models dir. Raises HTTPException on failure."""
     root = _models_dir()
     root.mkdir(parents=True, exist_ok=True)
-
-    try:
-        contents = await bundle.read()
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to read upload: {e}")
-
     with tempfile.TemporaryDirectory(prefix="mentat_upload_") as tmpdir:
         tmp = Path(tmpdir)
         zip_path = tmp / "bundle.zip"
@@ -137,7 +518,6 @@ async def upload_model(bundle: UploadFile = File(..., description="ZIP bundle (O
                 zf.extractall(tmp / "extract")
         except zipfile.BadZipFile as e:
             raise HTTPException(status_code=400, detail=f"Invalid ZIP: {e}")
-
         extract_dir = tmp / "extract"
         onnx_files = list(extract_dir.glob("*.onnx"))
         if len(onnx_files) != 1:
@@ -171,16 +551,627 @@ async def upload_model(bundle: UploadFile = File(..., description="ZIP bundle (O
     return {"name": model_name, "status": "uploaded"}
 
 
+@app.post("/api/models/upload")
+async def upload_model(bundle: UploadFile = File(..., description="ZIP bundle (ONNX + feature_config + short_doc)")) -> dict[str, Any]:
+    """Upload a model bundle (ZIP). Validate ONNX + feature config + short doc, then extract to models directory."""
+    if not bundle.filename or not bundle.filename.lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="Upload must be a .zip file")
+    try:
+        contents = await bundle.read()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to read upload: {e}")
+    max_bytes = _max_upload_bytes()
+    if max_bytes > 0 and len(contents) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Upload exceeds max size ({max_bytes} bytes). Set MENTAT_MAX_UPLOAD_BYTES to allow larger uploads.",
+        )
+    return _upload_bundle_bytes(contents)
+
+
+@app.get("/api/ml/health")
+def ml_health() -> dict[str, Any]:
+    """Alias for GET /api/health so Crank Control can use base path /api/ml for health check."""
+    return health()
+
+
+@app.get("/api/ml/models")
+def list_ml_models(
+    limit: int | None = Query(None, ge=0, description="Max number of models to return (default: all)."),
+    offset: int | None = Query(None, ge=0, description="Number of models to skip (default: 0)."),
+) -> JSONResponse:
+    """List models; alias for GET /api/models so Crank Control can use base path /api/ml/ (same pagination)."""
+    raw = _list_models_raw()
+    total = len(raw)
+    if limit is not None or offset is not None:
+        off = offset if offset is not None else 0
+        lim = limit if limit is not None else total
+        raw = raw[off : off + lim]
+    return JSONResponse(content=raw, headers={"X-Total-Count": str(total)})
+
+
+@app.get("/api/ml/models/{model_id}")
+def get_ml_model(model_id: str, request: Request) -> dict[str, Any]:
+    """Single model metadata; alias for GET /api/models/{name} for Crank Control."""
+    if model_id == "compare":
+        include_curves = request.query_params.get("include_curves", "").strip().lower() in ("1", "true", "yes", "on")
+        return compare_ml_models(model_ids=request.query_params.get("model_ids"), include_curves=include_curves)
+    return get_model(model_id, request)
+
+
+@app.post("/api/ml/models")
+async def upload_ml_model(bundle: UploadFile = File(..., description="ZIP bundle (ONNX + feature_config + short_doc); alias for POST /api/models/upload")) -> dict[str, Any]:
+    """Upload a model bundle (ZIP). Same contract as POST /api/models/upload for Crank Control ML page."""
+    if not bundle.filename or not bundle.filename.lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="Upload must be a .zip file")
+    try:
+        contents = await bundle.read()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to read upload: {e}")
+    max_bytes = _max_upload_bytes()
+    if max_bytes > 0 and len(contents) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Upload exceeds max size ({max_bytes} bytes). Set MENTAT_MAX_UPLOAD_BYTES to allow larger uploads.",
+        )
+    return _upload_bundle_bytes(contents)
+
+
+def _get_model_contract(model_name: str) -> dict[str, Any]:
+    """Build per-model feature contract from feature_config + optional feature_stats."""
+    root = _models_dir()
+    if "/" in model_name or "\\" in model_name or not model_name.strip():
+        raise HTTPException(status_code=400, detail="Invalid model name")
+    if not (root / f"{model_name}.onnx").is_file():
+        raise HTTPException(status_code=404, detail=f"Model not found: {model_name}")
+    fc_path = root / f"{model_name}_feature_config.json"
+    if not fc_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Feature config not found for model {model_name}")
+    try:
+        with open(fc_path) as f:
+            fc = json.load(f)
+    except (json.JSONDecodeError, OSError) as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    names: list[str] = fc.get("feature_names") or []
+    window_length = fc.get("window_length", 1)
+    norm = fc.get("normalization") or {}
+    stats_path = root / f"{model_name}_feature_stats.json"
+    stats: dict[str, dict[str, float]] = {}
+    if stats_path.is_file():
+        try:
+            with open(stats_path) as f:
+                stats = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            pass
+    features: list[dict[str, Any]] = []
+    for name in names:
+        entry: dict[str, Any] = {"name": name, "type": "float"}
+        if name in norm:
+            entry["normalization"] = norm[name]
+        if name in stats:
+            s = stats[name]
+            entry["expected_range"] = {k: v for k, v in s.items() if k in ("mean", "std", "q25", "q50", "q75")}
+        features.append(entry)
+    return {
+        "feature_names": names,
+        "window_length": window_length,
+        "features": features,
+        "normalization": norm if norm else None,
+    }
+
+
+@app.get("/api/models/{model_name}/contract")
+def get_model_contract(model_name: str) -> dict[str, Any]:
+    """Per-model feature contract (name, type, expected range, normalization). See API_CONTRACT."""
+    return _get_model_contract(model_name)
+
+
+@app.get("/api/ml/models/{model_id}/contract")
+def get_ml_model_contract(model_id: str) -> dict[str, Any]:
+    """Alias for GET /api/models/{name}/contract for Crank Control (feature contract table)."""
+    return _get_model_contract(model_id)
+
+
+@app.get("/api/models/compare")
+def compare_models(
+    model_ids: str | None = Query(None, description="Comma-separated model ids. If omitted, compare all models in registry."),
+    include_curves: bool = Query(False, description="Include ROC curve arrays when available."),
+) -> dict[str, Any]:
+    """Compare models by ROC/AUC when roc_report artifacts are present."""
+    all_models = {m["name"] for m in _list_models_raw()}
+    selected = [m.strip() for m in model_ids.split(",")] if model_ids else sorted(all_models)
+    selected = [m for m in selected if m]
+    missing = [m for m in selected if m not in all_models]
+    entries = [_compare_model_entry(m, include_curves=include_curves) for m in selected if m in all_models]
+    entries.sort(key=lambda e: (e.get("roc_auc") is None, -(e.get("roc_auc") or 0.0), e["id"]))
+    ranked = [e["id"] for e in entries if isinstance(e.get("roc_auc"), (int, float))]
+    out: dict[str, Any] = {
+        "metric": "roc_auc",
+        "models": entries,
+        "ranked_model_ids": ranked,
+    }
+    if ranked:
+        out["best_model_id"] = ranked[0]
+    if missing:
+        out["missing_models"] = missing
+    return out
+
+
+@app.get("/api/ml/models/compare")
+def compare_ml_models(
+    model_ids: str | None = Query(None, description="Comma-separated model ids. If omitted, compare all models in registry."),
+    include_curves: bool = Query(False, description="Include ROC curve arrays when available."),
+) -> dict[str, Any]:
+    """Alias for GET /api/models/compare for Crank Control ML base path."""
+    return compare_models(model_ids=model_ids, include_curves=include_curves)
+
+
+@app.get("/api/models/{model_name}/feature_stats")
+def get_model_feature_stats(model_name: str) -> dict[str, Any]:
+    """Return stored train-set feature stats (baseline for drift). 404 if model or feature_stats missing."""
+    root = _models_dir()
+    path = root / f"{model_name}_feature_stats.json"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail=f"Feature stats not found for model {model_name}")
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (json.JSONDecodeError, OSError) as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class DriftRequest(BaseModel):
+    """Current feature stats (mean, std per feature) to compare to stored baseline."""
+
+    feature_stats: dict[str, dict[str, float]]
+
+
+@app.post("/api/models/{model_name}/drift")
+def post_model_drift(model_name: str, req: DriftRequest) -> dict[str, Any]:
+    """Compare current feature stats to stored train-set baseline; returns per-feature and overall drift score."""
+    root = _models_dir()
+    path = root / f"{model_name}_feature_stats.json"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail=f"Feature stats not found for model {model_name}")
+    try:
+        with open(path) as f:
+            baseline = json.load(f)
+    except (json.JSONDecodeError, OSError) as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return compare_feature_stats(baseline, req.feature_stats)
+
+
+@app.get("/api/ml/models/{model_id}/feature_stats")
+def get_ml_model_feature_stats(model_id: str) -> dict[str, Any]:
+    """Alias for GET /api/models/{name}/feature_stats (baseline for drift)."""
+    return get_model_feature_stats(model_id)
+
+
+@app.post("/api/ml/models/{model_id}/drift")
+def post_ml_model_drift(model_id: str, req: DriftRequest) -> dict[str, Any]:
+    """Alias for POST /api/models/{name}/drift (compare current stats to baseline)."""
+    return post_model_drift(model_id, req)
+
+
 class BacktestRequest(BaseModel):
     data_path: str
     onnx_path: str
     feature_config_path: str
     include_equity_curve: bool = False
+    run_monte_carlo: bool = False
+    num_monte_carlo_runs: int = 100
+    symbol: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
 
 
-@app.post("/api/backtest")
-def run_backtest(req: BacktestRequest) -> dict[str, Any]:
-    """Run backtest from ONNX + feature config; paths are server-local (relative to cwd or MENTAT_BASE_DIR)."""
+class ParameterSearchRequest(BaseModel):
+    """Request for hyperparameter search (grid/random) over pipeline config."""
+
+    data_path: str
+    search_space: dict[str, list[Any]]
+    method: Literal["grid", "random"] = "grid"
+    n_trials: int = 20  # only used when method == "random"
+    metric: Literal["sharpe_ratio", "net_pnl", "-max_drawdown"] = "sharpe_ratio"
+    random_state: int = 42
+    keep_trials: bool = True
+    output_dir: str | None = None
+    model_name: str = "model"
+    pipeline_overrides: dict[str, Any] = Field(default_factory=dict)
+
+
+def _now_iso8601() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _normalize_search_space(search_space: dict[str, list[Any]]) -> dict[str, list[Any]]:
+    if not search_space:
+        raise HTTPException(status_code=400, detail="search_space must include at least one parameter")
+    normalized: dict[str, list[Any]] = {}
+    for key, values in search_space.items():
+        if key not in TUNEABLE_PARAMS:
+            raise HTTPException(status_code=400, detail=f"Unsupported search parameter: {key}")
+        if not isinstance(values, list) or not values:
+            raise HTTPException(status_code=400, detail=f"search_space[{key}] must be a non-empty array")
+        casted: list[Any] = []
+        caster = TUNEABLE_PARAMS[key]
+        for v in values:
+            try:
+                casted.append(caster(v))
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail=f"Invalid value for search_space[{key}]: {v!r}")
+        normalized[key] = casted
+    return normalized
+
+
+def _build_pipeline_config_for_search(req: ParameterSearchRequest, job_id: str) -> PipelineConfig:
+    kwargs: dict[str, Any] = {
+        "data_path": req.data_path,
+        "output_dir": req.output_dir or str((Path.cwd() / ".mentat" / "search_jobs" / job_id).resolve()),
+        "model_name": req.model_name,
+    }
+    for key, value in req.pipeline_overrides.items():
+        if key not in _PIPELINE_CONFIG_FIELDS:
+            raise HTTPException(status_code=400, detail=f"Unknown pipeline override: {key}")
+        if key in ("data_path", "output_dir", "model_name"):
+            raise HTTPException(status_code=400, detail=f"pipeline_overrides cannot set reserved field: {key}")
+        if key == "hidden_layer_sizes" and isinstance(value, list):
+            value = tuple(int(v) for v in value)
+        kwargs[key] = value
+    try:
+        return PipelineConfig(**kwargs)
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=400, detail=f"Invalid pipeline overrides: {e}")
+
+
+def _parameter_search_job_list_item(job: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": job["id"],
+        "status": job["status"],
+        "created_at": job["created_at"],
+        "method": job.get("method"),
+        "metric": job.get("metric"),
+        "num_trials": job.get("num_trials"),
+        "num_succeeded": job.get("num_succeeded"),
+        "best_sharpe": job.get("best_sharpe"),
+        "best_net_pnl": job.get("best_net_pnl"),
+    }
+
+
+def _insert_parameter_search_job(job: dict[str, Any]) -> None:
+    _ensure_parameter_search_jobs_loaded()
+    job_id = str(job["id"])
+    _PARAMETER_SEARCH_JOBS[job_id] = job
+    if job_id in _PARAMETER_SEARCH_JOB_ORDER:
+        _PARAMETER_SEARCH_JOB_ORDER.remove(job_id)
+    _PARAMETER_SEARCH_JOB_ORDER.append(job_id)
+    while len(_PARAMETER_SEARCH_JOB_ORDER) > _MAX_PARAMETER_SEARCH_JOBS:
+        evicted = _PARAMETER_SEARCH_JOB_ORDER.pop(0)
+        _PARAMETER_SEARCH_JOBS.pop(evicted, None)
+    _persist_parameter_search_jobs()
+
+
+def _record_parameter_search_job(
+    req: ParameterSearchRequest,
+    *,
+    status: Literal["pending", "running", "completed", "failed"],
+) -> dict[str, Any]:
+    job: dict[str, Any] = {
+        "id": str(uuid4()),
+        "status": status,
+        "created_at": _now_iso8601(),
+        "method": req.method,
+        "metric": req.metric,
+        "num_trials": req.n_trials if req.method == "random" else None,
+        "request": req.model_dump(),
+    }
+    _insert_parameter_search_job(job)
+    logger.info("parameter_search job %s status=%s method=%s", job["id"], status, req.method)
+    return job
+
+
+def _run_parameter_search_job(req: ParameterSearchRequest, job: dict[str, Any]) -> dict[str, Any]:
+    search_space = _normalize_search_space(req.search_space)
+    base_config = _build_pipeline_config_for_search(req, str(job["id"]))
+    if req.method == "random":
+        n_trials = max(1, int(req.n_trials))
+        best_config, best_result, trials = run_random_search(
+            base_config,
+            search_space,
+            n_trials=n_trials,
+            metric=req.metric,
+            random_state=req.random_state,
+            keep_trials=req.keep_trials,
+        )
+    else:
+        best_config, best_result, trials = run_grid_search(
+            base_config,
+            search_space,
+            metric=req.metric,
+            keep_trials=req.keep_trials,
+        )
+    trials_out = [
+        {
+            "trial_id": int(t.trial_id),
+            "params": dict(t.params),
+            "sharpe_ratio": float(t.sharpe_ratio),
+            "net_pnl": float(t.net_pnl),
+            "num_trades": int(t.num_trades),
+            "max_drawdown": float(t.max_drawdown),
+            "success": bool(t.success),
+            "error": t.error,
+        }
+        for t in trials
+    ]
+    num_succeeded = sum(1 for t in trials if t.success)
+    result: dict[str, Any] = {
+        "best_config": {
+            "output_dir": str(best_config.output_dir),
+            "model_name": best_config.model_name,
+        },
+        "best_metrics": {
+            "sharpe_ratio": float(best_result.backtest_result.sharpe_ratio),
+            "net_pnl": float(best_result.backtest_result.net_pnl),
+            "sortino_ratio": float(best_result.backtest_result.sortino_ratio),
+            "num_trades": int(best_result.backtest_result.num_trades),
+            "max_drawdown": float(best_result.backtest_result.max_drawdown),
+        },
+        "trials": trials_out,
+        "num_trials": len(trials_out),
+        "num_succeeded": num_succeeded,
+    }
+    job["status"] = "completed"
+    job["result"] = result
+    job["num_trials"] = len(trials_out)
+    job["num_succeeded"] = num_succeeded
+    job["best_sharpe"] = result["best_metrics"]["sharpe_ratio"]
+    job["best_net_pnl"] = result["best_metrics"]["net_pnl"]
+    _persist_parameter_search_jobs()
+    return job
+
+
+def _read_json_file(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _compare_model_entry(model_id: str, include_curves: bool = False) -> dict[str, Any]:
+    root = _models_dir()
+    entry: dict[str, Any] = {"id": model_id}
+    manifest = _read_json_file(root / f"{model_id}_manifest.json")
+    if manifest and isinstance(manifest.get("version"), str):
+        entry["version"] = manifest["version"]
+    cv_report = _read_json_file(root / f"{model_id}_cv_report.json")
+    if cv_report:
+        entry["cv_metric"] = cv_report.get("metric")
+        entry["cv_val_mean"] = cv_report.get("val_mean")
+        entry["cv_val_std"] = cv_report.get("val_std")
+    roc_report = _read_json_file(root / f"{model_id}_roc_report.json")
+    roc_auc: float | None = None
+    if roc_report:
+        raw_auc = roc_report.get("roc_auc")
+        if isinstance(raw_auc, (int, float)):
+            roc_auc = float(raw_auc)
+            entry["roc_auc"] = roc_auc
+        curve = roc_report.get("roc_curve")
+        if include_curves and isinstance(curve, dict):
+            fpr = curve.get("fpr")
+            tpr = curve.get("tpr")
+            thresholds = curve.get("thresholds")
+            if isinstance(fpr, list) and isinstance(tpr, list):
+                entry["roc_curve"] = {
+                    "fpr": fpr,
+                    "tpr": tpr,
+                    "thresholds": thresholds if isinstance(thresholds, list) else None,
+                }
+    return entry
+
+
+def _backtest_jobs_path() -> Path:
+    """Path for persisted backtest jobs JSON."""
+    raw = os.environ.get("MENTAT_BACKTEST_JOBS_PATH")
+    if raw and raw.strip():
+        return Path(raw.strip()).resolve()
+    return (Path.cwd() / ".mentat" / "backtest_jobs.json").resolve()
+
+
+def _persist_backtest_jobs() -> None:
+    """Persist jobs/order to disk as JSON (best-effort)."""
+    path = _backtest_jobs_path()
+    payload = {"order": _BACKTEST_JOB_ORDER, "jobs": _BACKTEST_JOBS}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(path.suffix + ".tmp")
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=True)
+        os.replace(tmp_path, path)
+    except OSError as e:
+        logger.warning("Failed to persist backtest jobs to %s: %s", path, e)
+
+
+def _load_backtest_jobs() -> None:
+    """Load jobs/order from disk into memory (best-effort, validates shape)."""
+    global _BACKTEST_JOBS_LOADED, _BACKTEST_JOBS_LOADED_FROM
+    path = _backtest_jobs_path()
+    _BACKTEST_JOBS.clear()
+    _BACKTEST_JOB_ORDER.clear()
+    if path.is_file():
+        try:
+            with open(path, encoding="utf-8") as f:
+                payload = json.load(f)
+            order = payload.get("order")
+            jobs = payload.get("jobs")
+            if isinstance(order, list) and isinstance(jobs, dict):
+                for jid in order:
+                    if isinstance(jid, str) and jid in jobs and isinstance(jobs[jid], dict):
+                        _BACKTEST_JOB_ORDER.append(jid)
+                        _BACKTEST_JOBS[jid] = jobs[jid]
+        except (OSError, json.JSONDecodeError) as e:
+            logger.warning("Failed to load backtest jobs from %s: %s", path, e)
+    _BACKTEST_JOBS_LOADED = True
+    _BACKTEST_JOBS_LOADED_FROM = path
+
+
+def _ensure_backtest_jobs_loaded() -> None:
+    """Ensure in-memory jobs reflect persisted file for current configured path."""
+    path = _backtest_jobs_path()
+    if (not _BACKTEST_JOBS_LOADED) or (_BACKTEST_JOBS_LOADED_FROM != path):
+        _load_backtest_jobs()
+
+
+def _parameter_search_jobs_path() -> Path:
+    """Path for persisted parameter-search jobs JSON."""
+    raw = os.environ.get("MENTAT_PARAMETER_SEARCH_JOBS_PATH")
+    if raw and raw.strip():
+        return Path(raw.strip()).resolve()
+    return (Path.cwd() / ".mentat" / "parameter_search_jobs.json").resolve()
+
+
+def _persist_parameter_search_jobs() -> None:
+    """Persist parameter-search jobs/order to disk as JSON (best-effort)."""
+    path = _parameter_search_jobs_path()
+    payload = {"order": _PARAMETER_SEARCH_JOB_ORDER, "jobs": _PARAMETER_SEARCH_JOBS}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(path.suffix + ".tmp")
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=True)
+        os.replace(tmp_path, path)
+    except OSError as e:
+        logger.warning("Failed to persist parameter-search jobs to %s: %s", path, e)
+
+
+def _load_parameter_search_jobs() -> None:
+    """Load parameter-search jobs/order from disk (best-effort, validates shape)."""
+    global _PARAMETER_SEARCH_JOBS_LOADED, _PARAMETER_SEARCH_JOBS_LOADED_FROM
+    path = _parameter_search_jobs_path()
+    _PARAMETER_SEARCH_JOBS.clear()
+    _PARAMETER_SEARCH_JOB_ORDER.clear()
+    if path.is_file():
+        try:
+            with open(path, encoding="utf-8") as f:
+                payload = json.load(f)
+            order = payload.get("order")
+            jobs = payload.get("jobs")
+            if isinstance(order, list) and isinstance(jobs, dict):
+                for jid in order:
+                    if isinstance(jid, str) and jid in jobs and isinstance(jobs[jid], dict):
+                        _PARAMETER_SEARCH_JOB_ORDER.append(jid)
+                        _PARAMETER_SEARCH_JOBS[jid] = jobs[jid]
+        except (OSError, json.JSONDecodeError) as e:
+            logger.warning("Failed to load parameter-search jobs from %s: %s", path, e)
+    _PARAMETER_SEARCH_JOBS_LOADED = True
+    _PARAMETER_SEARCH_JOBS_LOADED_FROM = path
+
+
+def _ensure_parameter_search_jobs_loaded() -> None:
+    """Ensure in-memory parameter-search jobs reflect persisted file for configured path."""
+    path = _parameter_search_jobs_path()
+    if (not _PARAMETER_SEARCH_JOBS_LOADED) or (_PARAMETER_SEARCH_JOBS_LOADED_FROM != path):
+        _load_parameter_search_jobs()
+
+
+def _insert_backtest_job(job: dict[str, Any]) -> None:
+    _ensure_backtest_jobs_loaded()
+    job_id = str(job["id"])
+    _BACKTEST_JOBS[job_id] = job
+    if job_id in _BACKTEST_JOB_ORDER:
+        _BACKTEST_JOB_ORDER.remove(job_id)
+    _BACKTEST_JOB_ORDER.append(job_id)
+    while len(_BACKTEST_JOB_ORDER) > _MAX_BACKTEST_JOBS:
+        evicted = _BACKTEST_JOB_ORDER.pop(0)
+        _BACKTEST_JOBS.pop(evicted, None)
+    _persist_backtest_jobs()
+
+
+def _job_list_item(job: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": job["id"],
+        "status": job["status"],
+        "created_at": job["created_at"],
+        "sharpe": job.get("sharpe"),
+        "sortino": job.get("sortino"),
+        "start_date": job.get("start_date"),
+        "end_date": job.get("end_date"),
+        "symbol": job.get("symbol"),
+    }
+
+
+def _compare_backtest_jobs_response(
+    *,
+    selected_ids: list[str] | None = None,
+    limit: int = 5,
+    include_equity: bool = False,
+) -> dict[str, Any]:
+    _ensure_backtest_jobs_loaded()
+    ordered = [jid for jid in reversed(_BACKTEST_JOB_ORDER) if jid in _BACKTEST_JOBS]
+    if selected_ids:
+        selected_set = {jid for jid in selected_ids if jid in _BACKTEST_JOBS}
+        picked = [jid for jid in ordered if jid in selected_set]
+    else:
+        picked = ordered[: max(1, limit)]
+    compared: list[dict[str, Any]] = []
+    leaderboard: list[dict[str, Any]] = []
+    for jid in picked:
+        job = _BACKTEST_JOBS[jid]
+        result = job.get("result") if isinstance(job.get("result"), dict) else {}
+        entry: dict[str, Any] = {
+            "id": jid,
+            "status": job.get("status"),
+            "created_at": job.get("created_at"),
+            "net_pnl": result.get("net_pnl"),
+            "sharpe_ratio": result.get("sharpe_ratio"),
+            "sortino_ratio": result.get("sortino_ratio"),
+            "num_trades": result.get("num_trades"),
+            "max_drawdown": result.get("max_drawdown"),
+        }
+        if include_equity:
+            entry["equity_curve"] = result.get("equity_curve")
+            entry["trade_pnls"] = result.get("trade_pnls")
+        compared.append(entry)
+        if isinstance(entry.get("sharpe_ratio"), (int, float)):
+            leaderboard.append({"id": jid, "metric": "sharpe_ratio", "value": float(entry["sharpe_ratio"])})
+    leaderboard.sort(key=lambda x: x["value"], reverse=True)
+    out: dict[str, Any] = {"jobs": compared, "leaderboard": leaderboard}
+    if leaderboard:
+        out["best_job_id"] = leaderboard[0]["id"]
+    return out
+
+
+def _record_backtest_job(
+    req: BacktestRequest,
+    *,
+    status: str,
+    result: dict[str, Any] | None = None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    job: dict[str, Any] = {
+        "id": str(uuid4()),
+        "status": status,
+        "created_at": _now_iso8601(),
+        "symbol": req.symbol,
+        "start_date": req.start_date,
+        "end_date": req.end_date,
+        "request": req.model_dump(),
+        "result": result,
+        "error": error,
+    }
+    if result is not None:
+        job["sharpe"] = result.get("sharpe_ratio")
+        job["sortino"] = result.get("sortino_ratio")
+    _insert_backtest_job(job)
+    logger.info("backtest job %s status=%s", job["id"], status)
+    return job
+
+
+def _execute_backtest(req: BacktestRequest) -> dict[str, Any]:
+    """Run backtest request and return response payload. Raises HTTPException(400) on input/runtime issues."""
     base = _base_dir()
     try:
         data_path = _resolve_path(req.data_path, base)
@@ -198,12 +1189,16 @@ def run_backtest(req: BacktestRequest) -> dict[str, Any]:
     if not feature_config_path.is_file():
         raise HTTPException(status_code=400, detail=f"Feature config not found: {feature_config_path}")
 
+    # When Monte Carlo is requested we need trade_pnls; request equity curve for that run only if needed.
+    need_equity_for_mc = req.run_monte_carlo and not req.include_equity_curve
+    return_curve = req.include_equity_curve or need_equity_for_mc
+
     try:
         result = run_backtest_onnx(
             data_path,
             onnx_path,
             feature_config_path,
-            return_equity_curve=req.include_equity_curve,
+            return_equity_curve=return_curve,
         )
     except (ValueError, FileNotFoundError, NotADirectoryError) as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -212,4 +1207,1879 @@ def run_backtest(req: BacktestRequest) -> dict[str, Any]:
     if not req.include_equity_curve:
         out.pop("equity_curve", None)
         out.pop("trade_pnls", None)
+
+    if req.run_monte_carlo:
+        num_runs = max(0, min(req.num_monte_carlo_runs, 10_000))
+        starting_equity = result.final_equity - result.net_pnl
+        monte_carlo_result = run_monte_carlo(result, num_runs, starting_equity)
+        out["monte_carlo"] = asdict(monte_carlo_result)
+
     return out
+
+
+@app.get("/api/backtest/jobs")
+def list_backtest_jobs() -> dict[str, Any]:
+    """List recent backtest jobs for Backtest Lab table (newest first)."""
+    _ensure_backtest_jobs_loaded()
+    jobs = [_job_list_item(_BACKTEST_JOBS[jid]) for jid in reversed(_BACKTEST_JOB_ORDER) if jid in _BACKTEST_JOBS]
+    return {"jobs": jobs}
+
+
+@app.get("/api/backtest/jobs/compare")
+def compare_backtest_jobs(
+    job_ids: str | None = Query(None, description="Comma-separated backtest job ids to compare. Default: newest jobs."),
+    limit: int = Query(5, ge=1, le=50, description="Number of recent jobs to compare when job_ids is omitted."),
+    include_equity: bool = Query(False, description="Include equity_curve/trade_pnls when present."),
+) -> dict[str, Any]:
+    """Compare backtest jobs by key metrics (and optional curves) for leaderboard/workflow UIs."""
+    selected = [j.strip() for j in job_ids.split(",")] if job_ids else None
+    return _compare_backtest_jobs_response(selected_ids=selected, limit=limit, include_equity=include_equity)
+
+
+@app.get("/api/backtest/jobs/{job_id}")
+def get_backtest_job(job_id: str) -> dict[str, Any]:
+    """Get one backtest job, including request, optional result, and optional error."""
+    _ensure_backtest_jobs_loaded()
+    job = _BACKTEST_JOBS.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Backtest job not found: {job_id}")
+    return job
+
+
+@app.post("/api/backtest/jobs")
+def submit_backtest_job(req: BacktestRequest) -> dict[str, Any]:
+    """Submit a backtest job and run it synchronously (status transitions to completed/failed)."""
+    job = _record_backtest_job(req, status="running")
+    try:
+        result = _execute_backtest(req)
+        job["status"] = "completed"
+        job["result"] = result
+        job["sharpe"] = result.get("sharpe_ratio")
+        job["sortino"] = result.get("sortino_ratio")
+        _persist_backtest_jobs()
+        return job
+    except HTTPException as e:
+        job["status"] = "failed"
+        job["error"] = str(e.detail)
+        _persist_backtest_jobs()
+        raise
+
+
+@app.get("/api/backtest/parameter-search/jobs")
+def list_parameter_search_jobs() -> dict[str, Any]:
+    """List parameter-search jobs (newest first)."""
+    _ensure_parameter_search_jobs_loaded()
+    jobs = [
+        _parameter_search_job_list_item(_PARAMETER_SEARCH_JOBS[jid])
+        for jid in reversed(_PARAMETER_SEARCH_JOB_ORDER)
+        if jid in _PARAMETER_SEARCH_JOBS
+    ]
+    return {"jobs": jobs}
+
+
+@app.get("/api/backtest/parameter-search/jobs/{job_id}")
+def get_parameter_search_job(job_id: str) -> dict[str, Any]:
+    """Get one parameter-search job with request/result/error."""
+    _ensure_parameter_search_jobs_loaded()
+    job = _PARAMETER_SEARCH_JOBS.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Parameter-search job not found: {job_id}")
+    return job
+
+
+@app.post("/api/backtest/parameter-search/jobs")
+def submit_parameter_search_job(req: ParameterSearchRequest) -> dict[str, Any]:
+    """Submit a parameter search (grid/random) and run synchronously."""
+    job = _record_parameter_search_job(req, status="running")
+    try:
+        return _run_parameter_search_job(req, job)
+    except (HTTPException, ValueError, FileNotFoundError, NotADirectoryError) as e:
+        detail = str(e.detail) if isinstance(e, HTTPException) else str(e)
+        job["status"] = "failed"
+        job["error"] = detail
+        _persist_parameter_search_jobs()
+        if isinstance(e, HTTPException):
+            raise
+        raise HTTPException(status_code=400, detail=detail)
+
+
+@app.post("/api/backtest")
+def run_backtest(req: BacktestRequest) -> dict[str, Any]:
+    """Run backtest from ONNX + feature config; paths are server-local (relative to cwd or MENTAT_BASE_DIR).
+
+    When run_monte_carlo is True, response includes optional monte_carlo: num_runs,
+    pnl_percentiles (p5, p50, p95), sharpe_percentiles, confidence_interval_95 (wire-ready for Crank Control).
+    """
+    try:
+        out = _execute_backtest(req)
+    except HTTPException as e:
+        _record_backtest_job(req, status="failed", error=str(e.detail))
+        raise
+    _record_backtest_job(req, status="completed", result=out)
+    return out
+
+
+@app.post("/api/ml/backtest")
+def run_ml_backtest(req: BacktestRequest) -> dict[str, Any]:
+    """Alias for POST /api/backtest so Backtest Lab can use base path /api/ml."""
+    return run_backtest(req)
+
+
+@app.get("/api/ml/backtest/jobs")
+def list_ml_backtest_jobs() -> dict[str, Any]:
+    """Alias for GET /api/backtest/jobs so Backtest Lab can use /api/ml base path."""
+    return list_backtest_jobs()
+
+
+@app.get("/api/ml/backtest/jobs/compare")
+def compare_ml_backtest_jobs(
+    job_ids: str | None = Query(None, description="Comma-separated backtest job ids to compare. Default: newest jobs."),
+    limit: int = Query(5, ge=1, le=50, description="Number of recent jobs to compare when job_ids is omitted."),
+    include_equity: bool = Query(False, description="Include equity_curve/trade_pnls when present."),
+) -> dict[str, Any]:
+    """Alias for GET /api/backtest/jobs/compare."""
+    return compare_backtest_jobs(job_ids=job_ids, limit=limit, include_equity=include_equity)
+
+
+@app.get("/api/ml/backtest/jobs/{job_id}")
+def get_ml_backtest_job(job_id: str) -> dict[str, Any]:
+    """Alias for GET /api/backtest/jobs/{job_id} so Backtest Lab can use /api/ml base path."""
+    return get_backtest_job(job_id)
+
+
+@app.post("/api/ml/backtest/jobs")
+def submit_ml_backtest_job(req: BacktestRequest) -> dict[str, Any]:
+    """Alias for POST /api/backtest/jobs so Backtest Lab can use /api/ml base path."""
+    return submit_backtest_job(req)
+
+
+@app.get("/api/ml/backtest/parameter-search/jobs")
+def list_ml_parameter_search_jobs() -> dict[str, Any]:
+    """Alias for GET /api/backtest/parameter-search/jobs."""
+    return list_parameter_search_jobs()
+
+
+@app.get("/api/ml/backtest/parameter-search/jobs/{job_id}")
+def get_ml_parameter_search_job(job_id: str) -> dict[str, Any]:
+    """Alias for GET /api/backtest/parameter-search/jobs/{job_id}."""
+    return get_parameter_search_job(job_id)
+
+
+@app.post("/api/ml/backtest/parameter-search/jobs")
+def submit_ml_parameter_search_job(req: ParameterSearchRequest) -> dict[str, Any]:
+    """Alias for POST /api/backtest/parameter-search/jobs."""
+    return submit_parameter_search_job(req)
+
+
+# ---------------------------------------------------------------------------
+# Polymarket analysis (copy-trading intelligence for Crank Control)
+# ---------------------------------------------------------------------------
+
+# In-memory cache for polymarket analysis results (keyed by leader address).
+_POLYMARKET_CACHE: dict[str, dict[str, Any]] = {}
+
+
+class PolymarketAnalyzeRequest(BaseModel):
+    """Request to run full Polymarket edge analysis on leader trade data."""
+
+    trade_data_path: str = Field(..., description="Path to leader trades CSV (timestamp, slug, avg_price, total_bought, realized_pnl, side)")
+    strike: float | None = Field(None, description="Strike price for binary market (e.g. 50000 for BTC above 50k)")
+    expiry_ts_ms: int | None = Field(None, description="Expiry timestamp in ms")
+    fee_rate: float = Field(0.02, description="Taker fee rate")
+    settlement_rule: str = Field("above", description="Settlement rule: 'above' or 'below'")
+    spot_prices_path: str | None = Field(None, description="Path to spot price CSV (optional; synthesized from trades if missing)")
+    leader_address: str | None = Field(None, description="Leader wallet address for cache key")
+    starting_equity: float = Field(100_000, description="Starting equity for budget recommendations")
+
+
+@app.post("/api/polymarket/analyze")
+def polymarket_analyze(req: PolymarketAnalyzeRequest) -> dict[str, Any]:
+    """Run full Polymarket edge analysis: fair value, edge, leader classification, temporal-arb, config recommendations, quality score.
+
+    Returns all analysis results in a single response. Optionally caches by leader_address for GET endpoints.
+    """
+    import numpy as np
+
+    from mentat.polymarket.bundle import build_polymarket_bundle
+
+    base = _base_dir()
+    trade_path = _resolve_path(req.trade_data_path, base)
+    if not trade_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Trade data not found: {req.trade_data_path}")
+
+    # Load spot data if provided
+    spot_prices = None
+    spot_timestamps = None
+    if req.spot_prices_path:
+        spot_path = _resolve_path(req.spot_prices_path, base)
+        if spot_path.is_file():
+            import pandas as pd
+            spot_df = pd.read_csv(spot_path)
+            spot_prices = spot_df["price"].values.tolist()
+            spot_timestamps = spot_df["timestamp"].values.tolist()
+
+    # Run analysis into a temp bundle directory, then read results
+    with tempfile.TemporaryDirectory() as tmpdir:
+        bundle_dir = Path(tmpdir) / "bundle"
+        try:
+            build_polymarket_bundle(
+                trade_path, bundle_dir,
+                strike=req.strike, expiry_ts_ms=req.expiry_ts_ms,
+                fee_rate=req.fee_rate, settlement_rule=req.settlement_rule,
+                spot_prices=spot_prices, spot_timestamps=spot_timestamps,
+            )
+        except Exception as e:
+            logger.exception("Polymarket analysis failed")
+            raise HTTPException(status_code=500, detail=f"Analysis failed: {e}")
+
+        # Read all JSON artifacts from the bundle
+        result: dict[str, Any] = {}
+        for json_file in bundle_dir.glob("*.json"):
+            if json_file.name == "bundle.json":
+                continue
+            try:
+                result[json_file.stem] = json.loads(json_file.read_text())
+            except (json.JSONDecodeError, OSError):
+                pass
+
+        # Read the report
+        report_path = bundle_dir / "report.md"
+        if report_path.is_file():
+            result["report"] = report_path.read_text()
+
+    # Cache by leader address for GET endpoints
+    if req.leader_address:
+        result["_leader_address"] = req.leader_address
+        result["_analyzed_at"] = datetime.now(timezone.utc).isoformat()
+        _POLYMARKET_CACHE[req.leader_address] = result
+
+    return result
+
+
+@app.get("/api/polymarket/leaders/{address}/diagnostics")
+def polymarket_leader_diagnostics(address: str) -> dict[str, Any]:
+    """Leader diagnostics for Crank Control copy-trading UI.
+
+    Maps Mentat analysis to the CopyLeaderDiagnostics contract:
+    temporalArbLikelihood, edgeSurvivalRate, driftExceedRate, confidence, etc.
+    """
+    cached = _POLYMARKET_CACHE.get(address)
+    if not cached:
+        raise HTTPException(status_code=404, detail=f"No analysis cached for leader {address}. Run POST /api/polymarket/analyze first.")
+
+    tarb = cached.get("temporal_arb", {})
+    classification = cached.get("leader_classification", {})
+    edge = cached.get("edge_summary", {})
+    config_rec = cached.get("config_recommendation", {})
+    quality = cached.get("leader_quality", {})
+    account = cached.get("account_stats", {})
+
+    # Map to CopyLeaderDiagnostics contract
+    decay_at_2 = tarb.get("decay_at_2", 0)
+    decay_at_5 = tarb.get("decay_at_5", 0)
+
+    return {
+        "address": address,
+        "temporalArbLikelihood": round(decay_at_2, 4),
+        "edgeSurvivalRate": round(1.0 - decay_at_5, 4),
+        "driftExceedRate": round(config_rec.get("drift_tier", 0.02), 4),
+        "medianDtMs": account.get("median_dt_ms", 0),
+        "confidence": round(classification.get("primary_confidence", 0), 4),
+        "generatedAt": cached.get("_analyzed_at", ""),
+        "sampleSize": edge.get("n_trades", 0),
+        "completeness": 1.0 if edge.get("n_trades", 0) >= 50 else round(edge.get("n_trades", 0) / 50, 2),
+        "basis": f"polymarket_edge_{tarb.get('classification', 'unknown')}",
+        # Extended fields from Mentat analysis
+        "primaryFamily": classification.get("primary_family", "unknown"),
+        "recommendation": classification.get("recommendation", "uncertain"),
+        "leaderGrade": quality.get("grade", "N/A"),
+        "leaderScore": quality.get("score", 0),
+        "meanEdge": edge.get("mean_edge", 0),
+        "favorablePct": edge.get("favorable_pct", 0),
+        "winRate": account.get("win_rate", 0),
+    }
+
+
+@app.get("/api/polymarket/leaders/{address}/factors")
+def polymarket_leader_factors(address: str) -> list[dict[str, Any]]:
+    """Leader factor decomposition for Crank Control copy-trading UI.
+
+    Maps Mentat classification scores to CopyLeaderFactor[] contract.
+    """
+    cached = _POLYMARKET_CACHE.get(address)
+    if not cached:
+        raise HTTPException(status_code=404, detail=f"No analysis cached for leader {address}. Run POST /api/polymarket/analyze first.")
+
+    classification = cached.get("leader_classification", {})
+    quality = cached.get("leader_quality", {})
+    scores = classification.get("scores", {})
+    components = quality.get("components", {})
+
+    factors: list[dict[str, Any]] = []
+
+    # Strategy family scores as factors
+    family_weights = {"directional": 0.3, "breakout": 0.2, "mean_reversion": 0.25, "barrier_range": 0.25}
+    for family, score in scores.items():
+        w = family_weights.get(family, 0.2)
+        factors.append({
+            "factor": family,
+            "weight": round(w, 4),
+            "contribution": round(score * w, 4),
+        })
+
+    # Quality components as factors
+    quality_weights = {
+        "edge_quality": 0.30,
+        "classification_confidence": 0.20,
+        "temporal_robustness": 0.20,
+        "win_rate_quality": 0.15,
+        "risk_profile": 0.15,
+    }
+    for comp, value in components.items():
+        w = quality_weights.get(comp, 0.1)
+        factors.append({
+            "factor": f"quality_{comp}",
+            "weight": round(w, 4),
+            "contribution": round((value / 100.0) * w, 4),
+        })
+
+    return factors
+
+
+@app.get("/api/polymarket/leaders/{address}/quality")
+def polymarket_leader_quality(address: str) -> dict[str, Any]:
+    """Leader quality score detail for Crank Control."""
+    cached = _POLYMARKET_CACHE.get(address)
+    if not cached:
+        raise HTTPException(status_code=404, detail=f"No analysis cached for leader {address}. Run POST /api/polymarket/analyze first.")
+    return cached.get("leader_quality", {})
+
+
+@app.get("/api/polymarket/leaders/{address}/config")
+def polymarket_leader_config(address: str) -> dict[str, Any]:
+    """Config recommendations for a specific leader."""
+    cached = _POLYMARKET_CACHE.get(address)
+    if not cached:
+        raise HTTPException(status_code=404, detail=f"No analysis cached for leader {address}. Run POST /api/polymarket/analyze first.")
+    return cached.get("config_recommendation", {})
+
+
+@app.get("/api/polymarket/leaders/{address}/report")
+def polymarket_leader_report(address: str) -> dict[str, str]:
+    """Full markdown report for a leader analysis."""
+    cached = _POLYMARKET_CACHE.get(address)
+    if not cached:
+        raise HTTPException(status_code=404, detail=f"No analysis cached for leader {address}. Run POST /api/polymarket/analyze first.")
+    return {"report": cached.get("report", "")}
+
+
+@app.get("/api/polymarket/leaders")
+def polymarket_list_leaders() -> list[dict[str, Any]]:
+    """List all analyzed leaders with summary scores."""
+    leaders = []
+    for addr, data in _POLYMARKET_CACHE.items():
+        quality = data.get("leader_quality", {})
+        edge = data.get("edge_summary", {})
+        classification = data.get("leader_classification", {})
+        leaders.append({
+            "address": addr,
+            "score": quality.get("score", 0),
+            "grade": quality.get("grade", "N/A"),
+            "recommendation": quality.get("recommendation", "N/A"),
+            "primaryFamily": classification.get("primary_family", "unknown"),
+            "meanEdge": edge.get("mean_edge", 0),
+            "nTrades": edge.get("n_trades", 0),
+            "analyzedAt": data.get("_analyzed_at", ""),
+        })
+    return sorted(leaders, key=lambda x: x.get("score", 0), reverse=True)
+
+
+# ---------------------------------------------------------------------------
+# Polymarket portfolio allocation
+# ---------------------------------------------------------------------------
+
+_PORTFOLIO_CURRENT: dict[str, Any] | None = None
+
+
+class PortfolioOptimizeRequest(BaseModel):
+    """Request to optimize a multi-leader portfolio."""
+
+    leader_addresses: list[str] = Field(..., description="Leader addresses to include (must be analyzed)")
+    max_correlation: float = Field(0.7, description="Max pairwise correlation")
+    min_quality: float = Field(50.0, description="Min quality score to include")
+    max_family_pct: float = Field(0.50, description="Max allocation to any one family")
+    budget_usd: float = Field(100_000.0, description="Total budget in USD")
+    min_leaders: int = Field(5, description="Min leaders for SLSQP; equal-weight below")
+    min_trades_per_leader: int = Field(20, description="Min trades to qualify")
+
+
+@app.post("/api/polymarket/portfolio/optimize")
+def polymarket_portfolio_optimize(req: PortfolioOptimizeRequest) -> dict[str, Any]:
+    """Optimize a multi-leader portfolio allocation.
+
+    Uses cached analysis data for the specified leaders. Leaders must have been analyzed
+    via POST /api/polymarket/analyze first.
+    """
+    global _PORTFOLIO_CURRENT
+
+    from mentat.polymarket.portfolio import PortfolioConstraints, build_portfolio_bundle
+
+    # Build sub-cache from requested addresses
+    sub_cache: dict[str, dict[str, Any]] = {}
+    missing = []
+    for addr in req.leader_addresses:
+        if addr in _POLYMARKET_CACHE:
+            sub_cache[addr] = _POLYMARKET_CACHE[addr]
+        else:
+            missing.append(addr)
+
+    if missing:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No analysis cached for leaders: {', '.join(missing)}. Run POST /api/polymarket/analyze first.",
+        )
+
+    constraints = PortfolioConstraints(
+        max_correlation=req.max_correlation,
+        min_quality=req.min_quality,
+        max_family_pct=req.max_family_pct,
+        budget_usd=req.budget_usd,
+        min_leaders=req.min_leaders,
+        min_trades_per_leader=req.min_trades_per_leader,
+    )
+
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        allocation = build_portfolio_bundle(sub_cache, constraints, Path(tmpdir) / "portfolio")
+
+    result = allocation.to_dict()
+    result["_optimized_at"] = datetime.now(timezone.utc).isoformat()
+    _PORTFOLIO_CURRENT = result
+    return result
+
+
+@app.get("/api/polymarket/portfolio/current")
+def polymarket_portfolio_current() -> dict[str, Any]:
+    """Get the most recently optimized portfolio allocation."""
+    if _PORTFOLIO_CURRENT is None:
+        raise HTTPException(status_code=404, detail="No portfolio optimized yet. Run POST /api/polymarket/portfolio/optimize first.")
+    return _PORTFOLIO_CURRENT
+
+
+# ---------------------------------------------------------------------------
+# Polymarket live drift monitor
+# ---------------------------------------------------------------------------
+
+_MONITOR_CONFIGS: dict[str, dict[str, Any]] = {}  # per-leader overrides
+
+
+def _get_monitor_db():
+    """Lazy-init monitor DB singleton."""
+    if not hasattr(_get_monitor_db, "_instance"):
+        import os
+        from mentat.polymarket.monitor_db import MonitorDB
+        db_path = os.environ.get("MENTAT_MONITOR_DB", "monitor.db")
+        _get_monitor_db._instance = MonitorDB(db_path)
+    return _get_monitor_db._instance
+
+
+class MonitorConfigureRequest(BaseModel):
+    """Per-leader monitor threshold overrides."""
+
+    edge_decay_threshold: float | None = None
+    confidence_drop_threshold: float | None = None
+    quality_drop_threshold: float | None = None
+    max_inactive_hours: float | None = None
+    trigger_mode: str | None = None
+
+
+@app.get("/api/polymarket/monitors")
+def polymarket_list_monitors() -> list[dict[str, Any]]:
+    """List all monitored leaders with their status."""
+    db = _get_monitor_db()
+    monitors = []
+    for addr in _POLYMARKET_CACHE:
+        meta = db.get_analysis_meta(addr)
+        alerts = db.get_alerts(address=addr, limit=5)
+        config = _MONITOR_CONFIGS.get(addr, {})
+        monitors.append({
+            "address": addr,
+            "last_analyzed_at": meta.get("last_analyzed_at") if meta else None,
+            "primary_family": meta.get("primary_family") if meta else None,
+            "recent_alerts": len(alerts),
+            "config_overrides": config,
+        })
+    return monitors
+
+
+@app.post("/api/polymarket/monitors/{address}/configure")
+def polymarket_configure_monitor(address: str, req: MonitorConfigureRequest) -> dict[str, Any]:
+    """Set per-leader monitoring thresholds."""
+    overrides = {k: v for k, v in req.model_dump().items() if v is not None}
+    _MONITOR_CONFIGS[address] = overrides
+    return {"address": address, "config": overrides}
+
+
+@app.get("/api/polymarket/alerts")
+def polymarket_list_alerts(
+    address: str | None = Query(None),
+    since: str | None = Query(None),
+    limit: int = Query(100, ge=1, le=1000),
+) -> list[dict[str, Any]]:
+    """List monitoring alerts, optionally filtered."""
+    db = _get_monitor_db()
+    return db.get_alerts(address=address, since=since, limit=limit)
+
+
+@app.post("/api/polymarket/monitors/{address}/check")
+def polymarket_monitor_check(address: str) -> list[dict[str, Any]]:
+    """Manually trigger a monitor check for a leader."""
+    from mentat.polymarket.monitor import MonitorConfig, run_monitor_check
+
+    db = _get_monitor_db()
+
+    # Build config from defaults + per-leader overrides
+    overrides = _MONITOR_CONFIGS.get(address, {})
+    config = MonitorConfig(**overrides)
+
+    alerts = run_monitor_check(address, db, _POLYMARKET_CACHE, config)
+    return [a.to_dict() for a in alerts]
+
+
+# ---------------------------------------------------------------------------
+# Artifact registry
+# ---------------------------------------------------------------------------
+
+def _artifacts_dir() -> Path:
+    """Resolve artifacts directory from env or default."""
+    raw = os.environ.get("MENTAT_ARTIFACTS_DIR", "artifacts")
+    return Path(raw).resolve()
+
+
+@app.get("/api/artifacts")
+def list_artifacts() -> list[dict[str, Any]]:
+    """Return the artifact index for Crank Control UI."""
+    index_path = _artifacts_dir() / "index.json"
+    if not index_path.is_file():
+        return []
+    try:
+        entries = json.loads(index_path.read_text())
+        if not isinstance(entries, list):
+            return []
+        return entries
+    except (json.JSONDecodeError, ValueError):
+        return []
+
+
+@app.get("/api/ml/artifacts")
+def list_ml_artifacts() -> list[dict[str, Any]]:
+    """Alias under /api/ml for Crank Control."""
+    return list_artifacts()
+
+
+# ---------------------------------------------------------------------------
+# Strategy registry
+# ---------------------------------------------------------------------------
+
+def _get_strategy_registry():
+    """Get a StrategyRegistry scanning the artifacts directory."""
+    from mentat.inference.registry import StrategyRegistry
+    reg = StrategyRegistry(_artifacts_dir())
+    reg.scan()
+    return reg
+
+
+@app.get("/api/strategies")
+def list_strategies(
+    status: str | None = Query(None, description="Filter by status: draft, validated, active, retired"),
+) -> list[dict[str, Any]]:
+    """List strategy artifacts, optionally filtered by status."""
+    reg = _get_strategy_registry()
+    strategies = reg.list(status=status)
+    return [
+        {
+            "id": s["id"],
+            "name": s["name"],
+            "version": s["version"],
+            "status": s["status"],
+            "compatibility_version": s["compatibility_version"],
+            "bundle_type": s["bundle_type"],
+            "created_at": s["created_at"],
+        }
+        for s in strategies
+    ]
+
+
+@app.get("/api/strategies/{strategy_id}")
+def get_strategy(strategy_id: str) -> dict[str, Any]:
+    """Get detailed strategy information."""
+    reg = _get_strategy_registry()
+    entry = reg.get(strategy_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"Strategy not found: {strategy_id}")
+    return {
+        "id": entry["id"],
+        "name": entry["name"],
+        "version": entry["version"],
+        "status": entry["status"],
+        "compatibility_version": entry["compatibility_version"],
+        "bundle_type": entry["bundle_type"],
+        "created_at": entry["created_at"],
+        "path": entry["path"],
+        "spec": entry["spec"],
+    }
+
+
+class StrategyStatusUpdate(BaseModel):
+    status: str = Field(..., description="Target status: validated, active, retired")
+
+
+@app.post("/api/strategies/{strategy_id}/activate")
+def update_strategy_status(strategy_id: str, body: StrategyStatusUpdate) -> dict[str, Any]:
+    """Update strategy status (lifecycle transition)."""
+    reg = _get_strategy_registry()
+    try:
+        entry = reg.update_status(strategy_id, body.status)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"id": entry["id"], "status": entry["status"], "message": f"Status updated to {entry['status']}"}
+
+
+@app.post("/api/strategies/{strategy_id}/validate")
+def validate_strategy_endpoint(strategy_id: str) -> dict[str, Any]:
+    """Run dry-run validation on a strategy artifact."""
+    reg = _get_strategy_registry()
+    entry = reg.get(strategy_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"Strategy not found: {strategy_id}")
+
+    from mentat.inference.dry_run import validate_strategy
+    result = validate_strategy(Path(entry["path"]))
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Venue discovery
+# ---------------------------------------------------------------------------
+
+@app.get("/api/venues")
+def list_venues_endpoint() -> list[dict[str, Any]]:
+    """List all registered venue adapters."""
+    from mentat.venues.registry import list_venues as _list_venues
+    return _list_venues()
+
+
+# ---------------------------------------------------------------------------
+# Singleton helpers: ExecutionDB, RetrainingQueue, ABTestRegistry
+# ---------------------------------------------------------------------------
+
+def _get_execution_db() -> "Any":
+    """Lazy-init ExecutionDB singleton."""
+    if not hasattr(_get_execution_db, "_instance"):
+        db_path = os.environ.get("MENTAT_EXECUTION_DB", "execution.db")
+        from mentat.execution.db import ExecutionDB
+        _get_execution_db._instance = ExecutionDB(db_path)
+    return _get_execution_db._instance
+
+
+def _get_retraining_queue() -> "Any":
+    """Lazy-init RetrainingQueue singleton."""
+    if not hasattr(_get_retraining_queue, "_instance"):
+        db_path = os.environ.get("MENTAT_RETRAINING_DB", "retraining.db")
+        from mentat.execution.retraining import RetrainingQueue
+        _get_retraining_queue._instance = RetrainingQueue(db_path)
+    return _get_retraining_queue._instance
+
+
+def _get_ab_registry() -> "Any":
+    """Lazy-init ABTestRegistry singleton."""
+    if not hasattr(_get_ab_registry, "_instance"):
+        base = os.environ.get("MENTAT_AB_TESTS_DIR", "ab_tests")
+        from mentat.inference.ab_registry import ABTestRegistry
+        _get_ab_registry._instance = ABTestRegistry(base)
+    return _get_ab_registry._instance
+
+
+# ---------------------------------------------------------------------------
+# Model A/B testing
+# ---------------------------------------------------------------------------
+
+class ABTestRequest(BaseModel):
+    """Request to run an A/B test comparing champion vs challenger model bundles."""
+
+    champion_model_dir: str = Field(..., description="Bundle directory name (under models/) for the champion model")
+    challenger_model_dir: str = Field(..., description="Bundle directory name (under models/) for the challenger model")
+    data_path: str = Field(..., description="Path to parquet data file for backtesting")
+    stat_method: str = Field("paired_ttest", description="Statistical test method: 'paired_ttest' or 'bootstrap_ci'")
+    alpha: float = Field(0.05, ge=0.001, le=0.5, description="Significance level")
+    promotion_policy: str = Field("all", description="Promotion policy: 'all' or 'any'")
+    metrics: list[str] = Field(
+        default_factory=lambda: ["net_pnl", "sharpe_ratio", "max_drawdown"],
+        description="Metrics to compare",
+    )
+
+
+@app.post("/api/ab-tests")
+def run_ab_test_endpoint(req: ABTestRequest) -> dict[str, Any]:
+    """Run a model A/B test comparing champion vs challenger on historical data.
+
+    Both models are loaded from their bundle directories under MENTAT_MODELS_DIR.
+    Returns statistical comparison results and saves to the AB test registry.
+    """
+    import pandas as pd
+    from mentat.backtest.ab_test import ABTestConfig, run_ab_test
+    from mentat.backtest.runner import BacktestConfig
+
+    root = _models_dir()
+    base = _base_dir()
+
+    # Resolve model directories
+    champ_dir = root / req.champion_model_dir
+    chall_dir = root / req.challenger_model_dir
+    if not champ_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Champion model dir not found: {req.champion_model_dir}")
+    if not chall_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Challenger model dir not found: {req.challenger_model_dir}")
+
+    # Resolve ONNX paths in each bundle dir
+    champ_onnx_files = list(champ_dir.glob("*.onnx"))
+    chall_onnx_files = list(chall_dir.glob("*.onnx"))
+    if not champ_onnx_files:
+        raise HTTPException(status_code=400, detail=f"No ONNX file in champion dir: {req.champion_model_dir}")
+    if not chall_onnx_files:
+        raise HTTPException(status_code=400, detail=f"No ONNX file in challenger dir: {req.challenger_model_dir}")
+
+    champ_onnx = champ_onnx_files[0]
+    chall_onnx = chall_onnx_files[0]
+    champ_fc = champ_dir / f"{champ_onnx.stem}_feature_config.json"
+    chall_fc = chall_dir / f"{chall_onnx.stem}_feature_config.json"
+
+    if not champ_fc.is_file():
+        raise HTTPException(status_code=400, detail=f"Feature config missing for champion: {champ_onnx.stem}")
+    if not chall_fc.is_file():
+        raise HTTPException(status_code=400, detail=f"Feature config missing for challenger: {chall_onnx.stem}")
+
+    # Resolve data
+    data_path = _resolve_path(req.data_path, base)
+    if not data_path.is_file():
+        raise HTTPException(status_code=400, detail=f"Data file not found: {req.data_path}")
+
+    try:
+        df = pd.read_parquet(data_path)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to read parquet: {e}")
+
+    # Load feature configs and build ONNX predict functions
+    try:
+        with open(champ_fc) as f:
+            champ_fc_data = json.load(f)
+        with open(chall_fc) as f:
+            chall_fc_data = json.load(f)
+    except (json.JSONDecodeError, OSError) as e:
+        raise HTTPException(status_code=500, detail=f"Failed to read feature configs: {e}")
+
+    def _make_onnx_predict(onnx_path: Path, fc_data: dict[str, Any]):
+        """Return a predict function backed by an ONNX session."""
+        try:
+            import onnxruntime as rt
+            import numpy as np
+        except ImportError as e:
+            raise HTTPException(status_code=500, detail=f"onnxruntime not available: {e}")
+        sess = rt.InferenceSession(str(onnx_path))
+        input_name = sess.get_inputs()[0].name
+        feature_names: list[str] = fc_data.get("feature_names", [])
+
+        def predict(X):
+            X_arr = np.array(X, dtype=np.float32)
+            out = sess.run(None, {input_name: X_arr})
+            # Binary classifier: return probability of class 1
+            prob = out[1] if len(out) > 1 else out[0]
+            if hasattr(prob, "tolist"):
+                prob = prob.tolist()
+            if isinstance(prob, list) and len(prob) > 0 and isinstance(prob[0], list):
+                return [row[1] for row in prob]
+            return prob
+
+        return predict, feature_names
+
+    try:
+        champ_predict_fn, champ_features = _make_onnx_predict(champ_onnx, champ_fc_data)
+        chall_predict_fn, chall_features = _make_onnx_predict(chall_onnx, chall_fc_data)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to load ONNX models: {e}")
+
+    config = ABTestConfig(
+        champion_id=champ_onnx.stem,
+        challenger_id=chall_onnx.stem,
+        stat_method=req.stat_method,
+        alpha=req.alpha,
+        promotion_policy=req.promotion_policy,
+        metrics=req.metrics,
+        backtest_config=BacktestConfig(),
+    )
+
+    test_id = str(uuid4())
+    try:
+        result = run_ab_test(
+            df,
+            champion_model=None,
+            challenger_model=None,
+            config=config,
+            test_id=test_id,
+            champion_predict_fn=champ_predict_fn,
+            challenger_predict_fn=chall_predict_fn,
+        )
+    except Exception as e:
+        logger.exception("A/B test failed")
+        raise HTTPException(status_code=500, detail=f"A/B test failed: {e}")
+
+    result_dict = result.to_dict()
+    result_dict["test_id"] = test_id
+    result_dict["created_at"] = _now_iso8601()
+    result_dict["champion_model_dir"] = req.champion_model_dir
+    result_dict["challenger_model_dir"] = req.challenger_model_dir
+
+    registry = _get_ab_registry()
+    registry.scan()
+    registry.save(test_id, result_dict)
+
+    return result_dict
+
+
+@app.get("/api/ab-tests")
+def list_ab_tests(
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+) -> list[dict[str, Any]]:
+    """List all A/B test results (newest first)."""
+    registry = _get_ab_registry()
+    registry.scan()
+    return registry.list(limit=limit, offset=offset)
+
+
+@app.get("/api/ab-tests/{test_id}")
+def get_ab_test(test_id: str) -> dict[str, Any]:
+    """Get a specific A/B test result by ID."""
+    registry = _get_ab_registry()
+    registry.scan()
+    result = registry.get(test_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"A/B test not found: {test_id}")
+    return result
+
+
+@app.delete("/api/ab-tests/{test_id}")
+def delete_ab_test(test_id: str) -> dict[str, Any]:
+    """Delete a specific A/B test result."""
+    registry = _get_ab_registry()
+    registry.scan()
+    deleted = registry.delete(test_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"A/B test not found: {test_id}")
+    return {"test_id": test_id, "status": "deleted"}
+
+
+# ---------------------------------------------------------------------------
+# Kalshi bundle
+# ---------------------------------------------------------------------------
+
+class KalshiBundleRequest(BaseModel):
+    """Request to build a Kalshi edge bundle."""
+
+    market_meta: dict[str, Any] = Field(default_factory=dict, description="Kalshi market metadata dict")
+    trades_data: list[dict[str, Any]] = Field(..., description="List of trade dicts (ticker, price, size, side, timestamp_ms, etc.)")
+    output_dir: str | None = Field(None, description="Output directory for the bundle (optional, uses temp dir if omitted)")
+
+
+@app.post("/api/kalshi/bundle")
+def build_kalshi_bundle_endpoint(req: KalshiBundleRequest) -> dict[str, Any]:
+    """Build a Kalshi edge bundle from trade data and market metadata.
+
+    Runs the full Kalshi analysis pipeline: features, fair value, edge, classification.
+    Returns bundle artifacts as a result dict.
+    """
+    from mentat.kalshi.bundle import build_kalshi_bundle
+
+    use_temp = req.output_dir is None
+    out_dir: Path
+    if use_temp:
+        tmp_ctx = tempfile.TemporaryDirectory(prefix="mentat_kalshi_")
+        tmp = tmp_ctx.__enter__()
+        out_dir = Path(tmp) / "bundle"
+    else:
+        out_dir = Path(req.output_dir).resolve()
+
+    try:
+        build_kalshi_bundle(
+            trade_data=req.trades_data,
+            output_dir=out_dir,
+            market_meta=req.market_meta or None,
+        )
+        # Read back artifacts
+        result: dict[str, Any] = {"output_dir": str(out_dir)}
+        for json_file in sorted(out_dir.glob("*.json")):
+            try:
+                result[json_file.stem] = json.loads(json_file.read_text())
+            except (json.JSONDecodeError, OSError):
+                pass
+        report_path = out_dir / "report.md"
+        if report_path.is_file():
+            result["report"] = report_path.read_text()
+    except Exception as e:
+        logger.exception("Kalshi bundle build failed")
+        raise HTTPException(status_code=500, detail=f"Bundle build failed: {e}")
+    finally:
+        if use_temp:
+            try:
+                tmp_ctx.__exit__(None, None, None)
+            except Exception:
+                pass
+
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Execution feedback loop
+# ---------------------------------------------------------------------------
+
+class ExecutionTradeRequest(BaseModel):
+    """Request to ingest a single execution result from Crank."""
+
+    trade_id: str
+    strategy_id: str = ""
+    model_id: str = ""
+    venue: str = ""
+    side: str = "buy"
+    price: float = 0.0
+    size: float = 0.0
+    fee: float = 0.0
+    timestamp_ms: int = 0
+    market_id: str = ""
+    slippage_bps: float = 0.0
+    latency_ms: float = 0.0
+    settled: bool = False
+    settlement_price: float | None = None
+    realized_pnl: float | None = None
+    model_predicted_score: float | None = None
+    signal_ts_ms: int | None = None
+
+
+class SettleRequest(BaseModel):
+    """Request to settle a trade with final price and PnL."""
+
+    settlement_price: float
+    realized_pnl: float
+
+
+@app.post("/api/execution/trades")
+def ingest_execution_trade(req: ExecutionTradeRequest) -> dict[str, Any]:
+    """Ingest a trade execution result from Crank.
+
+    Stores in ExecutionDB for live-vs-backtest comparison and drift detection.
+    """
+    from mentat.execution.schema import ExecutionResult
+
+    db = _get_execution_db()
+    result = ExecutionResult(
+        trade_id=req.trade_id,
+        strategy_id=req.strategy_id,
+        model_id=req.model_id,
+        venue=req.venue,
+        side=req.side,
+        price=req.price,
+        size=req.size,
+        fee=req.fee,
+        timestamp_ms=req.timestamp_ms,
+        market_id=req.market_id,
+        slippage_bps=req.slippage_bps,
+        latency_ms=req.latency_ms,
+        settled=req.settled,
+        settlement_price=req.settlement_price,
+        realized_pnl=req.realized_pnl,
+        model_predicted_score=req.model_predicted_score,
+        signal_ts_ms=req.signal_ts_ms,
+    )
+    try:
+        db.insert_execution(result)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to insert execution: {e}")
+    return {"trade_id": req.trade_id, "status": "ingested"}
+
+
+@app.patch("/api/execution/trades/{trade_id}/settle")
+def settle_execution_trade(trade_id: str, req: SettleRequest) -> dict[str, Any]:
+    """Settle a trade with final settlement price and realized PnL."""
+    db = _get_execution_db()
+    updated = db.settle_execution(trade_id, req.settlement_price, req.realized_pnl)
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Trade not found: {trade_id}")
+    return {"trade_id": trade_id, "status": "settled", "realized_pnl": req.realized_pnl}
+
+
+@app.get("/api/execution/metrics/{model_id}")
+def get_execution_metrics(model_id: str) -> dict[str, Any]:
+    """Get aggregate live execution metrics for a model (n_trades, win_rate, total_pnl, etc.)."""
+    db = _get_execution_db()
+    return db.get_execution_metrics(model_id)
+
+
+@app.get("/api/execution/timeline/{model_id}")
+def get_execution_timeline(
+    model_id: str,
+    limit: int = Query(50, ge=1, le=500),
+) -> list[dict[str, Any]]:
+    """Get performance timeline (snapshots) for a model."""
+    db = _get_execution_db()
+    return db.get_timeline(model_id, limit=limit)
+
+
+@app.get("/api/execution/comparison/{model_id}")
+def get_live_vs_backtest(
+    model_id: str,
+    backtest_net_pnl: float = Query(..., description="Backtest net PnL for comparison"),
+    backtest_win_rate: float | None = Query(None, description="Backtest win rate (optional)"),
+) -> dict[str, Any]:
+    """Compare live execution performance against backtest predictions for a model."""
+    from mentat.execution.tracker import compare_live_vs_backtest
+
+    db = _get_execution_db()
+    backtest_metrics: dict[str, Any] = {"net_pnl": backtest_net_pnl}
+    if backtest_win_rate is not None:
+        backtest_metrics["win_rate"] = backtest_win_rate
+    comparison = compare_live_vs_backtest(db, model_id, backtest_metrics)
+    return comparison.to_dict()
+
+
+# ---------------------------------------------------------------------------
+# Drift check and retraining requests
+# ---------------------------------------------------------------------------
+
+class DriftCheckBody(BaseModel):
+    """Optional body for drift check (backtest reference metrics)."""
+
+    backtest_net_pnl: float | None = None
+    strategy_id: str = ""
+
+
+@app.post("/api/execution/check-drift/{model_id}")
+def check_execution_drift(model_id: str, body: DriftCheckBody | None = None) -> dict[str, Any]:
+    """Run live performance and prediction accuracy drift checks for a model.
+
+    Creates a retraining request (pending human approval) if critical drift is detected.
+    """
+    from mentat.execution.drift_detector import run_execution_monitor_check
+    from mentat.execution.retraining import maybe_trigger_retraining
+    from mentat.polymarket.monitor import MonitorConfig
+
+    db = _get_execution_db()
+    queue = _get_retraining_queue()
+    config = MonitorConfig()
+
+    backtest_metrics: dict[str, Any] | None = None
+    strategy_id = ""
+    if body:
+        strategy_id = body.strategy_id or ""
+        if body.backtest_net_pnl is not None:
+            backtest_metrics = {"net_pnl": body.backtest_net_pnl}
+
+    alerts = run_execution_monitor_check(
+        model_id=model_id,
+        db=db,
+        config=config,
+        backtest_metrics=backtest_metrics,
+    )
+
+    retraining_request = maybe_trigger_retraining(
+        model_id=model_id,
+        strategy_id=strategy_id,
+        alerts=alerts,
+        queue=queue,
+    )
+
+    return {
+        "model_id": model_id,
+        "alerts": [a.to_dict() for a in alerts],
+        "n_alerts": len(alerts),
+        "retraining_request": retraining_request.to_dict() if retraining_request else None,
+    }
+
+
+@app.get("/api/retraining/requests")
+def list_retraining_requests(
+    status: str | None = Query(None, description="Filter by status: pending_approval, approved, rejected, completed, failed"),
+    model_id: str | None = Query(None, description="Filter by model_id"),
+    limit: int = Query(50, ge=1, le=500),
+) -> list[dict[str, Any]]:
+    """List retraining requests, optionally filtered by status and model_id."""
+    queue = _get_retraining_queue()
+    return queue.list_requests(status=status, model_id=model_id, limit=limit)
+
+
+class ApproveRetrainingBody(BaseModel):
+    """Optional body for approving a retraining request."""
+
+    approved_by: str = "human"
+
+
+@app.post("/api/retraining/requests/{request_id}/approve")
+def approve_retraining_request(request_id: str, body: ApproveRetrainingBody | None = None) -> dict[str, Any]:
+    """Approve a pending retraining request. Only pending_approval requests can be approved."""
+    queue = _get_retraining_queue()
+    approved_by = (body.approved_by if body else None) or "human"
+    approved = queue.approve(request_id, approved_by=approved_by)
+    if not approved:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Retraining request not found or not in pending_approval state: {request_id}",
+        )
+    entry = queue.get(request_id)
+    return entry or {"request_id": request_id, "status": "approved"}
+
+
+@app.post("/api/retraining/requests/{request_id}/reject")
+def reject_retraining_request(request_id: str) -> dict[str, Any]:
+    """Reject a pending retraining request."""
+    queue = _get_retraining_queue()
+    rejected = queue.reject(request_id)
+    if not rejected:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Retraining request not found or not in pending_approval state: {request_id}",
+        )
+    entry = queue.get(request_id)
+    return entry or {"request_id": request_id, "status": "rejected"}
+
+
+# ---------------------------------------------------------------------------
+# Strategy A/B roles
+# ---------------------------------------------------------------------------
+
+class ABRoleRequest(BaseModel):
+    """Request to set A/B role on a strategy."""
+
+    role: str = Field(..., description="A/B role: 'champion', 'challenger', or 'none'")
+
+
+@app.post("/api/strategies/{strategy_id}/ab-role")
+def set_strategy_ab_role(strategy_id: str, body: ABRoleRequest) -> dict[str, Any]:
+    """Set A/B testing role (champion/challenger/none) for a strategy.
+
+    Persists ab_role to strategy_spec.json on disk.
+    """
+    reg = _get_strategy_registry()
+    try:
+        entry = reg.set_ab_role(strategy_id, body.role)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {
+        "id": entry["id"],
+        "ab_role": entry.get("ab_role"),
+        "message": f"ab_role set to {body.role}",
+    }
+
+
+@app.get("/api/strategies/ab-roles")
+def list_strategies_by_ab_role(
+    role: str | None = Query(None, description="Filter by role: champion or challenger"),
+) -> list[dict[str, Any]]:
+    """List strategies filtered by A/B role.
+
+    If role is omitted, returns all strategies that have an ab_role set.
+    """
+    reg = _get_strategy_registry()
+    if role:
+        entries = reg.list_by_role(role)
+    else:
+        # Return all that have any ab_role
+        all_entries = reg.list()
+        entries = [e for e in all_entries if e.get("ab_role")]
+    return [
+        {
+            "id": e["id"],
+            "name": e["name"],
+            "version": e["version"],
+            "status": e["status"],
+            "ab_role": e.get("ab_role"),
+            "bundle_type": e["bundle_type"],
+            "created_at": e["created_at"],
+        }
+        for e in entries
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Volatility regime forecasting (Phase 5c — M10)
+# ---------------------------------------------------------------------------
+
+def _get_vol_forecast_service():
+    """Lazy-init VolTransitionService singleton."""
+    if not hasattr(_get_vol_forecast_service, "_instance"):
+        from mentat.forecasting.vol_transition_service import VolTransitionService
+        ttl = int(os.environ.get("MENTAT_VOL_FORECAST_TTL", "3600"))
+        _get_vol_forecast_service._instance = VolTransitionService(
+            _artifacts_dir(), ttl_seconds=ttl,
+        )
+    return _get_vol_forecast_service._instance
+
+
+class VolTransitionPredictRequest(BaseModel):
+    """Request to predict next regime transition."""
+
+    features: list[float] = Field(..., description="Current feature values")
+    feature_names: list[str] | None = Field(None, description="Feature names (for validation)")
+    current_regime: int = Field(..., description="Current regime ID")
+
+
+@app.post("/api/forecasting/vol-transition/predict")
+def vol_transition_predict(req: VolTransitionPredictRequest) -> dict[str, Any]:
+    """Predict next-regime transition probabilities from current features + regime."""
+    svc = _get_vol_forecast_service()
+    if not svc.loaded:
+        if not svc.load_model():
+            raise HTTPException(status_code=503, detail="No vol transition model available. Build a VOL_TRANSITION bundle first.")
+    try:
+        return svc.predict(req.features, req.current_regime, req.feature_names)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+
+@app.get("/api/forecasting/vol-transition/calibration")
+def vol_transition_calibration() -> dict[str, Any]:
+    """Return calibration metrics for the loaded vol transition model."""
+    svc = _get_vol_forecast_service()
+    if not svc.loaded:
+        if not svc.load_model():
+            raise HTTPException(status_code=503, detail="No vol transition model available.")
+    try:
+        return svc.calibration()
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+
+@app.get("/api/forecasting/vol-transition/status")
+def vol_transition_status() -> dict[str, Any]:
+    """Return vol transition model status (loaded, stale, missing)."""
+    svc = _get_vol_forecast_service()
+    return svc.status()
+
+
+@app.post("/api/forecasting/vol-transition/reload")
+def vol_transition_reload() -> dict[str, Any]:
+    """Force reload the vol transition model from the latest bundle."""
+    svc = _get_vol_forecast_service()
+    success = svc.load_model()
+    if not success:
+        raise HTTPException(status_code=503, detail="No vol transition model found to reload.")
+    return svc.status()
+
+
+# ---------------------------------------------------------------------------
+# Market microstructure analysis (Phase 5c — M12)
+# ---------------------------------------------------------------------------
+
+class KyleLambdaRequest(BaseModel):
+    """Request to estimate Kyle's lambda from order flow data."""
+
+    prices: list[float] = Field(..., description="Array of mid-prices or trade prices")
+    volumes: list[float] = Field(..., description="Array of trade volumes (unsigned)")
+    sides: list[float] | None = Field(None, description="Trade signs (+1 buy, -1 sell). Inferred via tick rule if omitted.")
+    min_observations: int = Field(30, ge=10, description="Minimum observations for valid estimation")
+
+
+@app.post("/api/microstructure/kyle-lambda")
+def estimate_kyle_lambda_endpoint(req: KyleLambdaRequest) -> dict[str, Any]:
+    """Estimate Kyle's lambda (price impact coefficient) from order flow data."""
+    import numpy as np
+    from mentat.microstructure.kyle_lambda import estimate_kyle_lambda
+
+    try:
+        result = estimate_kyle_lambda(
+            np.array(req.prices),
+            np.array(req.volumes),
+            np.array(req.sides) if req.sides else None,
+            min_observations=req.min_observations,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    return {
+        "lambda_estimate": result.lambda_estimate,
+        "r_squared": result.r_squared,
+        "t_statistic": result.t_statistic,
+        "n_observations": result.n_observations,
+        "intercept": result.intercept,
+        "std_error": result.std_error,
+    }
+
+
+class LiquidityScoreRequest(BaseModel):
+    """Request to compute a composite liquidity score."""
+
+    spread_bps: float = Field(..., description="Current bid-ask spread in basis points")
+    bid_depth_5: float = Field(..., description="Total bid depth at top 5 levels")
+    ask_depth_5: float = Field(..., description="Total ask depth at top 5 levels")
+    spread_benchmark_bps: float = Field(10.0, description="Benchmark spread for scoring")
+    depth_benchmark: float = Field(10000.0, description="Benchmark depth for scoring")
+
+
+@app.post("/api/microstructure/liquidity-score")
+def compute_liquidity_score_endpoint(req: LiquidityScoreRequest) -> dict[str, Any]:
+    """Compute a composite liquidity score (0-100) from market conditions."""
+    from mentat.microstructure.liquidity import compute_liquidity_score
+
+    result = compute_liquidity_score(
+        req.spread_bps,
+        req.bid_depth_5,
+        req.ask_depth_5,
+        spread_benchmark_bps=req.spread_benchmark_bps,
+        depth_benchmark=req.depth_benchmark,
+    )
+
+    return {
+        "score": result.score,
+        "grade": result.grade,
+        "spread_component": result.spread_component,
+        "depth_component": result.depth_component,
+        "imbalance_component": result.imbalance_component,
+        "resilience_component": result.resilience_component,
+    }
+
+
+class SlippagePredictRequest(BaseModel):
+    """Request to predict slippage for a trade."""
+
+    order_size: float = Field(..., description="Size of the order")
+    spread_bps: float = Field(..., description="Current bid-ask spread in bps")
+    depth: float = Field(..., description="Current market depth")
+    volatility: float = Field(..., description="Current realized volatility")
+    model_coefficients: dict[str, float] = Field(..., description="Calibrated model coefficients")
+    model_mae_bps: float = Field(5.0, description="Model MAE in bps (for CI)")
+
+
+@app.post("/api/microstructure/slippage-predict")
+def predict_slippage_endpoint(req: SlippagePredictRequest) -> dict[str, Any]:
+    """Predict slippage for a trade using a calibrated model."""
+    from mentat.microstructure.slippage import SlippageModelResult, predict_slippage
+
+    model = SlippageModelResult(
+        coefficients=req.model_coefficients,
+        r_squared=0.0,
+        mae_bps=req.model_mae_bps,
+        n_observations=0,
+    )
+
+    result = predict_slippage(
+        model,
+        req.order_size,
+        req.spread_bps,
+        req.depth,
+        req.volatility,
+    )
+
+    return {
+        "predicted_slippage_bps": result.predicted_slippage_bps,
+        "confidence_interval": list(result.confidence_interval),
+        "risk_level": result.risk_level,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Microstructure: slippage calibration & rolling Kyle's lambda (M12 completion)
+# ---------------------------------------------------------------------------
+
+class SlippageCalibrateRequest(BaseModel):
+    """Request to calibrate a slippage model from observed data."""
+
+    order_sizes: list[float] = Field(..., min_length=20, description="Observed order sizes")
+    spreads_bps: list[float] = Field(..., min_length=20, description="Bid-ask spread in bps")
+    depths: list[float] = Field(..., min_length=20, description="Market depth at time of trade")
+    volatilities: list[float] = Field(..., min_length=20, description="Realized volatility")
+    actual_slippage_bps: list[float] = Field(..., min_length=20, description="Observed slippage in bps")
+
+
+@app.post("/api/microstructure/slippage-calibrate")
+def slippage_calibrate_endpoint(req: SlippageCalibrateRequest) -> dict[str, Any]:
+    """Calibrate a slippage model from observed trade data."""
+    import numpy as np
+
+    from mentat.microstructure.slippage import calibrate_slippage_model
+
+    arrays = [req.order_sizes, req.spreads_bps, req.depths, req.volatilities, req.actual_slippage_bps]
+    lengths = [len(a) for a in arrays]
+    if len(set(lengths)) != 1:
+        raise HTTPException(status_code=400, detail=f"All arrays must have the same length, got {lengths}")
+
+    try:
+        result = calibrate_slippage_model(
+            np.array(req.order_sizes),
+            np.array(req.spreads_bps),
+            np.array(req.depths),
+            np.array(req.volatilities),
+            np.array(req.actual_slippage_bps),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    return {
+        "coefficients": result.coefficients,
+        "r_squared": result.r_squared,
+        "mae_bps": result.mae_bps,
+        "n_observations": result.n_observations,
+        "feature_names": result.feature_names,
+    }
+
+
+class RollingKyleLambdaRequest(BaseModel):
+    """Request to compute rolling Kyle's lambda."""
+
+    prices: list[float] = Field(..., min_length=2, description="Price series")
+    volumes: list[float] = Field(..., min_length=2, description="Volume series")
+    sides: list[float] | None = Field(None, description="Trade sides (-1/+1); inferred if omitted")
+    window: int = Field(100, ge=2, description="Rolling window size")
+    min_observations: int = Field(30, ge=2, description="Minimum observations per window")
+
+
+@app.post("/api/microstructure/rolling-kyle-lambda")
+def rolling_kyle_lambda_endpoint(req: RollingKyleLambdaRequest) -> list[dict[str, Any]]:
+    """Compute Kyle's lambda over a rolling window."""
+    import numpy as np
+
+    from mentat.microstructure.kyle_lambda import rolling_kyle_lambda
+
+    if len(req.prices) != len(req.volumes):
+        raise HTTPException(status_code=400, detail="prices and volumes must have the same length")
+    if req.sides is not None and len(req.sides) != len(req.prices):
+        raise HTTPException(status_code=400, detail="sides must have the same length as prices")
+    if len(req.prices) > 10_000:
+        raise HTTPException(status_code=400, detail="Input exceeds 10,000 points limit")
+
+    try:
+        results = rolling_kyle_lambda(
+            np.array(req.prices),
+            np.array(req.volumes),
+            sides=np.array(req.sides) if req.sides is not None else None,
+            window=req.window,
+            min_observations=req.min_observations,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    return results
+
+
+# ---------------------------------------------------------------------------
+# Inference Job API (unblocks M13 — Strategy Inference UI)
+# ---------------------------------------------------------------------------
+
+def _inference_jobs_path() -> Path:
+    """Path for persisted inference jobs JSON."""
+    raw = os.environ.get("MENTAT_INFERENCE_JOBS_PATH")
+    if raw and raw.strip():
+        return Path(raw.strip()).resolve()
+    return (Path.cwd() / ".mentat" / "inference_jobs.json").resolve()
+
+
+def _persist_inference_jobs() -> None:
+    """Persist inference jobs/order to disk as JSON (best-effort)."""
+    path = _inference_jobs_path()
+    payload = {"order": _INFERENCE_JOB_ORDER, "jobs": _INFERENCE_JOBS}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(path.suffix + ".tmp")
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=True)
+        os.replace(tmp_path, path)
+    except OSError as e:
+        logger.warning("Failed to persist inference jobs to %s: %s", path, e)
+
+
+def _load_inference_jobs() -> None:
+    """Load inference jobs/order from disk into memory (best-effort, validates shape)."""
+    global _INFERENCE_JOBS_LOADED, _INFERENCE_JOBS_LOADED_FROM
+    path = _inference_jobs_path()
+    _INFERENCE_JOBS.clear()
+    _INFERENCE_JOB_ORDER.clear()
+    if path.is_file():
+        try:
+            with open(path, encoding="utf-8") as f:
+                payload = json.load(f)
+            order = payload.get("order")
+            jobs = payload.get("jobs")
+            if isinstance(order, list) and isinstance(jobs, dict):
+                for jid in order:
+                    if isinstance(jid, str) and jid in jobs and isinstance(jobs[jid], dict):
+                        _INFERENCE_JOB_ORDER.append(jid)
+                        _INFERENCE_JOBS[jid] = jobs[jid]
+        except (OSError, json.JSONDecodeError) as e:
+            logger.warning("Failed to load inference jobs from %s: %s", path, e)
+    _INFERENCE_JOBS_LOADED = True
+    _INFERENCE_JOBS_LOADED_FROM = path
+
+
+def _ensure_inference_jobs_loaded() -> None:
+    """Ensure in-memory inference jobs reflect persisted file for current configured path."""
+    path = _inference_jobs_path()
+    if (not _INFERENCE_JOBS_LOADED) or (_INFERENCE_JOBS_LOADED_FROM != path):
+        _load_inference_jobs()
+
+
+class InferenceJobRequest(BaseModel):
+    """Request to submit a strategy inference job."""
+
+    trade_data_path: str = Field(..., description="Path to trade data CSV/JSON/Parquet")
+    name: str | None = Field(None, description="Optional job name")
+    alpha: float = Field(0.05, gt=0, lt=1, description="Significance level")
+    run_rules: bool = Field(True, description="Run rule extraction")
+    run_validation: bool = Field(True, description="Run walk-forward validation")
+    n_folds: int = Field(5, ge=2, description="Number of CV folds")
+    max_depth: int = Field(4, ge=1, description="Max decision tree depth")
+    n_placebo_shuffles: int = Field(100, ge=10, description="Number of placebo shuffles")
+    max_delay_steps: int = Field(10, ge=1, description="Max delay steps for latency sensitivity")
+    random_state: int = Field(42, description="Random seed")
+    output_dir: str | None = Field(None, description="Custom output directory")
+
+
+@app.post("/api/inference/jobs")
+def submit_inference_job(req: InferenceJobRequest) -> dict[str, Any]:
+    """Submit a strategy inference job: runs build_strategy_inference_bundle synchronously."""
+    from mentat.inference.bundle import build_strategy_inference_bundle
+
+    _ensure_inference_jobs_loaded()
+
+    # Validate path exists
+    base = _base_dir()
+    trade_path = _resolve_path(req.trade_data_path, base)
+    if not trade_path.is_file():
+        raise HTTPException(status_code=400, detail=f"Trade data file not found: {req.trade_data_path}")
+
+    job_id = uuid4().hex[:12]
+    out_dir = Path(req.output_dir) if req.output_dir else (_artifacts_dir() / f"inference_{job_id}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    job: dict[str, Any] = {
+        "id": job_id,
+        "status": "running",
+        "name": req.name or f"inference_{job_id}",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "request": req.model_dump(),
+    }
+
+    try:
+        bundle_path = build_strategy_inference_bundle(
+            trade_data_path=trade_path,
+            output_dir=out_dir,
+            name=req.name,
+            alpha=req.alpha,
+            run_rules=req.run_rules,
+            run_validation=req.run_validation,
+            n_folds=req.n_folds,
+            max_depth=req.max_depth,
+            n_placebo_shuffles=req.n_placebo_shuffles,
+            max_delay_steps=req.max_delay_steps,
+            random_state=req.random_state,
+        )
+
+        # Read summary from bundle artifacts
+        account_stats: dict[str, Any] = {}
+        hyp_results: dict[str, Any] = {}
+        stats_path = bundle_path / "account_stats.json"
+        hyp_path = bundle_path / "hypothesis_results.json"
+        if stats_path.is_file():
+            account_stats = json.loads(stats_path.read_text())
+        if hyp_path.is_file():
+            hyp_results = json.loads(hyp_path.read_text())
+
+        job["status"] = "completed"
+        job["bundle_path"] = str(bundle_path)
+        job["n_trades"] = account_stats.get("n_trades")
+        job["win_rate"] = account_stats.get("win_rate")
+        job["n_significant"] = hyp_results.get("n_significant")
+        job["account_stats"] = account_stats
+        job["hypothesis_results"] = hyp_results
+
+    except Exception as e:
+        job["status"] = "failed"
+        job["error"] = str(e)
+        logger.exception("Inference job %s failed", job_id)
+
+    _INFERENCE_JOBS[job_id] = job
+    _INFERENCE_JOB_ORDER.insert(0, job_id)
+
+    # Evict old jobs
+    while len(_INFERENCE_JOB_ORDER) > _MAX_INFERENCE_JOBS:
+        old_id = _INFERENCE_JOB_ORDER.pop()
+        _INFERENCE_JOBS.pop(old_id, None)
+
+    _persist_inference_jobs()
+    return job
+
+
+@app.get("/api/inference/jobs")
+def list_inference_jobs() -> list[dict[str, Any]]:
+    """List inference jobs (newest first). Returns summary fields."""
+    _ensure_inference_jobs_loaded()
+    result = []
+    for jid in _INFERENCE_JOB_ORDER:
+        job = _INFERENCE_JOBS.get(jid)
+        if not job:
+            continue
+        result.append({
+            "id": job["id"],
+            "status": job["status"],
+            "name": job.get("name"),
+            "created_at": job.get("created_at"),
+            "n_trades": job.get("n_trades"),
+            "win_rate": job.get("win_rate"),
+            "n_significant": job.get("n_significant"),
+        })
+    return result
+
+
+@app.get("/api/inference/jobs/{job_id}")
+def get_inference_job(job_id: str) -> dict[str, Any]:
+    """Get full detail for an inference job."""
+    _ensure_inference_jobs_loaded()
+    job = _INFERENCE_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Inference job not found: {job_id}")
+    return job
+
+
+@app.post("/api/inference/jobs/{job_id}/promote")
+def promote_inference_job(job_id: str) -> dict[str, Any]:
+    """Promote a completed inference job to a strategy artifact bundle."""
+    from mentat.inference.artifact import build_strategy_artifact_bundle
+
+    _ensure_inference_jobs_loaded()
+    job = _INFERENCE_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Inference job not found: {job_id}")
+    if job.get("status") != "completed":
+        raise HTTPException(status_code=400, detail="Only completed jobs can be promoted")
+
+    req_data = job.get("request", {})
+    base = _base_dir()
+    trade_path = _resolve_path(req_data["trade_data_path"], base)
+
+    artifact_dir = _artifacts_dir() / f"strategy_artifact_{job_id}"
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        artifact_path = build_strategy_artifact_bundle(
+            trade_data_path=trade_path,
+            output_dir=artifact_dir,
+            name=req_data.get("name"),
+            alpha=req_data.get("alpha", 0.05),
+            n_folds=req_data.get("n_folds", 5),
+            max_depth=req_data.get("max_depth", 4),
+            n_placebo_shuffles=req_data.get("n_placebo_shuffles", 100),
+            max_delay_steps=req_data.get("max_delay_steps", 10),
+            random_state=req_data.get("random_state", 42),
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Promotion failed: {e}")
+
+    job["artifact_path"] = str(artifact_path)
+    _persist_inference_jobs()
+
+    return {"job_id": job_id, "artifact_path": str(artifact_path), "status": "promoted"}
+
+
+# ---------------------------------------------------------------------------
+# Ruin Analysis API (unblocks M15 — Ruin UI)
+# ---------------------------------------------------------------------------
+
+def _ruin_jobs_path() -> Path:
+    """Path for persisted ruin jobs JSON."""
+    raw = os.environ.get("MENTAT_RUIN_JOBS_PATH")
+    if raw and raw.strip():
+        return Path(raw.strip()).resolve()
+    return (Path.cwd() / ".mentat" / "ruin_jobs.json").resolve()
+
+
+def _persist_ruin_jobs() -> None:
+    """Persist ruin jobs/order to disk as JSON (best-effort)."""
+    path = _ruin_jobs_path()
+    payload = {"order": _RUIN_JOB_ORDER, "jobs": _RUIN_JOBS}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(path.suffix + ".tmp")
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=True)
+        os.replace(tmp_path, path)
+    except OSError as e:
+        logger.warning("Failed to persist ruin jobs to %s: %s", path, e)
+
+
+def _load_ruin_jobs() -> None:
+    """Load ruin jobs/order from disk into memory (best-effort, validates shape)."""
+    global _RUIN_JOBS_LOADED, _RUIN_JOBS_LOADED_FROM
+    path = _ruin_jobs_path()
+    _RUIN_JOBS.clear()
+    _RUIN_JOB_ORDER.clear()
+    if path.is_file():
+        try:
+            with open(path, encoding="utf-8") as f:
+                payload = json.load(f)
+            order = payload.get("order")
+            jobs = payload.get("jobs")
+            if isinstance(order, list) and isinstance(jobs, dict):
+                for jid in order:
+                    if isinstance(jid, str) and jid in jobs and isinstance(jobs[jid], dict):
+                        _RUIN_JOB_ORDER.append(jid)
+                        _RUIN_JOBS[jid] = jobs[jid]
+        except (OSError, json.JSONDecodeError) as e:
+            logger.warning("Failed to load ruin jobs from %s: %s", path, e)
+    _RUIN_JOBS_LOADED = True
+    _RUIN_JOBS_LOADED_FROM = path
+
+
+def _ensure_ruin_jobs_loaded() -> None:
+    """Ensure in-memory ruin jobs reflect persisted file for current configured path."""
+    path = _ruin_jobs_path()
+    if (not _RUIN_JOBS_LOADED) or (_RUIN_JOBS_LOADED_FROM != path):
+        _load_ruin_jobs()
+
+
+class RuinAnalyzeRequest(BaseModel):
+    """Request to run a ruin analysis."""
+
+    trade_pnls: list[float] = Field(..., min_length=2, description="List of per-trade PnLs")
+    name: str | None = Field(None, description="Optional job name")
+    starting_equity: float = Field(100_000.0, gt=0, description="Starting equity")
+    n_runs: int = Field(1000, ge=10, description="Number of Monte Carlo runs")
+    block_length: int = Field(5, ge=1, description="Block bootstrap length")
+    ruin_threshold: float = Field(0.5, gt=0, lt=1, description="Ruin threshold (fraction of equity)")
+    fractions: list[float] | None = Field(None, description="Custom position fractions to evaluate")
+    scenarios: list[dict[str, Any]] | None = Field(None, description="Stress-test scenarios")
+    seed: int = Field(42, description="Random seed")
+    output_dir: str | None = Field(None, description="Custom output directory")
+
+
+@app.post("/api/ruin/analyze")
+def submit_ruin_analysis(req: RuinAnalyzeRequest) -> dict[str, Any]:
+    """Submit a ruin analysis job: runs build_ruin_bundle synchronously."""
+    from mentat.backtest.ruin import build_ruin_bundle
+
+    _ensure_ruin_jobs_loaded()
+
+    job_id = uuid4().hex[:12]
+    out_dir = Path(req.output_dir) if req.output_dir else (_artifacts_dir() / f"ruin_{job_id}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    job: dict[str, Any] = {
+        "id": job_id,
+        "status": "running",
+        "name": req.name or f"ruin_{job_id}",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "request": req.model_dump(),
+    }
+
+    try:
+        kwargs: dict[str, Any] = {
+            "trade_pnls": req.trade_pnls,
+            "output_dir": out_dir,
+            "starting_equity": req.starting_equity,
+            "n_runs": req.n_runs,
+            "block_length": req.block_length,
+            "ruin_threshold": req.ruin_threshold,
+            "seed": req.seed,
+        }
+        if req.name:
+            kwargs["name"] = req.name
+        if req.fractions is not None:
+            kwargs["fractions"] = req.fractions
+        if req.scenarios is not None:
+            kwargs["scenarios"] = req.scenarios
+
+        bundle_path = build_ruin_bundle(**kwargs)
+
+        # Read ruin curve summary
+        ruin_curve: dict[str, Any] = {}
+        curve_path = bundle_path / "ruin_curve.json"
+        if curve_path.is_file():
+            ruin_curve = json.loads(curve_path.read_text())
+
+        trade_stats = ruin_curve.get("trade_stats", {})
+        sizing_bands = ruin_curve.get("sizing_bands", {})
+
+        job["status"] = "completed"
+        job["bundle_path"] = str(bundle_path)
+        job["n_trades"] = trade_stats.get("n_trades")
+        job["moderate_fraction"] = sizing_bands.get("moderate")
+        job["ruin_curve"] = ruin_curve
+
+    except Exception as e:
+        job["status"] = "failed"
+        job["error"] = str(e)
+        logger.exception("Ruin analysis job %s failed", job_id)
+
+    _RUIN_JOBS[job_id] = job
+    _RUIN_JOB_ORDER.insert(0, job_id)
+
+    # Evict old jobs
+    while len(_RUIN_JOB_ORDER) > _MAX_RUIN_JOBS:
+        old_id = _RUIN_JOB_ORDER.pop()
+        _RUIN_JOBS.pop(old_id, None)
+
+    _persist_ruin_jobs()
+    return job
+
+
+@app.get("/api/ruin/jobs")
+def list_ruin_jobs() -> list[dict[str, Any]]:
+    """List ruin analysis jobs (newest first). Returns summary fields."""
+    _ensure_ruin_jobs_loaded()
+    result = []
+    for jid in _RUIN_JOB_ORDER:
+        job = _RUIN_JOBS.get(jid)
+        if not job:
+            continue
+        result.append({
+            "id": job["id"],
+            "status": job["status"],
+            "name": job.get("name"),
+            "created_at": job.get("created_at"),
+            "n_trades": job.get("n_trades"),
+            "moderate_fraction": job.get("moderate_fraction"),
+        })
+    return result
+
+
+@app.get("/api/ruin/jobs/{job_id}")
+def get_ruin_job(job_id: str) -> dict[str, Any]:
+    """Get full detail for a ruin analysis job."""
+    _ensure_ruin_jobs_loaded()
+    job = _RUIN_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Ruin job not found: {job_id}")
+    return job
+
+
+# ---------------------------------------------------------------------------
+# Generic artifact file serving (for Crank Control bundle browsers)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/artifacts/{bundle_name}/files/{filename}")
+def get_artifact_file(bundle_name: str, filename: str) -> dict[str, Any]:
+    """Serve a JSON file from an artifact bundle directory. Only .json files allowed."""
+    # Security: reject path traversal
+    for part in (bundle_name, filename):
+        if ".." in part or "/" in part or "\\" in part:
+            raise HTTPException(status_code=400, detail="Invalid path component")
+    if not filename.endswith(".json"):
+        raise HTTPException(status_code=400, detail="Only .json files can be served")
+
+    file_path = _artifacts_dir() / bundle_name / filename
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail=f"File not found: {bundle_name}/{filename}")
+
+    try:
+        return json.loads(file_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as e:
+        raise HTTPException(status_code=500, detail=f"Failed to read file: {e}")

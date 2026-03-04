@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 
 def compute_feature_stats(
@@ -61,3 +64,41 @@ def export_feature_stats(
     stats = compute_feature_stats(X, feature_names, quantiles=quantiles)
     with open(path, "w") as f:
         json.dump(stats, f, indent=2)
+
+
+def compare_feature_stats(
+    baseline: dict[str, dict[str, float]],
+    current: dict[str, dict[str, float]],
+) -> dict[str, Any]:
+    """Compare current feature stats to baseline (train-set); for drift monitoring.
+
+    Args:
+        baseline: Per-feature dict with at least "mean" and "std" (e.g. from feature_stats.json).
+        current: Same structure from live or recent data.
+
+    Returns:
+        Dict with "per_feature": {name: {"mean_diff", "std_ratio", "drift_score"}},
+        "overall_drift_score": float (mean of per-feature drift scores),
+        "features": list of feature names compared.
+    """
+    per_feature: dict[str, dict[str, float]] = {}
+    names = [n for n in baseline if n in current and "mean" in baseline[n] and "mean" in current[n]]
+    for name in names:
+        b, c = baseline[name], current[name]
+        mean_b, std_b = b.get("mean", 0.0), b.get("std") or 0.0
+        mean_c, std_c = c.get("mean", 0.0), c.get("std") or 0.0
+        mean_diff = float(mean_c - mean_b)
+        # Avoid div by zero; std_ratio = current/baseline
+        std_ratio = float(std_c / std_b) if std_b > 0 else (1.0 if std_c == 0 else float("inf"))
+        # Simple drift score: normalized mean shift + std change (0 = no drift, higher = more drift)
+        drift_score = abs(mean_diff) / (std_b + 1e-9) + abs(std_ratio - 1.0)
+        per_feature[name] = {"mean_diff": mean_diff, "std_ratio": std_ratio, "drift_score": float(drift_score)}
+    overall = float(np.mean([per_feature[n]["drift_score"] for n in names])) if names else 0.0
+    logger.info("drift comparison features=%d overall_drift_score=%.4f", len(names), overall)
+    if overall > 1.0:
+        logger.warning("high drift detected overall_drift_score=%.4f", overall)
+    return {
+        "per_feature": per_feature,
+        "overall_drift_score": overall,
+        "features": names,
+    }

@@ -1,0 +1,13 @@
+# Futures Coin-M (CM) klines. Path: data/futures/cm/{daily|monthly}/klines/{symbol}/{interval}/
+# Symbols for CM are typically BTCUSD, ETHUSD, etc. (quote in USD, not USDT).
+base_url = "https://data.binance.vision"
+path_template = "data/futures/cm/{daily_or_monthly}/{type}/{symbol}/{timeframe}/{symbol}-{timeframe}-{date}.zip"
+type = "klines"
+daily_or_monthly = "monthly"
+symbols = ["BTCUSD", "ETHUSD"]
+timeframes = ["1m"]
+start_date = "2021-01-01"
+end_date = "latest"
+output_dir = "data/binance/raw/futures/cm"
+parquet_dir = "data/binance/parquet/futures/cm"
+strict = false

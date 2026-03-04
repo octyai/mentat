@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Optional
@@ -10,11 +11,13 @@ from typing import Literal, Optional
 import numpy as np
 import pandas as pd
 
+logger = logging.getLogger(__name__)
+
 from mentat.backtest import run_backtest, BacktestConfig, BacktestResult
 from mentat.export import export_sklearn_to_onnx, write_short_doc
 from mentat.export.onnx_export import ModelDoc
 from mentat.features import compute_feature_importance, export_feature_config, feature_names
-from mentat.features.pipeline import compute_features_batch
+from mentat.features.pipeline import compute_features_batch, resolve_feature_names
 from mentat.labeling import compute_forward_returns, label_direction, time_split, walk_forward_splits
 from mentat.labeling.labels import minimum_samples_ok
 from mentat.loaders import load_snapshots, load_snapshots_from_directory, load_snapshots_from_paths
@@ -30,6 +33,7 @@ class PipelineConfig:
     data_path: str | Path
     from_directory: bool = False
     data_paths: Optional[list[str | Path]] = None  # If set, load and concatenate these paths (multi-symbol); adds 'symbol' from filename stem.
+    append_paths: Optional[list[str | Path]] = None  # If set, load and append to base data (incremental/walk-forward); combined df is sorted by timestamp.
     time_min_ms: Optional[int] = None
     time_max_ms: Optional[int] = None
     symbol: Optional[str] = None
@@ -49,11 +53,16 @@ class PipelineConfig:
 
     # Training
     model_type: Literal["classifier", "regressor"] = "classifier"  # Regressor uses forward return as y.
+    estimator: Literal["logistic", "ridge", "random_forest", "mlp"] = "logistic"  # classifier: logistic|random_forest|mlp; regressor: ridge|random_forest|mlp
     scale: bool = True
     C: float = 1.0
     max_iter: int = 1000
     random_state: int = 42
     alpha: float = 1.0  # Ridge regularization when model_type == "regressor"
+    n_estimators: int = 100  # Random forest trees
+    max_depth: Optional[int] = None  # Random forest max depth (None = no limit)
+    hidden_layer_sizes: tuple[int, ...] = (64, 32)  # MLP hidden layers
+    mlp_max_iter: int = 200  # MLP max iterations
 
     # Backtest
     buy_threshold: float = 0.0
@@ -75,9 +84,15 @@ class PipelineConfig:
     cv_folds: Optional[int] = None  # e.g. 5; when set, run walk_forward_splits and aggregate val metrics.
     # Optional probability calibration (classifier only): Platt scaling on validation set; document A, B for Crank.
     calibrate: bool = False  # When True, fit Platt (A, B) on val; backtest and short doc use calibrated score P(y=1).
+    # Optional per-symbol backtest: when test set has 'symbol' column, run backtest per symbol and report in short doc.
+    per_symbol_backtest: bool = False  # When True and "symbol" in test_df, run backtest per symbol; add Per-symbol backtest section.
 
     # Features: if set, use this subset (order preserved) for train/backtest/export; must be subset of default feature_names().
     feature_names_override: Optional[list[str]] = None
+    # Pluggable feature sets: if set, resolve to ordered list (e.g. ["default"] or ["imbalance", "spread"]); takes precedence over feature_names_override.
+    feature_sets: Optional[list[str]] = None
+    # Window length for feature vector (1 = point-in-time; >1 adds windowed features e.g. imbalance_rolling_mean).
+    window_length: int = 1  # Crank FeaturePipe must use same buffer size.
 
     # Export
     output_dir: str | Path = "models"
@@ -116,6 +131,10 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
     Raises:
         ValueError: If data is too small for the requested splits or no valid labels.
     """
+    logger.info(
+        "pipeline start model=%s estimator=%s model_type=%s",
+        config.model_name, config.estimator, config.model_type,
+    )
     # 1. Load data (multi-symbol via data_paths, or single path / directory)
     if config.data_paths:
         df = load_snapshots_from_paths(
@@ -139,10 +158,29 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             time_max_ms=config.time_max_ms,
             symbol=config.symbol,
         )
+    # Optional incremental/append: load additional Parquet and concatenate (walk-forward style).
+    if config.append_paths:
+        df_append = load_snapshots_from_paths(
+            config.append_paths,
+            time_min_ms=config.time_min_ms,
+            time_max_ms=config.time_max_ms,
+            symbol=config.symbol,
+            add_symbol_from_path=True,
+        )
+        df = pd.concat([df, df_append], ignore_index=True)
     df = df.sort_values("timestamp").reset_index(drop=True)
+    logger.info("data loaded rows=%d", len(df))
     data_symbols: Optional[list[str]] = None
     if "symbol" in df.columns:
         data_symbols = sorted(df["symbol"].unique().tolist())
+        logger.info("symbols=%s", data_symbols)
+
+    # When window_length > 1, compute features from full df then align df to same length (drop first w-1 rows).
+    if config.window_length > 1:
+        X = compute_features_batch(df, config.window_length)
+        df = df.iloc[config.window_length - 1 :].reset_index(drop=True)
+    else:
+        X = None  # computed in step 3
 
     # Optional: write data manifest for reproducibility and parity
     if config.write_data_manifest:
@@ -154,6 +192,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             config.from_directory,
             df,
             data_paths=[str(p) for p in config.data_paths] if config.data_paths else None,
+            append_paths=[str(p) for p in config.append_paths] if config.append_paths else None,
             include_checksums=config.include_data_checksums,
         )
         write_manifest_file(out_dir / f"{config.model_name}_data_manifest.json", manifest)
@@ -170,17 +209,21 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         df = df.assign(label=fwd)  # reuse "label" for pipeline uniformity
         y_col = "label"
 
-    # 3. Features (batch)
-    all_names = feature_names()
-    names = config.feature_names_override if config.feature_names_override is not None else all_names
-    if config.feature_names_override is not None:
-        allowed = set(all_names)
-        for n in names:
-            if n not in allowed:
-                raise ValueError(f"feature_names_override contains unknown feature {n!r}; allowed: {all_names}")
+    # 3. Features (batch) — X already set when window_length > 1
+    all_names = feature_names(config.window_length)
+    if config.feature_sets is not None:
+        names = resolve_feature_names(config.feature_sets, config.window_length)
+    else:
+        names = config.feature_names_override if config.feature_names_override is not None else all_names
+    allowed = set(all_names)
+    for n in names:
+        if n not in allowed:
+            raise ValueError(f"Feature list contains unknown feature {n!r}; allowed: {all_names}")
     feature_indices = [all_names.index(n) for n in names] if names != all_names else None
+    reg_estimator = "ridge" if config.estimator == "logistic" and config.model_type == "regressor" else config.estimator
 
-    X = compute_features_batch(df)
+    if X is None:
+        X = compute_features_batch(df, config.window_length)
     if feature_indices is not None:
         X = X[:, feature_indices]
     y = df["label"].values.astype(np.float64)
@@ -233,6 +276,11 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
                     feature_names=names,
                     train_time_range=(0, 0), val_time_range=(0, 0),
                     scale=config.scale, alpha=config.alpha, random_state=config.random_state,
+                    estimator=reg_estimator,
+                    n_estimators=config.n_estimators,
+                    max_depth=config.max_depth,
+                    hidden_layer_sizes=config.hidden_layer_sizes,
+                    mlp_max_iter=config.mlp_max_iter,
                 )
                 val_metrics.append(tr.val_r2 if tr.val_r2 is not None else 0.0)
             else:
@@ -241,6 +289,11 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
                     feature_names=names,
                     train_time_range=(0, 0), val_time_range=(0, 0),
                     scale=config.scale, C=config.C, max_iter=config.max_iter, random_state=config.random_state,
+                    estimator=config.estimator,
+                    n_estimators=config.n_estimators,
+                    max_depth=config.max_depth,
+                    hidden_layer_sizes=config.hidden_layer_sizes,
+                    mlp_max_iter=config.mlp_max_iter,
                 )
                 val_metrics.append(tr.val_accuracy)
         if val_metrics:
@@ -282,8 +335,10 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
     if len(y_train) < 2 or len(y_val) < 1:
         raise ValueError("Train or validation set too small after filtering labeled rows.")
 
-    # 5. Train
+    # 5. Train (estimator: classifier uses logistic|random_forest|mlp; regressor uses ridge|random_forest|mlp)
     if config.model_type == "regressor":
+        if reg_estimator not in ("ridge", "random_forest", "mlp"):
+            raise ValueError(f"Regressor requires estimator ridge|random_forest|mlp; got {config.estimator!r}")
         train_result = train_regressor(
             X_train,
             y_train,
@@ -295,8 +350,15 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             scale=config.scale,
             alpha=config.alpha,
             random_state=config.random_state,
+            estimator=reg_estimator,
+            n_estimators=config.n_estimators,
+            max_depth=config.max_depth,
+            hidden_layer_sizes=config.hidden_layer_sizes,
+            mlp_max_iter=config.mlp_max_iter,
         )
     else:
+        if config.estimator not in ("logistic", "random_forest", "mlp"):
+            raise ValueError(f"Classifier requires estimator logistic|random_forest|mlp; got {config.estimator!r}")
         train_result = train_classifier(
             X_train,
             y_train,
@@ -309,6 +371,11 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             C=config.C,
             max_iter=config.max_iter,
             random_state=config.random_state,
+            estimator=config.estimator,
+            n_estimators=config.n_estimators,
+            max_depth=config.max_depth,
+            hidden_layer_sizes=config.hidden_layer_sizes,
+            mlp_max_iter=config.mlp_max_iter,
         )
 
     # Optional: Platt calibration (classifier only); fit on validation set, use calibrated score for backtest and doc.
@@ -336,6 +403,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         starting_equity=config.starting_equity,
         latency_snapshots=config.latency_snapshots,
     )
+    precomputed_test_X = X[n_train + n_val :] if config.window_length > 1 else None
     backtest_result = run_backtest(
         test_df,
         train_result.model,
@@ -345,8 +413,13 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         scaler=train_result.scaler,
         feature_indices=feature_indices,
         predict_fn=predict_fn_for_backtest,
+        precomputed_X=precomputed_test_X,
     )
 
+    logger.info(
+        "backtest complete sharpe=%.4f net_pnl=%.2f trades=%d",
+        backtest_result.sharpe_ratio, backtest_result.net_pnl, backtest_result.num_trades,
+    )
     # 6b. Backtest validation gate (optional): require min Sharpe and/or max drawdown before export.
     if config.min_sharpe_for_export is not None and backtest_result.sharpe_ratio < config.min_sharpe_for_export:
         raise ValueError(
@@ -376,8 +449,30 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
                 scaler=train_result.scaler,
                 feature_indices=feature_indices,
                 predict_fn=predict_fn_for_backtest,
+                precomputed_X=precomputed_test_X,
             )
             scenario_results.append((name, scenario_result))
+
+    # Optional per-symbol backtest: run backtest on each symbol's test slice and collect for short doc.
+    per_symbol_results: list[tuple[str, BacktestResult]] = []
+    if config.per_symbol_backtest and "symbol" in test_df.columns:
+        for sym in sorted(test_df["symbol"].unique().tolist()):
+            sub = test_df[test_df["symbol"] == sym]
+            if len(sub) < 2:
+                continue
+            sub_X = X[sub.index] if config.window_length > 1 else None
+            res = run_backtest(
+                sub,
+                train_result.model,
+                config=backtest_cfg,
+                buy_threshold=config.buy_threshold,
+                sell_threshold=config.sell_threshold,
+                scaler=train_result.scaler,
+                feature_indices=feature_indices,
+                predict_fn=predict_fn_for_backtest,
+                precomputed_X=sub_X,
+            )
+            per_symbol_results.append((str(sym), res))
 
     # 7. Export
     out_dir = Path(config.output_dir)
@@ -408,7 +503,12 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             }
             for i in range(len(names))
         }
-    export_feature_config(feature_config_path, feature_names_list=names, normalization=normalization)
+    export_feature_config(
+        feature_config_path,
+        feature_names_list=names,
+        normalization=normalization,
+        window_length=config.window_length,
+    )
     # Train-set feature stats for drift monitoring (mean, std, quantiles per feature).
     from mentat.export.feature_stats import export_feature_stats as write_feature_stats
     write_feature_stats(out_dir / f"{config.model_name}_feature_stats.json", X_train, names)
@@ -422,6 +522,18 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         import json as _json
         with open(out_dir / f"{config.model_name}_cv_report.json", "w") as f:
             _json.dump(cv_report, f, indent=2)
+    if train_result.model_type == "classifier" and train_result.val_roc_auc is not None:
+        import json as _json
+        with open(out_dir / f"{config.model_name}_roc_report.json", "w") as f:
+            _json.dump(
+                {
+                    "roc_auc": float(train_result.val_roc_auc),
+                    "roc_curve": train_result.val_roc_curve,
+                    "n_val": int(train_result.n_val),
+                },
+                f,
+                indent=2,
+            )
     if calibration_params is not None:
         import json as _json
         with open(out_dir / f"{config.model_name}_calibration_params.json", "w") as f:
@@ -435,6 +547,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
     if train_result.model_type == "classifier":
         extra["label_threshold"] = config.label_threshold
         extra["val_accuracy"] = train_result.val_accuracy
+        extra["val_roc_auc"] = train_result.val_roc_auc
     else:
         extra["val_r2"] = train_result.val_r2
         extra["val_mae"] = train_result.val_mae
@@ -458,6 +571,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         data_symbols=data_symbols,
         cross_validation=cv_report,
         calibration=calibration_params,
+        per_symbol_backtest=per_symbol_results if per_symbol_results else None,
     )
     # Optional manifest for Crank Control ML panel (version, created_at).
     if config.model_version:
@@ -470,6 +584,10 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }, f, indent=2)
 
+    logger.info(
+        "pipeline done onnx=%s feature_config=%s short_doc=%s",
+        onnx_path, feature_config_path, short_doc_path,
+    )
     return PipelineResult(
         train_result=train_result,
         backtest_result=backtest_result,

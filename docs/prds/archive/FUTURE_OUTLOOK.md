@@ -1,6 +1,6 @@
 # Mentat future outlook
 
-This document summarizes additional features planned for Mentat. The **canonical checklist** is in [ROADMAP.md](../ROADMAP.md) under **Future (Mentat) v2 / Backlog**. All items stay within the research-app scope and keep the Crank artifact contract (ONNX, feature config, short doc) unchanged.
+This document summarizes additional features planned for Mentat. The **canonical checklist** is in [ROADMAP.md](../ROADMAP.md) under **Future (Mentat) v2 / Backlog** (all complete). Optional follow-ups are listed under **Next steps (optional)** (all done). **Phase 2 prep (Mentat)** summarizes Mentat-side readiness for Crank integration. All items stay within the research-app scope and keep the Crank artifact contract (ONNX, feature config, short doc) unchanged.
 
 ---
 

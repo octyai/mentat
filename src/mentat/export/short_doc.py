@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, Optional
 
 from mentat.export.onnx_export import ModelDoc
+
+logger = logging.getLogger(__name__)
 
 
 def write_short_doc(
@@ -26,6 +29,7 @@ def write_short_doc(
     data_symbols: Optional[list[str]] = None,
     cross_validation: Optional[dict[str, Any]] = None,
     calibration: Optional[dict[str, float]] = None,
+    per_symbol_backtest: Optional[list[tuple[str, Any]]] = None,
 ) -> None:
     """Write short doc for Crank: labeling rule, periods, thresholds. Part of export artifacts.
 
@@ -46,6 +50,7 @@ def write_short_doc(
         data_symbols: Optional list of symbols used in training (e.g. from multi-symbol run); adds a Data symbols section.
         cross_validation: Optional dict with n_folds, val_mean, val_std, metric (e.g. val_accuracy or val_r2); adds Cross-validation section.
         calibration: Optional dict with A, B (Platt scaling); adds Calibration section; thresholds apply to calibrated score P(y=1).
+        per_symbol_backtest: Optional list of (symbol, BacktestResult); adds Per-symbol backtest section.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -112,6 +117,11 @@ def write_short_doc(
         for name, res in backtest_scenarios:
             lines.append(f"- {name}: Sharpe={getattr(res, 'sharpe_ratio', 0):.4f}, net_pnl={getattr(res, 'net_pnl', 0):.2f}, max_dd={getattr(res, 'max_drawdown', 0):.2f}")
         lines.append("")
+    if per_symbol_backtest:
+        lines.append("## Per-symbol backtest")
+        for sym, res in per_symbol_backtest:
+            lines.append(f"- {sym}: Sharpe={getattr(res, 'sharpe_ratio', 0):.4f}, net_pnl={getattr(res, 'net_pnl', 0):.2f}, max_dd={getattr(res, 'max_drawdown', 0):.2f}, trades={getattr(res, 'num_trades', 0)}")
+        lines.append("")
     if model_doc:
         lines.extend([
             "## Model contract (ONNX)",
@@ -133,3 +143,4 @@ def write_short_doc(
         lines.append("")
     with open(path, "w") as f:
         f.write("\n".join(lines))
+    logger.info("short_doc written path=%s", path)

@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Optional
 
 import numpy as np
 from sklearn.linear_model import LogisticRegression
+
+logger = logging.getLogger(__name__)
 
 
 def fit_platt(
@@ -34,6 +37,7 @@ def fit_platt(
     platt.fit(raw, y01)
     A = float(platt.coef_[0, 0])
     B = float(platt.intercept_[0])
+    logger.info("platt calibration A=%.6g B=%.6g", A, B)
     return (A, B)
 
 

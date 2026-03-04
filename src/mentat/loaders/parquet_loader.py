@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Optional
@@ -10,6 +11,8 @@ from typing import Optional
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
+
+logger = logging.getLogger(__name__)
 
 
 # Column names and expectations aligned with Crank's load_data (backtest_engine.rs).
@@ -58,7 +61,11 @@ def load_snapshots(
     if symbol is not None and "symbol" in df.columns:
         df = df[df["symbol"] == symbol]
 
-    return df.reset_index(drop=True)
+    result = df.reset_index(drop=True)
+    logger.info("loaded %s rows=%d", path, len(result))
+    if len(result) > 0:
+        logger.debug("timestamp range [%s, %s]", result["timestamp"].min(), result["timestamp"].max())
+    return result
 
 
 def load_snapshots_from_directory(

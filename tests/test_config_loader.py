@@ -88,6 +88,18 @@ feature_names = ["imbalance", "spread_pct"]
     assert config.feature_names_override == ["imbalance", "spread_pct"]
 
 
+def test_load_config_feature_sets(tmp_path: pytest.TempPathFactory) -> None:
+    """Config can set feature_sets as array; pipeline resolves to ordered feature list."""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("""
+[pipeline]
+data_path = "data.parquet"
+feature_sets = ["imbalance", "spread"]
+""")
+    config = load_config(cfg_path)
+    assert config.feature_sets == ["imbalance", "spread"]
+
+
 def test_load_config_model_type_and_alpha(tmp_path: pytest.TempPathFactory) -> None:
     """Config can set model_type regressor and alpha for Ridge."""
     cfg_path = tmp_path / "config.toml"

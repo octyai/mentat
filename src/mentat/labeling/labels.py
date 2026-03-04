@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Literal, Optional
 
 import numpy as np
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 
 def mid_price(row: dict) -> float:
@@ -49,6 +52,8 @@ def compute_forward_returns(
     fwd = mid.shift(-n_steps) / mid - 1.0
     # Drop last n_steps (no future available)
     fwd.iloc[-n_steps:] = np.nan
+    valid = fwd.dropna()
+    logger.info("forward_returns n_steps=%d valid=%d mean=%.6f std=%.6f", n_steps, len(valid), valid.mean(), valid.std())
     return fwd
 
 
@@ -71,6 +76,12 @@ def label_direction(
     out[:] = np.nan
     out.loc[forward_returns > threshold] = 1.0
     out.loc[forward_returns < -threshold] = -1.0
+    up = int((out == 1.0).sum())
+    down = int((out == -1.0).sum())
+    nan_count = int(out.isna().sum())
+    logger.info("label_direction threshold=%.4f up=%d down=%d nan=%d", threshold, up, down, nan_count)
+    if up == 0 or down == 0:
+        logger.warning("class imbalance: up=%d down=%d", up, down)
     return out
 
 

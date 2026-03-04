@@ -1,0 +1,12 @@
+# Futures Coin-M (CM) aggTrades.
+base_url = "https://data.binance.vision"
+path_template = "data/futures/cm/{daily_or_monthly}/{type}/{symbol}/{symbol}-{type}-{date}.zip"
+type = "aggTrades"
+daily_or_monthly = "monthly"
+symbols = ["BTCUSD", "ETHUSD"]
+timeframes = []
+start_date = "2021-01-01"
+end_date = "latest"
+output_dir = "data/binance/raw/futures/cm"
+parquet_dir = "data/binance/parquet/futures/cm"
+strict = false

@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from mentat.pipeline.run import PipelineConfig, PipelineResult, run_pipeline
+
+logger = logging.getLogger(__name__)
 
 
 # Param names that can be tuned; type for parsing from CLI/TOML.
@@ -96,6 +99,7 @@ def run_grid_search(
     combos = _product_grid(search_space)
     if not combos:
         raise ValueError("search_space has no combinations")
+    logger.info("grid_search space=%s combos=%d metric=%s", list(search_space.keys()), len(combos), metric)
     base_out = Path(base_config.output_dir)
     base_out.mkdir(parents=True, exist_ok=True)
     results: list[TuneResult] = []
@@ -119,6 +123,7 @@ def run_grid_search(
         try:
             pipeline_result = run_pipeline(config)
             value = metric_value(pipeline_result)
+            logger.info("trial %d/%d params=%s sharpe=%.4f", i, len(combos), params, pipeline_result.backtest_result.sharpe_ratio)
             results.append(
                 TuneResult(
                     trial_id=i,
@@ -136,6 +141,7 @@ def run_grid_search(
                 best_result = pipeline_result
                 best_config = config
         except (ValueError, FileNotFoundError, NotADirectoryError) as e:
+            logger.warning("trial %d/%d failed: %s", i, len(combos), e)
             results.append(
                 TuneResult(
                     trial_id=i,
@@ -153,6 +159,8 @@ def run_grid_search(
     if best_result is None or best_config is None:
         raise ValueError("No trial succeeded; check data and search space.")
 
+    succeeded = sum(1 for r in results if r.success)
+    logger.info("grid_search done succeeded=%d/%d best_metric=%.4f", succeeded, len(combos), best_metric_value)
     # Copy best trial artifacts to base output_dir (so model.onnx etc. are at base path).
     best_trial_dir = Path(best_config.output_dir)
     model_name = base_config.model_name

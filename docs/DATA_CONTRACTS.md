@@ -21,6 +21,7 @@ Used for historical order-book snapshots. Same schema as Crank’s `BacktestEngi
 - Number of levels per side can vary (e.g. top 5, 20, or full depth); document the depth used for training and backtest.
 - **Optional `symbol` column:** When using multiple Parquet paths in one run (`data_paths`), Mentat adds a `symbol` column from each file’s stem (e.g. `btc.parquet` → `"btc"`). The short doc then includes a “Data symbols” section listing symbols used. Single-file or directory loads do not add this column unless the Parquet already contains it.
 - Crank produces or consumes Parquet with this schema for backtesting; Mentat’s loader must read it without changing column names or types.
+- **Compression and format:** Column names and types above are the contract. Parquet compression (e.g. Snappy, Zstd) and encoding options are implementation details; if Crank adopts different compression (e.g. Zstd), Mentat can read/write the same schema with that encoding. No change to the logical schema.
 
 ---
 
@@ -54,6 +55,8 @@ Crank will use this to build the FeaturePipe and to validate that inference inpu
 | `spread_pct`   | `(best_ask - best_bid) / mid * 100` where `mid = (best_bid + best_ask) / 2`. If mid is 0, yield NaN. |
 | `bid_depth_5`  | Sum of quantities at the best 5 bid levels: `sum(bid_qtys[0:5])`. |
 | `ask_depth_5` | Sum of quantities at the best 5 ask levels: `sum(ask_qtys[0:5])`. |
+
+**Windowed features (window_length > 1):** The feature config may set `window_length` to an integer > 1. Mentat then uses a buffer of that many consecutive snapshots per feature vector. When `window_length` > 1, the default feature list adds one more feature: `imbalance_rolling_mean` = mean of `imbalance` over the last `window_length` snapshots. Crank’s FeaturePipe must maintain the same buffer and formula so inference input shape remains `[1, num_features]` (e.g. 5 when window_length > 1).
 
 ---
 

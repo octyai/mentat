@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import logging
+import shutil
 import zipfile
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 def create_bundle(
@@ -12,6 +16,7 @@ def create_bundle(
     bundle_out: Path,
     *,
     as_zip: bool | None = None,
+    write_bundle_json: bool = False,
 ) -> Path:
     """Create a single bundle (directory or ZIP) with ONNX, feature_config, and short_doc.
 
@@ -28,6 +33,8 @@ def create_bundle(
             single path component to avoid overwriting a file).
         as_zip: If True, write a ZIP; if False, write a directory. If None, infer from
             bundle_out.suffix == ".zip".
+        write_bundle_json: If True, also write a ``bundle.json`` using the ArtifactBundle
+            schema (model type) and append to the artifacts index.
 
     Returns:
         Path to the created bundle (directory or .zip file).
@@ -46,7 +53,7 @@ def create_bundle(
             raise FileNotFoundError(f"Bundle artifact not found: {p}")
 
     # Optional artifacts: include when present (for drift, reproducibility, importance, CV).
-    optional_suffixes = ["_feature_stats.json", "_data_manifest.json", "_manifest.json", "_feature_importance.json", "_cv_report.json", "_calibration_params.json"]
+    optional_suffixes = ["_feature_stats.json", "_data_manifest.json", "_manifest.json", "_feature_importance.json", "_cv_report.json", "_calibration_params.json", "_roc_report.json"]
     optional_paths = [artifacts_dir / f"{model_name}{s}" for s in optional_suffixes]
     files_to_bundle: list[Path] = [onnx_path, feature_config_path, short_doc_path]
     files_to_bundle.extend(p for p in optional_paths if p.is_file())
@@ -60,14 +67,37 @@ def create_bundle(
         with zipfile.ZipFile(bundle_out, "w", zipfile.ZIP_DEFLATED) as zf:
             for src in files_to_bundle:
                 zf.write(src, src.name)
+        logger.info("bundle created path=%s files=%d format=zip", bundle_out, len(files_to_bundle))
         return bundle_out
 
     # Directory bundle: bundle_out is the directory path
     bundle_dir = bundle_out
     bundle_dir.mkdir(parents=True, exist_ok=True)
-    import shutil
     for src in files_to_bundle:
         dest = bundle_dir / src.name
         if dest.resolve() != src.resolve():
             shutil.copy2(src, dest)
+
+    # Optionally write bundle.json + update index via BundleWriter
+    if write_bundle_json:
+        from mentat.export.artifact_schema import BundleType
+        from mentat.export.bundle_writer import BundleWriter
+
+        writer = BundleWriter(
+            output_dir=bundle_dir,
+            bundle_type=BundleType.MODEL,
+            name=model_name,
+        )
+        # Register already-copied files (don't re-copy)
+        writer._files = [src.name for src in files_to_bundle]
+        # Use short_doc as report.md content
+        writer._report_written = True
+        if "report.md" not in writer._files:
+            report_dest = bundle_dir / "report.md"
+            if not report_dest.is_file():
+                shutil.copy2(short_doc_path, report_dest)
+            writer._files.append("report.md")
+        writer.finalize()
+
+    logger.info("bundle created path=%s files=%d format=dir", bundle_dir, len(files_to_bundle))
     return bundle_dir

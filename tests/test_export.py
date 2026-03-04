@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from mentat.export import (
+    compare_feature_stats,
     compute_feature_stats,
     export_feature_stats,
     export_sklearn_to_onnx,
@@ -127,6 +128,20 @@ def test_compute_and_export_feature_stats(tmp_path: pytest.TempPathFactory) -> N
     export_feature_stats(path, X, names)
     loaded = json.loads(path.read_text())
     assert loaded["b"]["mean"] == 4.0
+
+
+def test_compare_feature_stats() -> None:
+    """compare_feature_stats returns per_feature mean_diff, std_ratio, drift_score and overall_drift_score."""
+    baseline = {"a": {"mean": 0.0, "std": 1.0}, "b": {"mean": 2.0, "std": 0.5}}
+    current = {"a": {"mean": 0.5, "std": 1.0}, "b": {"mean": 2.0, "std": 0.6}}
+    out = compare_feature_stats(baseline, current)
+    assert out["features"] == ["a", "b"]
+    assert out["per_feature"]["a"]["mean_diff"] == 0.5
+    assert out["per_feature"]["a"]["std_ratio"] == 1.0
+    assert out["per_feature"]["b"]["mean_diff"] == 0.0
+    assert out["per_feature"]["b"]["std_ratio"] == pytest.approx(1.2)
+    assert "overall_drift_score" in out
+    assert out["overall_drift_score"] >= 0
 
 
 def test_short_doc_feature_importance(tmp_path: pytest.TempPathFactory) -> None:

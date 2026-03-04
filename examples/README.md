@@ -26,6 +26,17 @@ mentat --data path/to/snapshots.parquet --output my_models --model-name my_reg -
 
 Example TOML for `mentat --config examples/pipeline_config.toml`. Paths in the file are relative to the config file. Override any option with CLI flags.
 
+## mentat-serve.env
+
+**Optional.** Example environment variables for `mentat serve` (ML API for Crank Control). You can run `mentat serve` with no env file; defaults are fine. Use this only when you want to override (e.g. different port or CORS origin). Uncomment the lines you need in `examples/mentat-serve.env`, then either: copy it to `.env` in the project root (or cwd)—`mentat serve` loads `.env` automatically—or `export` in the shell / `source examples/mentat-serve.env` before `mentat serve`. See [docs/API_CONTRACT.md](../docs/API_CONTRACT.md) and [docs/PHASE2_READINESS.md](../docs/PHASE2_READINESS.md).
+
+```bash
+# Example: override then start (optional)
+export MENTAT_MODELS_DIR=models
+export MENTAT_CORS_ORIGINS=http://localhost:3000
+mentat serve
+```
+
 ## walk_forward_validation.py
 
 Walk-forward validation: expanding train window, validate on the next period for each fold. Prints per-fold val accuracy and mean ± std.

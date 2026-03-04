@@ -15,6 +15,7 @@ def build_data_manifest(
     df: pd.DataFrame,
     *,
     data_paths: list[str] | None = None,
+    append_paths: list[str] | None = None,
     include_checksums: bool = False,
 ) -> dict[str, Any]:
     """Build a manifest dict describing the dataset used for a pipeline run.
@@ -27,6 +28,7 @@ def build_data_manifest(
         from_directory: True if data_path is a directory of Parquet files.
         df: Loaded DataFrame (after time/symbol filters); used for timestamp range and row count.
         data_paths: If set (multi-symbol run), use these paths for manifest instead of data_path.
+        append_paths: If set (incremental/append load), list of paths appended to base data.
         include_checksums: If True, add sha256 hex digest per file (slower for large files).
 
     Returns:
@@ -62,6 +64,19 @@ def build_data_manifest(
         manifest["data_path"] = str(Path(data_path).resolve())
         if include_checksums:
             _add_checksums(manifest, [manifest["data_path"]])
+    if append_paths:
+        manifest["append_paths"] = list(append_paths)
+        if include_checksums:
+            checks = manifest.get("checksums", {})
+            for p in append_paths:
+                if p not in checks:
+                    import hashlib
+                    h = hashlib.sha256()
+                    with open(p, "rb") as f:
+                        for chunk in iter(lambda: f.read(1 << 20), b""):
+                            h.update(chunk)
+                    checks[p] = h.hexdigest()
+            manifest["checksums"] = checks
     return manifest
 
 

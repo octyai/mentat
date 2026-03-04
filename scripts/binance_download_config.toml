@@ -1,0 +1,25 @@
+# Config for scripts/download_binance_historical.py
+# Default: data.binance.vision (global). For Binance.US use base_url and path_template below.
+
+base_url = "https://data.binance.vision"
+# Path template relative to base_url. Placeholders: {daily_or_monthly}, {type}, {symbol}, {timeframe}, {date}
+# Vision: data/spot/{daily_or_monthly}/{type}/{symbol}/{timeframe}/{symbol}-{timeframe}-{date}.zip
+# Binance.US: public_data/spot/{daily_or_monthly}/{type}/{symbol}/{timeframe}/{symbol}-{timeframe}-{date}.zip
+path_template = "data/spot/{daily_or_monthly}/{type}/{symbol}/{timeframe}/{symbol}-{timeframe}-{date}.zip"
+
+type = "klines"           # klines | aggTrades | trades
+daily_or_monthly = "monthly"  # daily | monthly
+
+symbols = ["BTCUSDT", "BNBUSDT"]
+# For klines only. Use [] for trades/aggTrades.
+timeframes = ["1m"]
+
+# From 2021-01-01 through last available. Use end_date = "latest" to always fetch up to today.
+start_date = "2021-01-01"
+end_date = "latest"
+# Zips go to raw/; optional parquet_dir for skip-when-converted (same relative path under parquet/).
+output_dir = "data/binance/raw/spot"
+parquet_dir = "data/binance/parquet/spot"
+
+# Optional: exit with non-zero if any download or checksum fails
+strict = false

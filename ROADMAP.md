@@ -1,123 +1,42 @@
 # Mentat Roadmap
 
-This roadmap is the **Research Application** track of the hybrid ML/quant system. The other track (FeaturePipe, inference, StrategyContext) is implemented in [Crank](https://github.com/madmansn0w/crank). Full system spec: Crank’s [docs/ML_QUANT_ROADMAP.md](https://github.com/madmansn0w/crank/blob/main/docs/ML_QUANT_ROADMAP.md).
+This roadmap is the **Research Application** track of the hybrid ML/quant system. The other track (FeaturePipe, inference, StrategyContext) is implemented in [Crank](https://github.com/madmansn0w/crank). Full system spec: Crank's [docs/ML_QUANT_ROADMAP.md](https://github.com/madmansn0w/crank/blob/main/docs/ML_QUANT_ROADMAP.md).
 
 ---
 
-## Phase 1: Research Application (this repo)
+## Completed phases (summary)
 
-### 1. Data & schema
+All items below are **done**. For the full checklist history see git log.
 
-- [x] Define and document snapshot schema (Parquet) shared with Crank.
-  - Columns: `timestamp` (UInt64), `bid_prices`, `bid_qtys`, `ask_prices`, `ask_qtys` (list of float).
-  - See [docs/DATA_CONTRACTS.md](docs/DATA_CONTRACTS.md) and Crank’s `BacktestEngine::load_data`.
-- [x] Implement loader for Parquet snapshots (single file or directory); support multiple symbols and time ranges for train/val/test splits.
-- [x] Optional: consume live or replay data from Crank — same Parquet schema; Crank writes, Mentat loads. See [docs/CRANK_REPLAY.md](docs/CRANK_REPLAY.md).
+### Phase 1: Research Application
 
-### 2. Feature engineering
+Data/schema (Parquet loader, snapshot schema), feature engineering pipeline, labeling & splits, training & validation, backtesting (PnL/Sharpe/Sortino/drawdown), ONNX export + feature config + short doc.
 
-- [x] Implement feature engineering pipeline: feature list, formulas, window lengths.
-- [x] Document feature vector schema (names, types, order) so Crank’s FeaturePipe can mirror it.
-- [x] Emit feature config artifact (e.g. JSON/TOML) with names, order, and normalization params for Crank.
+Reference docs: [DATA_CONTRACTS.md](docs/DATA_CONTRACTS.md), [CRANK_REPLAY.md](docs/CRANK_REPLAY.md), [LABELING_AND_SPLITS.md](docs/LABELING_AND_SPLITS.md).
 
-### 3. Labeling & train/val/test
+### Phase 1.5: Polish & Crank parity
 
-- [x] Implement labeling rule (e.g. forward return over N steps or N seconds).
-- [x] Document train/validation/test split policy and minimum sample counts; avoid look-ahead.
-- [x] Optional: walk-forward or rolling validation to align with backtest (`mentat.labeling.walk_forward_splits`).
+Latency snapshots, validate-export script, slippage/equity/min-samples config, parity script, scaler export.
 
-### 4. Training & validation
+Reference doc: [PARITY_TESTING.md](docs/PARITY_TESTING.md).
 
-- [x] Train at least one model (e.g. classifier for direction or regressor for score).
-- [x] Validate with proper metrics; document hyperparameters and data periods.
+### Future v1 & v2 / Backlog (all complete)
 
-### 5. Backtesting
+- **Data:** multi-symbol, incremental load, data manifest, compression options.
+- **Features:** windowed/history, feature importance, pluggable modules, drift stats.
+- **Training:** hyperparameter search, multiple model types, cross-validation, calibration.
+- **Backtesting:** position sizing, multi-symbol, equity curve export, stress scenarios.
+- **Export:** model versioning/registry, bundle artifact, ONNX validation, short doc extensions.
+- **APIs:** backtest API, ML service API (CRUD, drift, metrics), health/version endpoint.
+- **DX:** notebooks, CLI (`list-models`, `run-backtest-only`, `validate-bundle`, `bundle`), CI parity, structured logging.
 
-- [x] Run backtests: at each snapshot, compute features → model inference → map output to signal (e.g. threshold on score → buy/sell/none).
-- [x] Compute PnL, Sharpe, Sortino, max drawdown, win rate (same metrics as Crank’s `BacktestResult`).
-- [x] Validate that the ML strategy is profitable and robust before exporting (optional `min_sharpe_for_export` / `max_drawdown_pct_for_export` in pipeline; CLI `--min-sharpe`, `--max-drawdown-pct`).
+### Phase 2 prep & support (Mentat-side, all complete)
 
-### 6. Model export & artifacts
+Full ML service surface under `/api/ml` — list, get, upload, delete, contract, feature_stats, drift, backtest, health, discovery, pagination, upload limits, error contract, OpenAPI.
 
-- [x] Export model to ONNX; document input tensor shape/name and output shape/meaning.
-- [x] Document preprocessing (normalization, feature order) so Crank’s inference matches.
-- [x] Produce feature config artifact (names, order, normalization) for Crank.
-- [x] Write short doc: labeling rule, train/val/test periods, thresholds used to convert model output to signals.
+Reference docs: [API_CONTRACT.md](docs/API_CONTRACT.md), [PHASE2_READINESS.md](docs/PHASE2_READINESS.md), [CRANK_CONTROL_INTEGRATION.md](docs/CRANK_CONTROL_INTEGRATION.md), [CRANK_INTEGRATION.md](docs/CRANK_INTEGRATION.md).
 
----
-
-## Phase 1.5: Polish & Crank parity support (this repo)
-
-- [x] Backtest `latency_snapshots`: fill N snapshots after signal (same semantics as Crank); pipeline/CLI/config.
-- [x] Validate-export script: load ONNX + feature config, run one inference, check shapes (`examples/validate_export.py`).
-- [x] Pipeline/CLI: `slippage_bps`, `starting_equity`, `min_samples_per_class` (optional label-balance check before training).
-- [x] **Optional:** Parity script: `examples/backtest_parity_metrics.py` runs backtest with ONNX + Parquet and writes BacktestResult to JSON for Crank comparison.
-- [x] **Optional:** Export scaler mean/std in feature config (from training data) so Crank can apply the same normalization; document in DATA_CONTRACTS; parity script applies it when present.
-
----
-
-## Future (Mentat)
-
-Optional extensions to the research app; not required for Phase 2.
-
-- [x] **Parity testing guide:** Step-by-step doc for running Mentat backtest, then Crank backtest on the same data/model and comparing metrics. See [docs/PARITY_TESTING.md](docs/PARITY_TESTING.md).
-- [x] **Regressor support:** Train a regressor (e.g. predict forward return), export to ONNX; document output meaning for Crank (short doc: continuous score, val_r2/val_mae; DATA_CONTRACTS and signal thresholds).
-- [x] **Configurable feature list:** Pipeline/CLI/config support optional feature subset (`feature_names_override`, `--features`, TOML `feature_names`); export and backtest use the subset.
-
----
-
-## Future (Mentat) v2 / Backlog
-
-Optional extensions; canonical checklist below. See [docs/FUTURE_OUTLOOK.md](docs/FUTURE_OUTLOOK.md) for summary and prioritization. All items keep the Crank artifact contract unchanged.
-
-### Data and ingestion
-
-- [x] Multiple symbols in one run: pipeline/CLI option to train on multiple symbols (concatenate or per-symbol); document symbol in short doc.
-- [ ] Incremental / append load: load new Parquet and append or retrain from checkpoint for walk-forward.
-- [x] Data versioning / manifest: optional manifest (JSON) with Parquet paths, timestamp ranges, optional checksums; pipeline `write_data_manifest` and `--write-data-manifest`.
-- [ ] Compression and format options: document or support alternative encodings (e.g. Zstd) if Crank adopts; schema unchanged.
-
-### Feature engineering
-
-- [ ] Windowed / history features: extend beyond `WINDOW_LENGTH=1` (e.g. rolling mean); document in DATA_CONTRACTS and feature config for Crank FeaturePipe.
-- [x] Feature selection and importance: report feature importance (sklearn |coef_|) in short doc and optional feature_importance.json.
-- [ ] Pluggable feature modules: load feature sets from config or plugin; emit single ordered list and config for Crank.
-- [x] Feature drift inputs: export train-set summary stats (mean, std, quantiles) per feature in `feature_stats.json` for drift monitoring; documented in DATA_CONTRACTS.
-
-### Training and validation
-
-- [x] Hyperparameter search: CLI/API for grid/random search over C, alpha, forward_n_steps, etc.; save best config and model.
-- [ ] Multiple model types: support additional sklearn or lightweight PyTorch (e.g. RandomForest, MLP) with same ONNX + config + short doc export.
-- [x] Cross-validation reporting: k-fold or walk-forward with mean ± std of val and backtest metrics; document in short doc or report artifact.
-- [x] Calibration (classifier): optional probability calibration (e.g. Platt); document in short doc for Crank thresholds.
-
-### Backtesting
-
-- [x] Position sizing: configurable size per trade (fixed or fixed_fraction of equity); document in short doc when non-constant; BacktestConfig and CLI support.
-- [ ] Multi-symbol backtest: run backtest across symbols; aggregate or per-symbol metrics; optional artifact for Crank Control.
-- [x] Equity curve export: option to write equity curve (and optional trade list) to JSON/CSV for Backtest Lab or plotting.
-- [x] Backtest scenarios: preset scenarios (high_slippage, low_liquidity) for stress-test; pipeline/CLI `backtest_scenarios`; results in short doc.
-
-### Export and artifacts
-
-- [x] Model versioning and registry: tag exports with version (semver or run id); optional manifest JSON and short doc Version section; GET /api/models returns version when present.
-- [x] Bundle artifact: single bundle (ZIP or dir) with ONNX + feature config + short doc (`mentat bundle`; optional feature_stats and dataset manifest still backlog).
-- [x] ONNX opset and runtime check: validate exported ONNX against target opset and quick onnxruntime inference check; CI or pre-export.
-- [x] Short doc extensions: optional section for feature importance (|coefficient|); timestamp unit already documented; tune result / manifest link remain optional.
-
-### APIs and Crank Control integration
-
-- [x] Backtest API: HTTP API to submit backtest job (Parquet, model, config) and return BacktestResult (and optional equity curve).
-- [x] Health and version endpoint: GET /api/health with app version for Crank Control compatibility checks.
-- [x] List models: GET /api/models (ML registry first step); full ML service API (upload, drift) still backlog.
-- [x] ML service API: model registry upload/get, feature-config upload, optional drift endpoint.
-
-### Developer experience and ops
-
-- [x] Notebooks and examples: Jupyter notebooks for first pipeline run and run-backtest-only (parity-style); example configs in examples/.
-- [x] CLI improvements: `mentat list-models`, `mentat run-backtest-only`, `mentat validate-bundle`, `mentat bundle`.
-- [x] CI and parity in CI: GitHub Action runs pipeline on fixture, validate_export, and parity script (Mentat backtest → JSON); Mentat vs Crank comparison remains manual (Crank in separate repo).
-- [x] Logging and observability: structured (JSON) logging when `MENTAT_JSON_LOGS=1`; see [docs/LOGGING.md](docs/LOGGING.md). Optional metrics remain backlog.
+Archived: [docs/prds/archive/FUTURE_OUTLOOK.md](docs/prds/archive/FUTURE_OUTLOOK.md) (backlog tracker, all items done).
 
 ---
 
@@ -125,11 +44,186 @@ Optional extensions; canonical checklist below. See [docs/FUTURE_OUTLOOK.md](doc
 
 These items are implemented in Crank, not in Mentat. Kept here for context.
 
-- Crank — FeaturePipe: input `OrderBook` (+ optional history), output feature vector matching this repo’s schema.
+- Crank — FeaturePipe: input `OrderBook` (+ optional history), output feature vector matching this repo's schema.
 - Crank — Inference: load ONNX, run inference on feature vector, return score/class.
 - Crank — StrategyContext and strategy trait extension for ML-aware strategies.
 - Crank — Config (`[ml]` / `[inference]`), live path and backtest integration.
 - Testing: parity between Mentat backtest and Crank backtest on same data and model.
+
+---
+
+## Phase 2: Strategy Inference & Bundles (this repo — next)
+
+Active PRDs under `docs/prds/`. Rollup: [PRDS-repo-rollup-260302.md](docs/prds/PRDS-repo-rollup-260302.md).
+
+### P0 — Artifact & bundle infrastructure
+
+| PRD | Description |
+|-----|-------------|
+| [Artifact registry](docs/prds/PRD-P0-PHASE-2-artifact-registry-and-report-bundles-260228.md) | Standardized bundle schema, index, writer helpers (base dependency) |
+| [Regime analytics](docs/prds/PRD-P0-PHASE-2-regime-analytics-bundles-260228.md) | Regime labels, episodes, transition matrices |
+| [Ruin simulator](docs/prds/PRD-P0-PHASE-2-ruin-simulator-bundles-260228.md) | Risk-of-ruin curves, scenario comparisons, sizing bands |
+| [Convexity validation](docs/prds/PRD-P0-PHASE-2-convexity-validation-bundles-260228.md) | Gamma proxy, skew, tail metrics, crisis alpha |
+| [Feature importance](docs/prds/PRD-P0-PHASE-2-feature-importance-bundles-260228.md) | Top-k features, stability, per-regime importance |
+| [Vol transition forecast](docs/prds/PRD-P0-PHASE-2-volatility-transition-forecast-bundles-260228.md) | Volatility transition model, calibration, predictions |
+| [Cross-venue eval](docs/prds/PRD-P0-PHASE-2-cross-venue-eval-bundles-260228.md) | Overlay economics, staleness sensitivity |
+
+### P0 — Strategy inference (master)
+
+| PRD | Description |
+|-----|-------------|
+| [Strategy inference](docs/prds/PRD-P0-PHASE-2-strategy-inference-260302.md) | Infer decision rules from account trades: hypothesis engine, rule induction, backtesting, artifact builder |
+
+### P1 — Probability modeling
+
+| PRD | Description |
+|-----|-------------|
+| [Polymarket probability modeling](docs/prds/PRD-P1-PHASE-2-polymarket-probability-modeling-260302.md) | Fair probability models, edge estimation, leader classification, config recommendations |
+
+---
+
+## Phase 3: Compositional & Temporal Intelligence (this repo)
+
+Active PRDs under `docs/prds/`. Rollup: [PRDS-repo-rollup-260303.md](docs/prds/PRDS-repo-rollup-260303.md).
+
+### Phase 3a — P0 (complete)
+
+| PRD | Description |
+|-----|-------------|
+| [Multi-leader portfolio](docs/prds/PRD-P0-PHASE-3-multi-leader-portfolio-260303.md) | Correlation matrix, shrinkage covariance, portfolio optimization (SLSQP), equal-weight fallback, rebalance detection |
+| [Live drift monitor](docs/prds/PRD-P0-PHASE-3-live-drift-monitor-260303.md) | SQLite persistence, 4 drift detectors (edge decay, classification drift, quality drop, inactivity), alert system, API endpoints |
+
+Phase 3a: 2 PRDs, 5 milestones, 25 tasks, 48 tests — all passing.
+
+### Phase 3b — Strategy Artifact Consumption + Venue Adapters (complete)
+
+| PRD | Description |
+|-----|-------------|
+| [Strategy artifact consumption](docs/prds/PRD-P0-PHASE-3-strategy-artifact-consumption-260303.md) | Strategy versioning lifecycle, registry, feature mapping, dry-run validation, API endpoints |
+| [Cross-platform venue adapters](docs/prds/PRD-P1-PHASE-3-cross-platform-venue-adapters-260303.md) | VenueAdapter ABC, Polymarket refactor, Kalshi adapter, unified pipeline, venue API |
+
+Phase 3b: 2 PRDs, 5 milestones, 28 tasks, 56 tests — all passing.
+
+### Phase 3c — ML Meta-Models (complete)
+
+| PRD | Description |
+|-----|-------------|
+| [ML meta-models for leader classification](docs/prds/PRD-P2-PHASE-3-ml-meta-models-leader-classification-260303.md) | LightGBM leader classifier, training pipeline, ONNX export, inference integration |
+
+Phase 3c: 1 PRD, 2 milestones, 13 tasks, 24 tests — all passing.
+
+---
+
+## Phase 4: Model A/B Testing, Deeper Kalshi Integration, Live Execution Feedback Loop (this repo — complete)
+
+PRDs under `docs/prds/`. Rollup: [PRDS-repo-rollup-260303.md](docs/prds/PRDS-repo-rollup-260303.md).
+
+Phase 4: 3 PRDs, 6 milestones, 30 tasks, 219 tests — all passing.
+
+### P0 — Model A/B Testing (complete)
+
+| PRD | Description |
+|-----|-------------|
+| [Model A/B testing](docs/prds/PRD-P0-PHASE-4-model-ab-testing-260303.md) | Statistical comparison engine (paired t-test, bootstrap CI, Cohen's d), A/B orchestrator, registry, API endpoints |
+
+### P0 — Kalshi Integration (Mentat side, complete)
+
+| PRD | Description |
+|-----|-------------|
+| [Kalshi integration](docs/prds/PRD-P0-PHASE-4-kalshi-integration-260303.md) | Kalshi-specific loader, features, edge model (flat-fee), fair value, leader analysis, bundle pipeline, cross-venue comparison |
+
+### P0 — Live Execution Feedback Loop (complete)
+
+| PRD | Description |
+|-----|-------------|
+| [Live execution feedback loop](docs/prds/PRD-P0-PHASE-4-live-execution-feedback-loop-260303.md) | Execution ingestion (SQLite), prediction tracking, live-vs-backtest comparison, drift detection, human-gated retraining triggers |
+
+---
+
+## Phase 5: Forecasting, Microstructure, Integration & Documentation (this repo — active)
+
+### Phase 5a — Crank Backend Integration (crank repo, CRITICAL PATH)
+
+These items are implemented in Crank. Tracked here for dependency visibility.
+
+- **M1:** MentatClient — shared HTTP client module (`src/mentat_client.rs`). Blocks all subsequent crank integration.
+- **M2:** Portfolio weight consumption — poll `GET /api/polymarket/portfolio/current` for leader sizing.
+- **M3:** Execution result posting — `POST /api/execution/trades` after fills. Unblocks live drift detection.
+- **M4:** Kalshi WebSocket & order routing — connect to Kalshi API, consume edge bundles from Mentat.
+
+Cross-repo PRDs: `crank/docs/prds/PRD-P0-PHASE-3-portfolio-weight-consumption-260303.md`, `crank/docs/prds/PRD-P0-PHASE-4-execution-result-posting-260303.md`, `crank/docs/prds/PRD-P0-PHASE-4-kalshi-websocket-and-routing-260303.md`.
+
+### Phase 5b — Crank-Control Feature Completion (crank-control repo)
+
+Tracked here for dependency visibility.
+
+- **M5:** Update crank-control roadmap with Phase 4 completion entries.
+- **M6:** Execution quality dashboard (`/execution-quality`). Depends on M3 execution data flowing.
+- **M7:** Regime phase monitoring page (`/regimes`). Independent.
+- **M8:** Reports & artifacts browser (`/artifacts`). Independent, foundational.
+- **M9:** Drawdown & kill-switch on `/risk` page. Partially blocked on Crank risk API.
+
+### Phase 5c — Forecasting & Simulation (this repo — in progress)
+
+PRDs under `docs/prds/`.
+
+| PRD | Description | Status |
+|-----|-------------|--------|
+| [Vol regime forecasting API](docs/prds/PRD-P1-PHASE-5-volatility-regime-forecasting-api-260303.md) | Production API wrapping Phase 2 vol transition models: predict, calibration, status, reload | **In Progress** |
+
+**M10 — Volatility Regime Forecasting API:**
+- `src/mentat/forecasting/vol_transition_service.py` — model loading, caching, prediction serving
+- 4 new API endpoints: `POST /api/forecasting/vol-transition/predict`, `GET /calibration`, `GET /status`, `POST /reload`
+- 14 new tests (8 service + 6 API)
+
+**M11 — API Documentation:**
+- Document all undocumented endpoints in `docs/API_CONTRACT.md` (Polymarket, execution, A/B testing, strategies, venues, Kalshi, retraining, forecasting, microstructure)
+
+**M12 — Market Microstructure Analysis:**
+- `src/mentat/microstructure/kyle_lambda.py` — Kyle's lambda estimation from order flow
+- `src/mentat/microstructure/slippage.py` — slippage prediction model calibration
+- `src/mentat/microstructure/liquidity.py` — market depth analysis and liquidity scoring
+- 3 new API endpoints: `POST /api/microstructure/kyle-lambda`, `/liquidity-score`, `/slippage-predict`
+- 14 new tests (11 unit + 3 API)
+
+### Phase 5d — Crank-Control Blocker Removal (this repo — complete)
+
+PRDs under `docs/prds/`. Rollup: [PRDS-repo-rollup-phase5c-260303.md](docs/prds/PRDS-repo-rollup-phase5c-260303.md).
+
+| PRD | Description | Status |
+|-----|-------------|--------|
+| [Inference Job API](docs/prds/PRD-P0-PHASE-5-inference-job-api-260303.md) | M-PRD-041 — Job store + 4 endpoints for strategy inference (unblocks M13) | **Complete** |
+| [Ruin Analysis API](docs/prds/PRD-P0-PHASE-5-ruin-analysis-api-260303.md) | M-PRD-042 — Job store + 4 endpoints for ruin analysis + artifact file serving (unblocks M15) | **Complete** |
+| [Microstructure Analysis](docs/prds/PRD-P0-PHASE-5-microstructure-analysis-260303.md) | M-PRD-043 — PRD + 2 missing endpoints (completes M12 docs) | **Complete** |
+
+Phase 5d: 3 PRDs, 3 milestones, 18 tasks, 38 new tests — all passing.
+
+- **M13:** Strategy inference UI in crank-control — **unblocked** by inference job API.
+- **M14:** Meta-controller & allocation UI. Blocked on Crank controller API.
+- **M15:** Probability of ruin UI — **unblocked** by ruin analysis API.
+
+---
+
+## Dependency graph (Phase 5)
+
+```
+Phase 5a (Crank Backend — CRITICAL PATH)
+  M1 MentatClient ──┬──→ M2 Portfolio Weights
+                     └──→ M3 Execution Posting ──→ M4 Kalshi
+
+Phase 5b (Crank-Control)
+  M6 Execution Quality ──→ needs M3 data flowing
+  M7 Regime Monitoring ──→ independent
+  M8 Artifacts Browser ──→ independent (foundational)
+
+Phase 5c (Mentat Research — this repo)
+  M10 Vol Forecasting ──→ independent (in progress)
+  M11 API Docs ──→ independent (in progress)
+  M12 Microstructure ──→ independent; slippage calibration benefits from M3
+
+Phase 5d (Future)
+  M13-M15 ──→ blocked on various backend APIs
+```
 
 ---
 

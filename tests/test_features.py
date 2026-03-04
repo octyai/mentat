@@ -10,6 +10,7 @@ from mentat.features import (
     feature_names,
     load_feature_config,
 )
+from mentat.features.pipeline import resolve_feature_names
 
 
 def test_feature_names_order() -> None:
@@ -72,6 +73,20 @@ def test_bid_ask_depth_5() -> None:
     assert vec[3] == pytest.approx(1.0 + 2.0)  # top 5 asks = 2 levels
 
 
+def test_resolve_feature_names() -> None:
+    """resolve_feature_names expands named sets to ordered list; default includes windowed when window_length > 1."""
+    assert resolve_feature_names(["default"], window_length=1) == ["imbalance", "spread_pct", "bid_depth_5", "ask_depth_5"]
+    assert resolve_feature_names(["default"], window_length=2) == [
+        "imbalance", "spread_pct", "bid_depth_5", "ask_depth_5", "imbalance_rolling_mean",
+    ]
+    assert resolve_feature_names(["imbalance", "spread"], window_length=1) == ["imbalance", "spread_pct"]
+    assert resolve_feature_names(["depth", "imbalance"], window_length=1) == ["bid_depth_5", "ask_depth_5", "imbalance"]
+    # Duplicates from multiple sets: first occurrence order
+    assert resolve_feature_names(["imbalance", "imbalance_spread"], window_length=1) == ["imbalance", "spread_pct"]
+    with pytest.raises(ValueError, match="Unknown feature set"):
+        resolve_feature_names(["unknown_set"], window_length=1)
+
+
 def test_feature_vector_length() -> None:
     row = {
         "timestamp": 1000,
@@ -98,18 +113,34 @@ def test_export_and_load_feature_config(tmp_path: pytest.TempPathFactory) -> Non
 
 
 def test_compute_feature_importance() -> None:
-    """compute_feature_importance returns |coef| for linear models, None for others."""
-    from sklearn.linear_model import LogisticRegression
+    """compute_feature_importance returns |coef| for linear, feature_importances_ for RF, first-layer for MLP; None for others."""
     names = feature_names()
-    clf = LogisticRegression()
     X = np.random.randn(30, len(names)).astype(np.float64)
     y = np.array([1, -1] * 15)
+    # Linear
+    from sklearn.linear_model import LogisticRegression
+    clf = LogisticRegression()
     clf.fit(X, y)
     imp = compute_feature_importance(clf, names)
     assert imp is not None
     assert set(imp.keys()) == set(names)
     assert all(v >= 0 for v in imp.values())
-    # Model without coef_ returns None
+    # RandomForest
+    from sklearn.ensemble import RandomForestClassifier
+    rf = RandomForestClassifier(n_estimators=5, random_state=42)
+    rf.fit(X, y)
+    imp_rf = compute_feature_importance(rf, names)
+    assert imp_rf is not None
+    assert set(imp_rf.keys()) == set(names)
+    assert all(v >= 0 for v in imp_rf.values())
+    # MLP
+    from sklearn.neural_network import MLPClassifier
+    mlp = MLPClassifier(hidden_layer_sizes=(8,), max_iter=50, random_state=42)
+    mlp.fit(X, y)
+    imp_mlp = compute_feature_importance(mlp, names)
+    assert imp_mlp is not None
+    assert set(imp_mlp.keys()) == set(names)
+    # Unsupported model returns None
     class NoCoef:
         pass
     assert compute_feature_importance(NoCoef(), names) is None

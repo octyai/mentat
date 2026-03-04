@@ -56,6 +56,7 @@ def load_config(path: str | Path) -> PipelineConfig:
         data_path=data_path,
         from_directory=bool(get("from_directory", False)),
         data_paths=data_paths,
+        append_paths=([config_dir / str(p) for p in raw] if (raw := _list_or_none(section.get("append_paths"))) else None),
         time_min_ms=int(get("time_min_ms")) if get("time_min_ms") is not None else None,
         time_max_ms=int(get("time_max_ms")) if get("time_max_ms") is not None else None,
         symbol=str(get("symbol")) if get("symbol") is not None else None,
@@ -69,11 +70,16 @@ def load_config(path: str | Path) -> PipelineConfig:
         min_test=int(get("min_test", 20)),
         min_samples_per_class=int(get("min_samples_per_class")) if get("min_samples_per_class") is not None else None,
         model_type=model_type_val,
+        estimator=_estimator_from_section(section, model_type_val),
         scale=bool(get("scale", True)),
         C=float(get("C", 1.0)),
         max_iter=int(get("max_iter", 1000)),
         random_state=int(get("random_state", 42)),
         alpha=float(get("alpha", 1.0)),
+        n_estimators=int(get("n_estimators", 100)),
+        max_depth=int(get("max_depth")) if get("max_depth") is not None else None,
+        hidden_layer_sizes=_hidden_layer_sizes(section.get("hidden_layer_sizes")),
+        mlp_max_iter=int(get("mlp_max_iter", 200)),
         buy_threshold=float(get("buy_threshold", 0.0)),
         sell_threshold=float(get("sell_threshold", 0.0)),
         backtest_size=float(get("backtest_size", 1.0)),
@@ -88,7 +94,10 @@ def load_config(path: str | Path) -> PipelineConfig:
         backtest_scenarios=_list_or_none(section.get("backtest_scenarios")),
         cv_folds=int(section["cv_folds"]) if section.get("cv_folds") is not None else None,
         calibrate=bool(section.get("calibrate", False)),
+        per_symbol_backtest=bool(section.get("per_symbol_backtest", False)),
         feature_names_override=_list_or_none(section.get("feature_names")),
+        feature_sets=_list_or_none(section.get("feature_sets")),
+        window_length=int(section.get("window_length", 1)),
         output_dir=Path(get("output_dir", "models")),
         model_name=str(get("model_name", "model")),
         model_version=str(get("model_version")) if get("model_version") is not None else None,
@@ -103,6 +112,33 @@ def _position_size_mode(val: Any) -> str:
     if val in ("fixed", "fixed_fraction"):
         return val
     return "fixed"
+
+
+def _estimator_from_section(section: dict[str, Any], model_type: str) -> str:
+    """Resolve estimator from TOML; default logistic for classifier, ridge for regressor."""
+    raw = section.get("estimator")
+    if raw is None:
+        return "ridge" if model_type == "regressor" else "logistic"
+    est = str(raw).strip().lower()
+    if model_type == "classifier" and est in ("logistic", "random_forest", "mlp"):
+        return est
+    if model_type == "regressor" and est in ("ridge", "random_forest", "mlp"):
+        return est
+    if model_type == "regressor" and est == "logistic":
+        return "ridge"  # alias
+    raise ValueError(
+        f"pipeline.estimator must be logistic|random_forest|mlp for classifier, "
+        f"ridge|random_forest|mlp for regressor; got {raw!r}"
+    )
+
+
+def _hidden_layer_sizes(val: Any) -> tuple[int, ...]:
+    """Parse hidden_layer_sizes from TOML list; default (64, 32)."""
+    if val is None:
+        return (64, 32)
+    if isinstance(val, list) and len(val) > 0:
+        return tuple(int(x) for x in val)
+    return (64, 32)
 
 
 def _list_or_none(val: Any) -> list[str] | None:

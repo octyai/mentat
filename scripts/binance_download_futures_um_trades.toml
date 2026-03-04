@@ -1,0 +1,12 @@
+# Futures USD-M (UM) raw trades. No timeframe in path.
+base_url = "https://data.binance.vision"
+path_template = "data/futures/um/{daily_or_monthly}/{type}/{symbol}/{symbol}-{type}-{date}.zip"
+type = "trades"
+daily_or_monthly = "monthly"
+symbols = ["BTCUSDT", "BNBUSDT"]
+timeframes = []
+start_date = "2021-01-01"
+end_date = "latest"
+output_dir = "data/binance/raw/futures/um"
+parquet_dir = "data/binance/parquet/futures/um"
+strict = false

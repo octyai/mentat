@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Iterator, Optional
 
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -64,6 +67,7 @@ def time_split(
     val_df = df.iloc[n_train : n_train + n_val]
     test_df = df.iloc[n_train + n_val :]
     ts = timestamp_col
+    logger.info("time_split train=%d val=%d test=%d", n_train, n_val, n_test)
     return TrainValTestSplits(
         train=train_df,
         val=val_df,

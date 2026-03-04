@@ -27,6 +27,9 @@ wheels/
 data/*.parquet
 data/*.csv
 data/*.zip
+data/binance/raw/**/*.zip
+data/binance/raw/**/*.CHECKSUM
+data/binance/parquet/**/*.parquet
 models/*.onnx
 models/*.pt
 models/*.pkl

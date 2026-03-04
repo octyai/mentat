@@ -16,14 +16,19 @@ dependencies = [
     "onnx>=1.15",
     "onnxruntime>=1.16",
     "skl2onnx>=1.16",
+    "onnxmltools>=1.12",
     "tomli>=2.0; python_version < \"3.11\"",
     "fastapi>=0.109",
     "uvicorn[standard]>=0.27",
     "python-multipart>=0.0.6",
+    "python-dotenv>=1.0",
+    "scipy>=1.11",
+    "lightgbm>=4.0",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "pytest-cov", "httpx>=0.27"]
+scripts = ["pyyaml>=6.0"]   # for scripts/download_binance_historical.py --config *.yaml
 
 [project.scripts]
 mentat = "mentat.cli:main"

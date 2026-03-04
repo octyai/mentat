@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal, Optional
 
@@ -9,6 +10,8 @@ import numpy as np
 import pandas as pd
 
 from mentat.features.pipeline import compute_features
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -93,6 +96,7 @@ def run_backtest(
     sell_threshold: float = 0.0,
     scaler: Optional[Any] = None,
     feature_indices: Optional[list[int]] = None,
+    precomputed_X: Optional[np.ndarray] = None,
     return_equity_curve: bool = False,
 ) -> BacktestResult:
     """Run ML backtest: at each snapshot compute features -> model -> signal -> fill -> PnL.
@@ -110,15 +114,22 @@ def run_backtest(
         scaler: Optional StandardScaler; transform features before predict.
         feature_indices: Optional list of column indices into the full feature vector; when set,
             only these columns are passed to the model (for pipelines that train on a subset).
+        precomputed_X: If set, shape (len(df), n_features); use instead of computing features per row
+            (required when window_length > 1 for windowed features).
         return_equity_curve: If True, result.equity_curve and result.trade_pnls are populated.
 
     Returns:
         BacktestResult with same fields as Crank's BacktestResult; optionally equity_curve and trade_pnls.
     """
     cfg = config or BacktestConfig()
+    logger.info(
+        "backtest start rows=%d buy_thresh=%.4f sell_thresh=%.4f fee_bps=%.1f slippage_bps=%.1f",
+        len(df), buy_threshold, sell_threshold, cfg.taker_fee_bps, cfg.slippage_bps,
+    )
     if predict_fn is None:
         def predict_fn(X: np.ndarray) -> np.ndarray:
             return model.predict(X)
+    use_precomputed = precomputed_X is not None and precomputed_X.shape[0] == len(df)
 
     position = 0.0
     entry_price = 0.0
@@ -187,9 +198,14 @@ def run_backtest(
             del pending[j]
 
         # 2) Model signal at this snapshot
-        X = compute_features(row)
+        if use_precomputed:
+            X = precomputed_X[i : i + 1].astype(np.float64)
+        else:
+            X = compute_features(row)
+            if X.ndim == 1:
+                X = X.reshape(1, -1)
         if feature_indices is not None:
-            X = X[feature_indices]
+            X = X[:, feature_indices]
         X = np.nan_to_num(X, nan=0.0)
         if X.ndim == 1:
             X = X.reshape(1, -1)
@@ -225,6 +241,12 @@ def run_backtest(
     sharpe_ratio = _compute_sharpe(equity_curve)
     sortino_ratio = _compute_sortino(equity_curve)
 
+    logger.info(
+        "backtest done sharpe=%.4f net_pnl=%.2f trades=%d max_dd=%.2f win_rate=%.2f",
+        sharpe_ratio, net_pnl, num_trades, max_drawdown, win_rate,
+    )
+    if num_trades == 0:
+        logger.warning("backtest produced zero trades")
     return BacktestResult(
         total_pnl=realized_pnl,
         total_fees=total_fees,
