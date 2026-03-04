@@ -1,6 +1,6 @@
 # PRDS — Phase 5c/5d Repo Rollup (Mentat)
 
-**Last updated:** 2026-03-03
+**Last updated:** 2026-03-04
 
 ---
 
@@ -24,7 +24,7 @@
 
 | Milestone | Tasks | Tests | Status |
 |-----------|-------|-------|--------|
-| PRDM1 — Vol Forecast Service | 4 tasks | 14 tests | In Progress |
+| PRDM1 — Vol Forecast Service | 4 tasks | 14 tests | Complete |
 | PRDM1 — Inference Job API (M-PRD-041) | 7 tasks | 16 tests | Complete |
 | PRDM1 — Ruin Analysis API (M-PRD-042) | 7 tasks | 16 tests | Complete |
 | PRDM1 — Microstructure Completion (M-PRD-043) | 4 tasks | 6 tests | Complete |
@@ -61,7 +61,7 @@
 - [x] `tests/test_ruin_api.py` — 16 tests (all pass)
 
 ### M11 — API Documentation
-- [x] `docs/API_CONTRACT.md` — document all undocumented endpoints (in progress)
+- [x] `docs/API_CONTRACT.md` — all Phase 5c/5d endpoints fully documented (complete)
 
 ---
 
@@ -76,8 +76,7 @@
 
 ## Remaining tasks / blockers
 
-- M11: API_CONTRACT.md documentation update (in progress)
-- M10 PRDM1 Task 4: API_CONTRACT.md vol forecast endpoint docs
+- None — Phase 5c/5d fully complete.
 
 ---
 
@@ -86,7 +85,7 @@
 ```
 Phase 5c (Mentat Research)
   M10 Vol Forecasting API ──→ complete (service + endpoints + tests)
-  M11 API Documentation ──→ in progress
+  M11 API Documentation ──→ complete
   M12 Microstructure ──→ complete (module + 5 endpoints + 20 tests + PRD)
                            └──→ slippage calibration benefits from Phase 5a M3 execution data
 

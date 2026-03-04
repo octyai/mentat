@@ -26,10 +26,9 @@ def _reset_ruin_jobs(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.T
     artifacts_dir = tmp_path_factory.mktemp("artifacts")
     monkeypatch.setenv("MENTAT_RUIN_JOBS_PATH", str(jobs_file))
     monkeypatch.setenv("MENTAT_ARTIFACTS_DIR", str(artifacts_dir))
-    api_app_module._RUIN_JOBS.clear()
-    api_app_module._RUIN_JOB_ORDER.clear()
-    api_app_module._RUIN_JOBS_LOADED = False
-    api_app_module._RUIN_JOBS_LOADED_FROM = None
+    api_app_module._ruin_store._jobs.clear()
+    api_app_module._ruin_store._order.clear()
+    api_app_module._ruin_store._loaded = False
 
 
 def _make_trade_pnls(n: int = 200, seed: int = 42) -> list[float]:
@@ -152,9 +151,9 @@ def test_persistence_survives_reset(client: TestClient) -> None:
     job = client.post("/api/ruin/analyze", json={"trade_pnls": pnls}).json()
 
     # Simulate process restart
-    api_app_module._RUIN_JOBS.clear()
-    api_app_module._RUIN_JOB_ORDER.clear()
-    api_app_module._RUIN_JOBS_LOADED = False
+    api_app_module._ruin_store._jobs.clear()
+    api_app_module._ruin_store._order.clear()
+    api_app_module._ruin_store._loaded = False
 
     r = client.get("/api/ruin/jobs")
     assert len(r.json()) == 1

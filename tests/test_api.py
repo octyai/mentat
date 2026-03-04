@@ -23,14 +23,12 @@ def _reset_backtest_jobs(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyte
     ps_jobs_file = tmp_path_factory.mktemp("ps_jobs") / "parameter_search_jobs.json"
     monkeypatch.setenv("MENTAT_BACKTEST_JOBS_PATH", str(jobs_file))
     monkeypatch.setenv("MENTAT_PARAMETER_SEARCH_JOBS_PATH", str(ps_jobs_file))
-    api_app_module._BACKTEST_JOBS.clear()
-    api_app_module._BACKTEST_JOB_ORDER.clear()
-    api_app_module._BACKTEST_JOBS_LOADED = False
-    api_app_module._BACKTEST_JOBS_LOADED_FROM = None
-    api_app_module._PARAMETER_SEARCH_JOBS.clear()
-    api_app_module._PARAMETER_SEARCH_JOB_ORDER.clear()
-    api_app_module._PARAMETER_SEARCH_JOBS_LOADED = False
-    api_app_module._PARAMETER_SEARCH_JOBS_LOADED_FROM = None
+    api_app_module._backtest_store._jobs.clear()
+    api_app_module._backtest_store._order.clear()
+    api_app_module._backtest_store._loaded = False
+    api_app_module._param_search_store._jobs.clear()
+    api_app_module._param_search_store._order.clear()
+    api_app_module._param_search_store._loaded = False
 
 
 def test_api_info(client: TestClient) -> None:
@@ -598,11 +596,10 @@ def test_backtest_jobs_persist_to_disk(client: TestClient, tmp_path: Path) -> No
     assert len(before) == 1
     job_id = before[0]["id"]
 
-    # Simulate process restart: clear in-memory state, force reload from JSON.
-    api_app_module._BACKTEST_JOBS.clear()
-    api_app_module._BACKTEST_JOB_ORDER.clear()
-    api_app_module._BACKTEST_JOBS_LOADED = False
-    api_app_module._BACKTEST_JOBS_LOADED_FROM = None
+    # Simulate process restart: reset in-memory state without touching disk file.
+    api_app_module._backtest_store._jobs.clear()
+    api_app_module._backtest_store._order.clear()
+    api_app_module._backtest_store._loaded = False
 
     after = client.get("/api/backtest/jobs").json()["jobs"]
     assert len(after) == 1

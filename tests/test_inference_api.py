@@ -26,10 +26,9 @@ def _reset_inference_jobs(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyt
     jobs_file = tmp_path_factory.mktemp("inf_jobs") / "inference_jobs.json"
     monkeypatch.setenv("MENTAT_INFERENCE_JOBS_PATH", str(jobs_file))
     monkeypatch.setenv("MENTAT_ARTIFACTS_DIR", str(tmp_path_factory.mktemp("artifacts")))
-    api_app_module._INFERENCE_JOBS.clear()
-    api_app_module._INFERENCE_JOB_ORDER.clear()
-    api_app_module._INFERENCE_JOBS_LOADED = False
-    api_app_module._INFERENCE_JOBS_LOADED_FROM = None
+    api_app_module._inference_store._jobs.clear()
+    api_app_module._inference_store._order.clear()
+    api_app_module._inference_store._loaded = False
 
 
 def _make_trade_csv(path: Path, n: int = 100, seed: int = 42) -> Path:
@@ -179,11 +178,8 @@ def test_promote_success(client: TestClient, tmp_path: Path) -> None:
 
 def test_promote_not_completed(client: TestClient) -> None:
     """Promoting a non-completed job returns 400."""
-    # Inject a fake failed job; mark loaded so ensure_loaded won't reload from disk
-    api_app_module._INFERENCE_JOBS_LOADED = True
-    api_app_module._INFERENCE_JOBS_LOADED_FROM = api_app_module._inference_jobs_path()
-    api_app_module._INFERENCE_JOBS["fake_fail"] = {"id": "fake_fail", "status": "failed", "request": {}}
-    api_app_module._INFERENCE_JOB_ORDER.insert(0, "fake_fail")
+    # Inject a fake failed job directly into the store
+    api_app_module._inference_store.insert("fake_fail", {"id": "fake_fail", "status": "failed", "request": {}})
     r = client.post("/api/inference/jobs/fake_fail/promote")
     assert r.status_code == 400
 
@@ -210,9 +206,9 @@ def test_persistence_survives_reset(client: TestClient, tmp_path: Path) -> None:
     job = client.post("/api/inference/jobs", json={"trade_data_path": str(csv)}).json()
 
     # Simulate process restart: clear in-memory state
-    api_app_module._INFERENCE_JOBS.clear()
-    api_app_module._INFERENCE_JOB_ORDER.clear()
-    api_app_module._INFERENCE_JOBS_LOADED = False
+    api_app_module._inference_store._jobs.clear()
+    api_app_module._inference_store._order.clear()
+    api_app_module._inference_store._loaded = False
 
     # Jobs should reload from disk
     r = client.get("/api/inference/jobs")

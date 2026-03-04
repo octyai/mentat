@@ -28,6 +28,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from mentat.api.lifespan import lifespan, register_shutdown
+from mentat.api.middleware import CorrelationIdMiddleware
 from mentat.backtest import run_backtest_onnx, run_monte_carlo
 from mentat.export.feature_stats import compare_feature_stats
 from mentat.export.validate_export import validate_onnx_feature_config
@@ -143,34 +145,14 @@ _metrics_by_status: defaultdict[int, int] = defaultdict(int)
 _metrics_latencies: list[float] = []
 _MAX_LATENCIES = 10_000
 
-# In-memory backtest jobs for Backtest Lab table (future-proofed API).
-_BACKTEST_JOBS: dict[str, dict[str, Any]] = {}
-_BACKTEST_JOB_ORDER: list[str] = []
-_MAX_BACKTEST_JOBS = 1_000
-_BACKTEST_JOBS_LOADED = False
-_BACKTEST_JOBS_LOADED_FROM: Path | None = None
+# Thread-safe job stores with JSON persistence (replaces 4 duplicated patterns).
+from mentat.api.job_store import JobStore
 
-# Parameter search jobs (grid/random tuning) for Backtest Lab future workflow.
-_PARAMETER_SEARCH_JOBS: dict[str, dict[str, Any]] = {}
-_PARAMETER_SEARCH_JOB_ORDER: list[str] = []
-_MAX_PARAMETER_SEARCH_JOBS = 500
-_PARAMETER_SEARCH_JOBS_LOADED = False
-_PARAMETER_SEARCH_JOBS_LOADED_FROM: Path | None = None
+_backtest_store = JobStore("backtest", max_jobs=1000, env_var="MENTAT_BACKTEST_JOBS_PATH", default_filename="backtest_jobs.json")
+_param_search_store = JobStore("parameter_search", max_jobs=500, env_var="MENTAT_PARAMETER_SEARCH_JOBS_PATH", default_filename="parameter_search_jobs.json")
+_inference_store = JobStore("inference", max_jobs=1000, env_var="MENTAT_INFERENCE_JOBS_PATH", default_filename="inference_jobs.json")
+_ruin_store = JobStore("ruin", max_jobs=500, env_var="MENTAT_RUIN_JOBS_PATH", default_filename="ruin_jobs.json")
 _PIPELINE_CONFIG_FIELDS = {f.name for f in fields(PipelineConfig)}
-
-# Inference jobs (Strategy Inference UI — M13).
-_INFERENCE_JOBS: dict[str, dict[str, Any]] = {}
-_INFERENCE_JOB_ORDER: list[str] = []
-_MAX_INFERENCE_JOBS = 1_000
-_INFERENCE_JOBS_LOADED = False
-_INFERENCE_JOBS_LOADED_FROM: Path | None = None
-
-# Ruin analysis jobs (Ruin UI — M15).
-_RUIN_JOBS: dict[str, dict[str, Any]] = {}
-_RUIN_JOB_ORDER: list[str] = []
-_MAX_RUIN_JOBS = 500
-_RUIN_JOBS_LOADED = False
-_RUIN_JOBS_LOADED_FROM: Path | None = None
 
 
 class MetricsMiddleware(BaseHTTPMiddleware):
@@ -190,7 +172,12 @@ class MetricsMiddleware(BaseHTTPMiddleware):
         return response
 
 
-app = FastAPI(title="Mentat API", description="Backtest and ML for Crank Control", version=_version())
+app = FastAPI(
+    title="Mentat API",
+    description="Backtest and ML for Crank Control",
+    version=_version(),
+    lifespan=lifespan,
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
@@ -199,6 +186,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(MetricsMiddleware)
+app.add_middleware(CorrelationIdMiddleware)
 
 
 @app.get("/api")
@@ -226,6 +214,15 @@ def api_info() -> dict[str, Any]:
             "strategies_ab_roles": "/api/strategies/ab-roles",
             "inference_jobs": "/api/inference/jobs",
             "ruin_analyze": "/api/ruin/analyze",
+            "retention_policies": "/api/retention/policies",
+            "scheduler_status": "/api/scheduler/status",
+            "snapshots_aggregate": "/api/snapshots/aggregate/{model_id}",
+            "promotion_evaluate": "/api/promotion/evaluate",
+            "promotion_history": "/api/promotion/history",
+            "strategy_drift_check": "/api/strategy-drift/check",
+            "kelly_sizing": "/api/kelly/sizing",
+            "tail_risk_analyze": "/api/tail-risk/analyze",
+            "exec_algos_compare": "/api/exec-algos/compare",
             "docs": "/docs",
             "openapi": "/openapi.json",
         },
@@ -838,19 +835,6 @@ def _parameter_search_job_list_item(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _insert_parameter_search_job(job: dict[str, Any]) -> None:
-    _ensure_parameter_search_jobs_loaded()
-    job_id = str(job["id"])
-    _PARAMETER_SEARCH_JOBS[job_id] = job
-    if job_id in _PARAMETER_SEARCH_JOB_ORDER:
-        _PARAMETER_SEARCH_JOB_ORDER.remove(job_id)
-    _PARAMETER_SEARCH_JOB_ORDER.append(job_id)
-    while len(_PARAMETER_SEARCH_JOB_ORDER) > _MAX_PARAMETER_SEARCH_JOBS:
-        evicted = _PARAMETER_SEARCH_JOB_ORDER.pop(0)
-        _PARAMETER_SEARCH_JOBS.pop(evicted, None)
-    _persist_parameter_search_jobs()
-
-
 def _record_parameter_search_job(
     req: ParameterSearchRequest,
     *,
@@ -865,7 +849,7 @@ def _record_parameter_search_job(
         "num_trials": req.n_trials if req.method == "random" else None,
         "request": req.model_dump(),
     }
-    _insert_parameter_search_job(job)
+    _param_search_store.insert(str(job["id"]), job)
     logger.info("parameter_search job %s status=%s method=%s", job["id"], status, req.method)
     return job
 
@@ -926,7 +910,7 @@ def _run_parameter_search_job(req: ParameterSearchRequest, job: dict[str, Any]) 
     job["num_succeeded"] = num_succeeded
     job["best_sharpe"] = result["best_metrics"]["sharpe_ratio"]
     job["best_net_pnl"] = result["best_metrics"]["net_pnl"]
-    _persist_parameter_search_jobs()
+    _param_search_store.insert(str(job["id"]), job)
     return job
 
 
@@ -973,121 +957,6 @@ def _compare_model_entry(model_id: str, include_curves: bool = False) -> dict[st
     return entry
 
 
-def _backtest_jobs_path() -> Path:
-    """Path for persisted backtest jobs JSON."""
-    raw = os.environ.get("MENTAT_BACKTEST_JOBS_PATH")
-    if raw and raw.strip():
-        return Path(raw.strip()).resolve()
-    return (Path.cwd() / ".mentat" / "backtest_jobs.json").resolve()
-
-
-def _persist_backtest_jobs() -> None:
-    """Persist jobs/order to disk as JSON (best-effort)."""
-    path = _backtest_jobs_path()
-    payload = {"order": _BACKTEST_JOB_ORDER, "jobs": _BACKTEST_JOBS}
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = path.with_suffix(path.suffix + ".tmp")
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=True)
-        os.replace(tmp_path, path)
-    except OSError as e:
-        logger.warning("Failed to persist backtest jobs to %s: %s", path, e)
-
-
-def _load_backtest_jobs() -> None:
-    """Load jobs/order from disk into memory (best-effort, validates shape)."""
-    global _BACKTEST_JOBS_LOADED, _BACKTEST_JOBS_LOADED_FROM
-    path = _backtest_jobs_path()
-    _BACKTEST_JOBS.clear()
-    _BACKTEST_JOB_ORDER.clear()
-    if path.is_file():
-        try:
-            with open(path, encoding="utf-8") as f:
-                payload = json.load(f)
-            order = payload.get("order")
-            jobs = payload.get("jobs")
-            if isinstance(order, list) and isinstance(jobs, dict):
-                for jid in order:
-                    if isinstance(jid, str) and jid in jobs and isinstance(jobs[jid], dict):
-                        _BACKTEST_JOB_ORDER.append(jid)
-                        _BACKTEST_JOBS[jid] = jobs[jid]
-        except (OSError, json.JSONDecodeError) as e:
-            logger.warning("Failed to load backtest jobs from %s: %s", path, e)
-    _BACKTEST_JOBS_LOADED = True
-    _BACKTEST_JOBS_LOADED_FROM = path
-
-
-def _ensure_backtest_jobs_loaded() -> None:
-    """Ensure in-memory jobs reflect persisted file for current configured path."""
-    path = _backtest_jobs_path()
-    if (not _BACKTEST_JOBS_LOADED) or (_BACKTEST_JOBS_LOADED_FROM != path):
-        _load_backtest_jobs()
-
-
-def _parameter_search_jobs_path() -> Path:
-    """Path for persisted parameter-search jobs JSON."""
-    raw = os.environ.get("MENTAT_PARAMETER_SEARCH_JOBS_PATH")
-    if raw and raw.strip():
-        return Path(raw.strip()).resolve()
-    return (Path.cwd() / ".mentat" / "parameter_search_jobs.json").resolve()
-
-
-def _persist_parameter_search_jobs() -> None:
-    """Persist parameter-search jobs/order to disk as JSON (best-effort)."""
-    path = _parameter_search_jobs_path()
-    payload = {"order": _PARAMETER_SEARCH_JOB_ORDER, "jobs": _PARAMETER_SEARCH_JOBS}
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = path.with_suffix(path.suffix + ".tmp")
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=True)
-        os.replace(tmp_path, path)
-    except OSError as e:
-        logger.warning("Failed to persist parameter-search jobs to %s: %s", path, e)
-
-
-def _load_parameter_search_jobs() -> None:
-    """Load parameter-search jobs/order from disk (best-effort, validates shape)."""
-    global _PARAMETER_SEARCH_JOBS_LOADED, _PARAMETER_SEARCH_JOBS_LOADED_FROM
-    path = _parameter_search_jobs_path()
-    _PARAMETER_SEARCH_JOBS.clear()
-    _PARAMETER_SEARCH_JOB_ORDER.clear()
-    if path.is_file():
-        try:
-            with open(path, encoding="utf-8") as f:
-                payload = json.load(f)
-            order = payload.get("order")
-            jobs = payload.get("jobs")
-            if isinstance(order, list) and isinstance(jobs, dict):
-                for jid in order:
-                    if isinstance(jid, str) and jid in jobs and isinstance(jobs[jid], dict):
-                        _PARAMETER_SEARCH_JOB_ORDER.append(jid)
-                        _PARAMETER_SEARCH_JOBS[jid] = jobs[jid]
-        except (OSError, json.JSONDecodeError) as e:
-            logger.warning("Failed to load parameter-search jobs from %s: %s", path, e)
-    _PARAMETER_SEARCH_JOBS_LOADED = True
-    _PARAMETER_SEARCH_JOBS_LOADED_FROM = path
-
-
-def _ensure_parameter_search_jobs_loaded() -> None:
-    """Ensure in-memory parameter-search jobs reflect persisted file for configured path."""
-    path = _parameter_search_jobs_path()
-    if (not _PARAMETER_SEARCH_JOBS_LOADED) or (_PARAMETER_SEARCH_JOBS_LOADED_FROM != path):
-        _load_parameter_search_jobs()
-
-
-def _insert_backtest_job(job: dict[str, Any]) -> None:
-    _ensure_backtest_jobs_loaded()
-    job_id = str(job["id"])
-    _BACKTEST_JOBS[job_id] = job
-    if job_id in _BACKTEST_JOB_ORDER:
-        _BACKTEST_JOB_ORDER.remove(job_id)
-    _BACKTEST_JOB_ORDER.append(job_id)
-    while len(_BACKTEST_JOB_ORDER) > _MAX_BACKTEST_JOBS:
-        evicted = _BACKTEST_JOB_ORDER.pop(0)
-        _BACKTEST_JOBS.pop(evicted, None)
-    _persist_backtest_jobs()
 
 
 def _job_list_item(job: dict[str, Any]) -> dict[str, Any]:
@@ -1109,17 +978,16 @@ def _compare_backtest_jobs_response(
     limit: int = 5,
     include_equity: bool = False,
 ) -> dict[str, Any]:
-    _ensure_backtest_jobs_loaded()
-    ordered = [jid for jid in reversed(_BACKTEST_JOB_ORDER) if jid in _BACKTEST_JOBS]
+    all_jobs = _backtest_store.list_jobs()
     if selected_ids:
-        selected_set = {jid for jid in selected_ids if jid in _BACKTEST_JOBS}
-        picked = [jid for jid in ordered if jid in selected_set]
+        selected_set = set(selected_ids)
+        picked = [j for j in all_jobs if str(j.get("id", "")) in selected_set]
     else:
-        picked = ordered[: max(1, limit)]
+        picked = all_jobs[: max(1, limit)]
     compared: list[dict[str, Any]] = []
     leaderboard: list[dict[str, Any]] = []
-    for jid in picked:
-        job = _BACKTEST_JOBS[jid]
+    for job in picked:
+        jid = str(job.get("id", ""))
         result = job.get("result") if isinstance(job.get("result"), dict) else {}
         entry: dict[str, Any] = {
             "id": jid,
@@ -1165,7 +1033,7 @@ def _record_backtest_job(
     if result is not None:
         job["sharpe"] = result.get("sharpe_ratio")
         job["sortino"] = result.get("sortino_ratio")
-    _insert_backtest_job(job)
+    _backtest_store.insert(str(job["id"]), job)
     logger.info("backtest job %s status=%s", job["id"], status)
     return job
 
@@ -1220,8 +1088,7 @@ def _execute_backtest(req: BacktestRequest) -> dict[str, Any]:
 @app.get("/api/backtest/jobs")
 def list_backtest_jobs() -> dict[str, Any]:
     """List recent backtest jobs for Backtest Lab table (newest first)."""
-    _ensure_backtest_jobs_loaded()
-    jobs = [_job_list_item(_BACKTEST_JOBS[jid]) for jid in reversed(_BACKTEST_JOB_ORDER) if jid in _BACKTEST_JOBS]
+    jobs = [_job_list_item(j) for j in _backtest_store.list_jobs()]
     return {"jobs": jobs}
 
 
@@ -1239,8 +1106,7 @@ def compare_backtest_jobs(
 @app.get("/api/backtest/jobs/{job_id}")
 def get_backtest_job(job_id: str) -> dict[str, Any]:
     """Get one backtest job, including request, optional result, and optional error."""
-    _ensure_backtest_jobs_loaded()
-    job = _BACKTEST_JOBS.get(job_id)
+    job = _backtest_store.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"Backtest job not found: {job_id}")
     return job
@@ -1256,32 +1122,26 @@ def submit_backtest_job(req: BacktestRequest) -> dict[str, Any]:
         job["result"] = result
         job["sharpe"] = result.get("sharpe_ratio")
         job["sortino"] = result.get("sortino_ratio")
-        _persist_backtest_jobs()
+        _backtest_store.insert(str(job["id"]), job)
         return job
     except HTTPException as e:
         job["status"] = "failed"
         job["error"] = str(e.detail)
-        _persist_backtest_jobs()
+        _backtest_store.insert(str(job["id"]), job)
         raise
 
 
 @app.get("/api/backtest/parameter-search/jobs")
 def list_parameter_search_jobs() -> dict[str, Any]:
     """List parameter-search jobs (newest first)."""
-    _ensure_parameter_search_jobs_loaded()
-    jobs = [
-        _parameter_search_job_list_item(_PARAMETER_SEARCH_JOBS[jid])
-        for jid in reversed(_PARAMETER_SEARCH_JOB_ORDER)
-        if jid in _PARAMETER_SEARCH_JOBS
-    ]
+    jobs = [_parameter_search_job_list_item(j) for j in _param_search_store.list_jobs()]
     return {"jobs": jobs}
 
 
 @app.get("/api/backtest/parameter-search/jobs/{job_id}")
 def get_parameter_search_job(job_id: str) -> dict[str, Any]:
     """Get one parameter-search job with request/result/error."""
-    _ensure_parameter_search_jobs_loaded()
-    job = _PARAMETER_SEARCH_JOBS.get(job_id)
+    job = _param_search_store.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"Parameter-search job not found: {job_id}")
     return job
@@ -1297,7 +1157,7 @@ def submit_parameter_search_job(req: ParameterSearchRequest) -> dict[str, Any]:
         detail = str(e.detail) if isinstance(e, HTTPException) else str(e)
         job["status"] = "failed"
         job["error"] = detail
-        _persist_parameter_search_jobs()
+        _param_search_store.insert(str(job["id"]), job)
         if isinstance(e, HTTPException):
             raise
         raise HTTPException(status_code=400, detail=detail)
@@ -1681,6 +1541,7 @@ def _get_monitor_db():
         from mentat.polymarket.monitor_db import MonitorDB
         db_path = os.environ.get("MENTAT_MONITOR_DB", "monitor.db")
         _get_monitor_db._instance = MonitorDB(db_path)
+        register_shutdown(_get_monitor_db._instance.close)
     return _get_monitor_db._instance
 
 
@@ -1880,6 +1741,7 @@ def _get_execution_db() -> "Any":
         db_path = os.environ.get("MENTAT_EXECUTION_DB", "execution.db")
         from mentat.execution.db import ExecutionDB
         _get_execution_db._instance = ExecutionDB(db_path)
+        register_shutdown(_get_execution_db._instance.close)
     return _get_execution_db._instance
 
 
@@ -1889,6 +1751,7 @@ def _get_retraining_queue() -> "Any":
         db_path = os.environ.get("MENTAT_RETRAINING_DB", "retraining.db")
         from mentat.execution.retraining import RetrainingQueue
         _get_retraining_queue._instance = RetrainingQueue(db_path)
+        register_shutdown(_get_retraining_queue._instance.close)
     return _get_retraining_queue._instance
 
 
@@ -2676,58 +2539,6 @@ def rolling_kyle_lambda_endpoint(req: RollingKyleLambdaRequest) -> list[dict[str
 # Inference Job API (unblocks M13 — Strategy Inference UI)
 # ---------------------------------------------------------------------------
 
-def _inference_jobs_path() -> Path:
-    """Path for persisted inference jobs JSON."""
-    raw = os.environ.get("MENTAT_INFERENCE_JOBS_PATH")
-    if raw and raw.strip():
-        return Path(raw.strip()).resolve()
-    return (Path.cwd() / ".mentat" / "inference_jobs.json").resolve()
-
-
-def _persist_inference_jobs() -> None:
-    """Persist inference jobs/order to disk as JSON (best-effort)."""
-    path = _inference_jobs_path()
-    payload = {"order": _INFERENCE_JOB_ORDER, "jobs": _INFERENCE_JOBS}
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = path.with_suffix(path.suffix + ".tmp")
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=True)
-        os.replace(tmp_path, path)
-    except OSError as e:
-        logger.warning("Failed to persist inference jobs to %s: %s", path, e)
-
-
-def _load_inference_jobs() -> None:
-    """Load inference jobs/order from disk into memory (best-effort, validates shape)."""
-    global _INFERENCE_JOBS_LOADED, _INFERENCE_JOBS_LOADED_FROM
-    path = _inference_jobs_path()
-    _INFERENCE_JOBS.clear()
-    _INFERENCE_JOB_ORDER.clear()
-    if path.is_file():
-        try:
-            with open(path, encoding="utf-8") as f:
-                payload = json.load(f)
-            order = payload.get("order")
-            jobs = payload.get("jobs")
-            if isinstance(order, list) and isinstance(jobs, dict):
-                for jid in order:
-                    if isinstance(jid, str) and jid in jobs and isinstance(jobs[jid], dict):
-                        _INFERENCE_JOB_ORDER.append(jid)
-                        _INFERENCE_JOBS[jid] = jobs[jid]
-        except (OSError, json.JSONDecodeError) as e:
-            logger.warning("Failed to load inference jobs from %s: %s", path, e)
-    _INFERENCE_JOBS_LOADED = True
-    _INFERENCE_JOBS_LOADED_FROM = path
-
-
-def _ensure_inference_jobs_loaded() -> None:
-    """Ensure in-memory inference jobs reflect persisted file for current configured path."""
-    path = _inference_jobs_path()
-    if (not _INFERENCE_JOBS_LOADED) or (_INFERENCE_JOBS_LOADED_FROM != path):
-        _load_inference_jobs()
-
-
 class InferenceJobRequest(BaseModel):
     """Request to submit a strategy inference job."""
 
@@ -2748,8 +2559,6 @@ class InferenceJobRequest(BaseModel):
 def submit_inference_job(req: InferenceJobRequest) -> dict[str, Any]:
     """Submit a strategy inference job: runs build_strategy_inference_bundle synchronously."""
     from mentat.inference.bundle import build_strategy_inference_bundle
-
-    _ensure_inference_jobs_loaded()
 
     # Validate path exists
     base = _base_dir()
@@ -2807,28 +2616,15 @@ def submit_inference_job(req: InferenceJobRequest) -> dict[str, Any]:
         job["error"] = str(e)
         logger.exception("Inference job %s failed", job_id)
 
-    _INFERENCE_JOBS[job_id] = job
-    _INFERENCE_JOB_ORDER.insert(0, job_id)
-
-    # Evict old jobs
-    while len(_INFERENCE_JOB_ORDER) > _MAX_INFERENCE_JOBS:
-        old_id = _INFERENCE_JOB_ORDER.pop()
-        _INFERENCE_JOBS.pop(old_id, None)
-
-    _persist_inference_jobs()
+    _inference_store.insert(job_id, job)
     return job
 
 
 @app.get("/api/inference/jobs")
 def list_inference_jobs() -> list[dict[str, Any]]:
     """List inference jobs (newest first). Returns summary fields."""
-    _ensure_inference_jobs_loaded()
-    result = []
-    for jid in _INFERENCE_JOB_ORDER:
-        job = _INFERENCE_JOBS.get(jid)
-        if not job:
-            continue
-        result.append({
+    return [
+        {
             "id": job["id"],
             "status": job["status"],
             "name": job.get("name"),
@@ -2836,15 +2632,15 @@ def list_inference_jobs() -> list[dict[str, Any]]:
             "n_trades": job.get("n_trades"),
             "win_rate": job.get("win_rate"),
             "n_significant": job.get("n_significant"),
-        })
-    return result
+        }
+        for job in _inference_store.list_jobs()
+    ]
 
 
 @app.get("/api/inference/jobs/{job_id}")
 def get_inference_job(job_id: str) -> dict[str, Any]:
     """Get full detail for an inference job."""
-    _ensure_inference_jobs_loaded()
-    job = _INFERENCE_JOBS.get(job_id)
+    job = _inference_store.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail=f"Inference job not found: {job_id}")
     return job
@@ -2855,8 +2651,7 @@ def promote_inference_job(job_id: str) -> dict[str, Any]:
     """Promote a completed inference job to a strategy artifact bundle."""
     from mentat.inference.artifact import build_strategy_artifact_bundle
 
-    _ensure_inference_jobs_loaded()
-    job = _INFERENCE_JOBS.get(job_id)
+    job = _inference_store.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail=f"Inference job not found: {job_id}")
     if job.get("status") != "completed":
@@ -2885,7 +2680,7 @@ def promote_inference_job(job_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Promotion failed: {e}")
 
     job["artifact_path"] = str(artifact_path)
-    _persist_inference_jobs()
+    _inference_store.insert(job_id, job)
 
     return {"job_id": job_id, "artifact_path": str(artifact_path), "status": "promoted"}
 
@@ -2893,58 +2688,6 @@ def promote_inference_job(job_id: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Ruin Analysis API (unblocks M15 — Ruin UI)
 # ---------------------------------------------------------------------------
-
-def _ruin_jobs_path() -> Path:
-    """Path for persisted ruin jobs JSON."""
-    raw = os.environ.get("MENTAT_RUIN_JOBS_PATH")
-    if raw and raw.strip():
-        return Path(raw.strip()).resolve()
-    return (Path.cwd() / ".mentat" / "ruin_jobs.json").resolve()
-
-
-def _persist_ruin_jobs() -> None:
-    """Persist ruin jobs/order to disk as JSON (best-effort)."""
-    path = _ruin_jobs_path()
-    payload = {"order": _RUIN_JOB_ORDER, "jobs": _RUIN_JOBS}
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = path.with_suffix(path.suffix + ".tmp")
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=True)
-        os.replace(tmp_path, path)
-    except OSError as e:
-        logger.warning("Failed to persist ruin jobs to %s: %s", path, e)
-
-
-def _load_ruin_jobs() -> None:
-    """Load ruin jobs/order from disk into memory (best-effort, validates shape)."""
-    global _RUIN_JOBS_LOADED, _RUIN_JOBS_LOADED_FROM
-    path = _ruin_jobs_path()
-    _RUIN_JOBS.clear()
-    _RUIN_JOB_ORDER.clear()
-    if path.is_file():
-        try:
-            with open(path, encoding="utf-8") as f:
-                payload = json.load(f)
-            order = payload.get("order")
-            jobs = payload.get("jobs")
-            if isinstance(order, list) and isinstance(jobs, dict):
-                for jid in order:
-                    if isinstance(jid, str) and jid in jobs and isinstance(jobs[jid], dict):
-                        _RUIN_JOB_ORDER.append(jid)
-                        _RUIN_JOBS[jid] = jobs[jid]
-        except (OSError, json.JSONDecodeError) as e:
-            logger.warning("Failed to load ruin jobs from %s: %s", path, e)
-    _RUIN_JOBS_LOADED = True
-    _RUIN_JOBS_LOADED_FROM = path
-
-
-def _ensure_ruin_jobs_loaded() -> None:
-    """Ensure in-memory ruin jobs reflect persisted file for current configured path."""
-    path = _ruin_jobs_path()
-    if (not _RUIN_JOBS_LOADED) or (_RUIN_JOBS_LOADED_FROM != path):
-        _load_ruin_jobs()
-
 
 class RuinAnalyzeRequest(BaseModel):
     """Request to run a ruin analysis."""
@@ -2965,8 +2708,6 @@ class RuinAnalyzeRequest(BaseModel):
 def submit_ruin_analysis(req: RuinAnalyzeRequest) -> dict[str, Any]:
     """Submit a ruin analysis job: runs build_ruin_bundle synchronously."""
     from mentat.backtest.ruin import build_ruin_bundle
-
-    _ensure_ruin_jobs_loaded()
 
     job_id = uuid4().hex[:12]
     out_dir = Path(req.output_dir) if req.output_dir else (_artifacts_dir() / f"ruin_{job_id}")
@@ -3019,43 +2760,30 @@ def submit_ruin_analysis(req: RuinAnalyzeRequest) -> dict[str, Any]:
         job["error"] = str(e)
         logger.exception("Ruin analysis job %s failed", job_id)
 
-    _RUIN_JOBS[job_id] = job
-    _RUIN_JOB_ORDER.insert(0, job_id)
-
-    # Evict old jobs
-    while len(_RUIN_JOB_ORDER) > _MAX_RUIN_JOBS:
-        old_id = _RUIN_JOB_ORDER.pop()
-        _RUIN_JOBS.pop(old_id, None)
-
-    _persist_ruin_jobs()
+    _ruin_store.insert(job_id, job)
     return job
 
 
 @app.get("/api/ruin/jobs")
 def list_ruin_jobs() -> list[dict[str, Any]]:
     """List ruin analysis jobs (newest first). Returns summary fields."""
-    _ensure_ruin_jobs_loaded()
-    result = []
-    for jid in _RUIN_JOB_ORDER:
-        job = _RUIN_JOBS.get(jid)
-        if not job:
-            continue
-        result.append({
+    return [
+        {
             "id": job["id"],
             "status": job["status"],
             "name": job.get("name"),
             "created_at": job.get("created_at"),
             "n_trades": job.get("n_trades"),
             "moderate_fraction": job.get("moderate_fraction"),
-        })
-    return result
+        }
+        for job in _ruin_store.list_jobs()
+    ]
 
 
 @app.get("/api/ruin/jobs/{job_id}")
 def get_ruin_job(job_id: str) -> dict[str, Any]:
     """Get full detail for a ruin analysis job."""
-    _ensure_ruin_jobs_loaded()
-    job = _RUIN_JOBS.get(job_id)
+    job = _ruin_store.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail=f"Ruin job not found: {job_id}")
     return job
@@ -3083,3 +2811,453 @@ def get_artifact_file(bundle_name: str, filename: str) -> dict[str, Any]:
         return json.loads(file_path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as e:
         raise HTTPException(status_code=500, detail=f"Failed to read file: {e}")
+
+
+# ---------------------------------------------------------------------------
+# Data Retention
+# ---------------------------------------------------------------------------
+
+def _get_retention_manager() -> "Any":
+    """Lazy-init RetentionManager singleton."""
+    if not hasattr(_get_retention_manager, "_instance"):
+        from mentat.api.retention import RetentionManager
+        _get_retention_manager._instance = RetentionManager()
+    return _get_retention_manager._instance
+
+
+@app.get("/api/retention/policies")
+def list_retention_policies() -> dict[str, Any]:
+    """List all data retention policies with current TTL and status."""
+    mgr = _get_retention_manager()
+    return {"policies": mgr.get_policies()}
+
+
+@app.put("/api/retention/policies/{policy_name}")
+def update_retention_policy(
+    policy_name: str,
+    ttl_days: int | None = Query(None, ge=1, description="New TTL in days"),
+    enabled: bool | None = Query(None, description="Enable or disable policy"),
+) -> dict[str, Any]:
+    """Update a retention policy's TTL or enabled status."""
+    mgr = _get_retention_manager()
+    result = mgr.update_policy(policy_name, ttl_days=ttl_days, enabled=enabled)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Policy not found: {policy_name}")
+    return result
+
+
+@app.post("/api/retention/purge")
+def trigger_retention_purge() -> dict[str, Any]:
+    """Manually trigger retention purge across all data stores."""
+    mgr = _get_retention_manager()
+    # Gather available resources
+    job_stores: list[Any] = []
+    # We can add job stores here when they're wired
+
+    execution_db = None
+    try:
+        execution_db = _get_execution_db()
+    except Exception:
+        pass
+
+    monitor_db = None
+    try:
+        monitor_db = _get_monitor_db()
+    except Exception:
+        pass
+
+    retraining_queue = None
+    try:
+        retraining_queue = _get_retraining_queue()
+    except Exception:
+        pass
+
+    results = mgr.purge_all(
+        job_stores=job_stores,
+        execution_db=execution_db,
+        monitor_db=monitor_db,
+        retraining_queue=retraining_queue,
+    )
+    return {"results": results, "total_purged": sum(r["records_purged"] for r in results)}
+
+
+@app.get("/api/retention/history")
+def get_retention_history(
+    limit: int = Query(50, ge=1, le=500, description="Max results to return"),
+) -> dict[str, Any]:
+    """Get recent retention purge history."""
+    mgr = _get_retention_manager()
+    return {"history": mgr.get_history(limit=limit)}
+
+
+# ---------------------------------------------------------------------------
+# Scheduler
+# ---------------------------------------------------------------------------
+
+def _get_scheduler() -> "Any":
+    """Lazy-init MentatScheduler singleton."""
+    if not hasattr(_get_scheduler, "_instance"):
+        from mentat.api.scheduler import create_default_scheduler
+        sched = create_default_scheduler()
+        register_shutdown(sched.stop)
+        _get_scheduler._instance = sched
+    return _get_scheduler._instance
+
+
+@app.get("/api/scheduler/status")
+def scheduler_status() -> dict[str, Any]:
+    """Get scheduler status and all job statuses."""
+    sched = _get_scheduler()
+    return sched.get_status()
+
+
+@app.post("/api/scheduler/start")
+def scheduler_start() -> dict[str, Any]:
+    """Start the background scheduler."""
+    sched = _get_scheduler()
+    sched.start()
+    return sched.get_status()
+
+
+@app.post("/api/scheduler/stop")
+def scheduler_stop() -> dict[str, Any]:
+    """Stop the background scheduler."""
+    sched = _get_scheduler()
+    sched.stop()
+    return sched.get_status()
+
+
+@app.post("/api/scheduler/jobs/{job_id}/trigger")
+def scheduler_trigger_job(job_id: str) -> dict[str, Any]:
+    """Manually trigger a scheduled job to run immediately."""
+    sched = _get_scheduler()
+    result = sched.trigger_job(job_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    return result
+
+
+@app.put("/api/scheduler/jobs/{job_id}")
+def scheduler_configure_job(
+    job_id: str,
+    interval_seconds: int | None = Query(None, ge=10, description="Job interval in seconds"),
+    enabled: bool | None = Query(None, description="Enable or disable job"),
+) -> dict[str, Any]:
+    """Configure a scheduled job's interval or enabled status."""
+    sched = _get_scheduler()
+    result = sched.configure_job(job_id, interval_seconds=interval_seconds, enabled=enabled)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Snapshot Aggregation
+# ---------------------------------------------------------------------------
+
+def _get_snapshot_aggregator() -> "Any":
+    """Lazy-init SnapshotAggregator singleton."""
+    if not hasattr(_get_snapshot_aggregator, "_instance"):
+        from mentat.execution.snapshot_aggregator import SnapshotAggregator
+        _get_snapshot_aggregator._instance = SnapshotAggregator()
+    return _get_snapshot_aggregator._instance
+
+
+@app.post("/api/snapshots/aggregate/{model_id}")
+def aggregate_model_snapshot(
+    model_id: str,
+    strategy_id: str = Query("", description="Strategy ID"),
+) -> dict[str, Any]:
+    """Aggregate a performance snapshot for a model."""
+    aggregator = _get_snapshot_aggregator()
+    db = _get_execution_db()
+    result = aggregator.aggregate_model(db, model_id, strategy_id)
+    return result.to_dict()
+
+
+@app.get("/api/snapshots/summary/{model_id}")
+def get_snapshot_summary(model_id: str) -> dict[str, Any]:
+    """Get latest aggregation summary for a model."""
+    aggregator = _get_snapshot_aggregator()
+    summary = aggregator.get_summary(model_id)
+    if summary is None:
+        raise HTTPException(status_code=404, detail=f"No snapshots for model: {model_id}")
+    return summary
+
+
+@app.get("/api/snapshots/timeline/{model_id}")
+def get_snapshot_timeline(
+    model_id: str,
+    limit: int = Query(50, ge=1, le=500, description="Max snapshots to return"),
+) -> dict[str, Any]:
+    """Get performance snapshot timeline for a model."""
+    db = _get_execution_db()
+    timeline = db.get_timeline(model_id, limit=limit)
+    return {"model_id": model_id, "snapshots": timeline, "count": len(timeline)}
+
+
+@app.get("/api/snapshots/history")
+def get_aggregation_history(
+    limit: int = Query(50, ge=1, le=500, description="Max results"),
+) -> dict[str, Any]:
+    """Get recent snapshot aggregation history."""
+    aggregator = _get_snapshot_aggregator()
+    return {"history": aggregator.get_history(limit=limit)}
+
+
+# ---------------------------------------------------------------------------
+# Model Promotion
+# ---------------------------------------------------------------------------
+
+def _get_retrain_executor() -> "Any":
+    """Lazy-init RetrainExecutor singleton."""
+    if not hasattr(_get_retrain_executor, "_instance"):
+        from mentat.execution.retrain_executor import RetrainExecutor
+        _get_retrain_executor._instance = RetrainExecutor()
+    return _get_retrain_executor._instance
+
+
+def _get_model_promoter() -> "Any":
+    """Lazy-init ModelPromoter singleton."""
+    if not hasattr(_get_model_promoter, "_instance"):
+        from mentat.execution.promoter import ModelPromoter
+        _get_model_promoter._instance = ModelPromoter()
+    return _get_model_promoter._instance
+
+
+class PromotionEvaluateRequest(BaseModel):
+    champion_id: str = Field(..., description="Champion model/strategy ID")
+    challenger_id: str = Field(..., description="Challenger model/strategy ID")
+    ab_test_result: dict[str, Any] = Field(..., description="A/B test result dict with 'recommendation' key")
+
+
+@app.post("/api/promotion/evaluate")
+def evaluate_promotion(req: PromotionEvaluateRequest) -> dict[str, Any]:
+    """Evaluate whether to promote challenger over champion based on A/B test results."""
+    promoter = _get_model_promoter()
+    registry = _get_strategy_registry()
+    decision = promoter.evaluate(
+        champion_id=req.champion_id,
+        challenger_id=req.challenger_id,
+        ab_test_result=req.ab_test_result,
+        registry=registry,
+    )
+    return decision.to_dict()
+
+
+@app.post("/api/promotion/rollback/{decision_id}")
+def rollback_promotion(decision_id: str) -> dict[str, Any]:
+    """Rollback a promotion decision."""
+    promoter = _get_model_promoter()
+    registry = _get_strategy_registry()
+    decision = promoter.rollback(decision_id, registry=registry)
+    if decision is None:
+        raise HTTPException(status_code=404, detail=f"Decision not found: {decision_id}")
+    return decision.to_dict()
+
+
+@app.get("/api/promotion/history")
+def get_promotion_history(
+    limit: int = Query(50, ge=1, le=500, description="Max results"),
+) -> dict[str, Any]:
+    """Get promotion decision history."""
+    promoter = _get_model_promoter()
+    return {"history": promoter.get_history(limit=limit)}
+
+
+@app.get("/api/promotion/decisions/{decision_id}")
+def get_promotion_decision(decision_id: str) -> dict[str, Any]:
+    """Get a specific promotion decision."""
+    promoter = _get_model_promoter()
+    decision = promoter.get_decision(decision_id)
+    if decision is None:
+        raise HTTPException(status_code=404, detail=f"Decision not found: {decision_id}")
+    return decision
+
+
+# ---------------------------------------------------------------------------
+# Strategy Drift Detection
+# ---------------------------------------------------------------------------
+
+class StrategyDriftCheckRequest(BaseModel):
+    returns: list[float] = Field(..., description="Strategy return series", min_length=20)
+    signals: list[float] | None = Field(None, description="Model signal series")
+    forward_returns: list[float] | None = Field(None, description="Actual forward returns")
+    training_returns: list[float] | None = Field(None, description="Training period returns")
+    window_size: int = Field(30, ge=5, le=200, description="Rolling window size")
+
+
+@app.post("/api/strategy-drift/check")
+def check_strategy_drift(req: StrategyDriftCheckRequest) -> dict[str, Any]:
+    """Run strategy drift detection on provided return/signal data."""
+    from mentat.analytics.strategy_drift import StrategyDriftDetector
+    detector = StrategyDriftDetector(
+        returns=req.returns,
+        signals=req.signals,
+        forward_returns=req.forward_returns,
+        training_returns=req.training_returns,
+        window_size=req.window_size,
+    )
+    score = detector.compute_drift_score()
+    sharpe = detector.detect_sharpe_decay()
+    ic = detector.detect_signal_aging()
+    regime = detector.detect_regime_mismatch()
+    return {
+        "drift_score": score.to_dict(),
+        "sharpe_decay": sharpe.to_dict(),
+        "signal_aging": ic.to_dict(),
+        "regime_mismatch": regime.to_dict(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Kelly Criterion Position Sizing
+# ---------------------------------------------------------------------------
+
+class KellySizingRequest(BaseModel):
+    """Request for Kelly criterion sizing."""
+    win_rate: float | None = Field(None, ge=0.001, le=0.999, description="Win rate (for binary method)")
+    payoff_ratio: float | None = Field(None, gt=0, description="Avg win / avg loss (for binary method)")
+    trade_pnls: list[float] | None = Field(None, description="Historical trade PnLs (for from-trades method)")
+    returns: list[float] | None = Field(None, min_length=2, description="Return series (for general method)")
+    starting_equity: float = Field(100_000, gt=0, description="Starting equity for PnL-to-return conversion")
+    fraction: float = Field(0.5, gt=0, le=1, description="Fractional Kelly multiplier")
+    method: str = Field("auto", description="Method: 'binary', 'general', 'auto'")
+
+
+@app.post("/api/kelly/sizing")
+def kelly_sizing(req: KellySizingRequest) -> dict[str, Any]:
+    """Compute Kelly criterion position sizing."""
+    from mentat.analytics.kelly import (
+        compute_kelly_binary,
+        compute_kelly_from_trades,
+        compute_kelly_general,
+    )
+    if req.win_rate is not None and req.payoff_ratio is not None:
+        result = compute_kelly_binary(req.win_rate, req.payoff_ratio, fraction=req.fraction)
+    elif req.trade_pnls is not None:
+        result = compute_kelly_from_trades(
+            req.trade_pnls, req.starting_equity, fraction=req.fraction, method=req.method,
+        )
+    elif req.returns is not None:
+        result = compute_kelly_general(req.returns, fraction=req.fraction)
+    else:
+        raise HTTPException(status_code=400, detail="Provide win_rate+payoff_ratio, trade_pnls, or returns")
+    return result.to_dict()
+
+
+@app.post("/api/kelly/ruin")
+def kelly_ruin(req: KellySizingRequest) -> dict[str, Any]:
+    """Compute Kelly sizing with ruin probability estimate."""
+    from mentat.analytics.kelly import (
+        compute_kelly_adjusted_ruin,
+        compute_kelly_binary,
+        compute_kelly_from_trades,
+        compute_kelly_general,
+    )
+    if req.win_rate is not None and req.payoff_ratio is not None:
+        kelly = compute_kelly_binary(req.win_rate, req.payoff_ratio, fraction=req.fraction)
+    elif req.trade_pnls is not None:
+        kelly = compute_kelly_from_trades(
+            req.trade_pnls, req.starting_equity, fraction=req.fraction, method=req.method,
+        )
+    elif req.returns is not None:
+        kelly = compute_kelly_general(req.returns, fraction=req.fraction)
+    else:
+        raise HTTPException(status_code=400, detail="Provide win_rate+payoff_ratio, trade_pnls, or returns")
+    ruin = compute_kelly_adjusted_ruin(kelly, starting_equity=req.starting_equity)
+    return {"kelly": kelly.to_dict(), "ruin": ruin}
+
+
+# ---------------------------------------------------------------------------
+# Tail Risk / CVaR Analytics
+# ---------------------------------------------------------------------------
+
+class TailRiskRequest(BaseModel):
+    """Request for tail risk analysis."""
+    returns: list[float] = Field(..., min_length=10, description="Return series")
+    confidence: float = Field(0.95, gt=0.5, lt=1.0, description="Confidence level for CVaR")
+    component_returns: dict[str, list[float]] | None = Field(None, description="Component returns for ES decomposition")
+
+
+@app.post("/api/tail-risk/analyze")
+def tail_risk_analyze(req: TailRiskRequest) -> dict[str, Any]:
+    """Comprehensive tail risk analysis: CVaR, EVT, stress tests."""
+    from mentat.analytics.tail_risk import TailRiskAnalyzer
+    analyzer = TailRiskAnalyzer(req.returns)
+    return analyzer.generate_report(confidence=req.confidence)
+
+
+@app.post("/api/tail-risk/cvar")
+def tail_risk_cvar(req: TailRiskRequest) -> dict[str, Any]:
+    """Compute historical and parametric CVaR."""
+    from mentat.analytics.tail_risk import TailRiskAnalyzer
+    analyzer = TailRiskAnalyzer(req.returns)
+    return {
+        "historical": analyzer.compute_historical_cvar(req.confidence).to_dict(),
+        "parametric": analyzer.compute_parametric_cvar(req.confidence).to_dict(),
+    }
+
+
+@app.post("/api/tail-risk/stress-test")
+def tail_risk_stress_test(req: TailRiskRequest) -> dict[str, Any]:
+    """Run stress test scenarios on return distribution."""
+    from mentat.analytics.tail_risk import TailRiskAnalyzer
+    analyzer = TailRiskAnalyzer(req.returns)
+    results = analyzer.run_stress_test(confidence=req.confidence)
+    return {"scenarios": [r.to_dict() for r in results]}
+
+
+# ---------------------------------------------------------------------------
+# Execution Algorithm Optimization
+# ---------------------------------------------------------------------------
+
+class ExecAlgoRequest(BaseModel):
+    """Request for execution algorithm simulation."""
+    prices: list[float] = Field(..., min_length=2, description="Price series")
+    volumes: list[float] = Field(..., min_length=2, description="Volume series")
+    total_order_size: float = Field(..., gt=0, description="Total order size")
+    reference_price: float | None = Field(None, description="Decision price (default: first price)")
+    kyle_lambda: float = Field(0.0001, ge=0, description="Kyle's lambda for optimal split")
+    n_slices: int | None = Field(None, ge=1, description="Number of slices")
+
+
+@app.post("/api/exec-algos/compare")
+def exec_algos_compare(req: ExecAlgoRequest) -> dict[str, Any]:
+    """Compare TWAP, VWAP, and optimal split algorithms."""
+    from mentat.analytics.exec_algos import ExecAlgoSimulator
+    sim = ExecAlgoSimulator(req.prices, req.volumes, req.total_order_size, req.reference_price)
+    result = sim.compare_algorithms(kyle_lambda=req.kyle_lambda, n_slices=req.n_slices)
+    return result.to_dict()
+
+
+@app.post("/api/exec-algos/simulate")
+def exec_algos_simulate(
+    req: ExecAlgoRequest,
+    algorithm: str = Query("twap", description="Algorithm: twap, vwap, optimal_split"),
+) -> dict[str, Any]:
+    """Simulate a specific execution algorithm."""
+    from mentat.analytics.exec_algos import ExecAlgoSimulator
+    sim = ExecAlgoSimulator(req.prices, req.volumes, req.total_order_size, req.reference_price)
+    if algorithm == "twap":
+        result = sim.simulate_twap(req.n_slices)
+    elif algorithm == "vwap":
+        result = sim.simulate_vwap(req.n_slices)
+    elif algorithm == "optimal_split":
+        result = sim.simulate_optimal_split(req.kyle_lambda, req.n_slices)
+    else:
+        raise HTTPException(status_code=400, detail=f"Unknown algorithm: {algorithm}")
+    return result.to_dict()
+
+
+@app.post("/api/exec-algos/optimal-split")
+def exec_algos_optimal_split(
+    total_size: float = Query(..., gt=0, description="Total order size"),
+    kyle_lambda: float = Query(..., ge=0, description="Kyle's lambda"),
+    n_slices: int = Query(10, ge=1, description="Number of slices"),
+    reference_price: float = Query(1.0, gt=0, description="Reference price for bps calc"),
+) -> dict[str, Any]:
+    """Compute optimal order splitting using Kyle's lambda."""
+    from mentat.analytics.exec_algos import compute_optimal_split
+    result = compute_optimal_split(total_size, kyle_lambda, n_slices, reference_price)
+    return result.to_dict()

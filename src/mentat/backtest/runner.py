@@ -22,8 +22,9 @@ class BacktestConfig:
     taker_fee_bps: float = 10.0
     slippage_bps: float = 0.0
     size: float = 1.0  # Fixed size per trade (base units); used when position_size_mode == "fixed".
-    position_size_mode: Literal["fixed", "fixed_fraction"] = "fixed"
+    position_size_mode: Literal["fixed", "fixed_fraction", "kelly"] = "fixed"
     position_fraction: float = 0.1  # Fraction of current equity per trade when position_size_mode == "fixed_fraction".
+    kelly_fraction: float = 0.5  # Fractional Kelly multiplier (0.5 = half Kelly)
     latency_snapshots: int = 0  # When > 0, fill at this many snapshots after signal (same as Crank).
 
 
@@ -78,6 +79,10 @@ def _fill_at_book(
         return None
     if cfg.position_size_mode == "fixed_fraction" and current_equity is not None and current_equity > 0:
         target_qty = (current_equity * cfg.position_fraction) / fill_price
+        fill_qty = min(target_qty, book_available)
+    elif cfg.position_size_mode == "kelly" and current_equity is not None and current_equity > 0:
+        # Kelly: size = kelly_fraction * equity / fill_price
+        target_qty = (current_equity * cfg.kelly_fraction) / fill_price
         fill_qty = min(target_qty, book_available)
     else:
         fill_qty = min(cfg.size, book_available)

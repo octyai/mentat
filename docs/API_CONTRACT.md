@@ -125,6 +125,32 @@ Set **`NEXT_PUBLIC_MENTAT_API_URL`** in Crank Control's `.env` to the Mentat ser
 | POST | `/api/microstructure/slippage-predict` | Predict trade slippage |
 | POST | `/api/microstructure/slippage-calibrate` | Calibrate slippage model from observed data |
 | POST | `/api/microstructure/rolling-kyle-lambda` | Rolling Kyle's lambda estimation |
+| GET | `/api/retention/policies` | List data retention policies |
+| PUT | `/api/retention/policies/{policy_name}` | Update retention policy TTL/enabled |
+| POST | `/api/retention/purge` | Trigger manual retention purge |
+| GET | `/api/retention/history` | Retention purge history |
+| GET | `/api/scheduler/status` | Scheduler status and job list |
+| POST | `/api/scheduler/start` | Start background scheduler |
+| POST | `/api/scheduler/stop` | Stop background scheduler |
+| POST | `/api/scheduler/jobs/{job_id}/trigger` | Manually trigger a scheduled job |
+| PUT | `/api/scheduler/jobs/{job_id}` | Configure scheduled job interval/enabled |
+| POST | `/api/snapshots/aggregate/{model_id}` | Aggregate performance snapshot |
+| GET | `/api/snapshots/summary/{model_id}` | Get latest snapshot summary |
+| GET | `/api/snapshots/timeline/{model_id}` | Get snapshot timeline |
+| GET | `/api/snapshots/history` | Get aggregation history |
+| POST | `/api/promotion/evaluate` | Evaluate champion vs challenger promotion |
+| POST | `/api/promotion/rollback/{decision_id}` | Rollback a promotion decision |
+| GET | `/api/promotion/history` | Get promotion decision history |
+| GET | `/api/promotion/decisions/{decision_id}` | Get a specific promotion decision |
+| POST | `/api/strategy-drift/check` | Run strategy drift detection |
+| POST | `/api/kelly/sizing` | Kelly criterion position sizing |
+| POST | `/api/kelly/ruin` | Kelly sizing with ruin probability |
+| POST | `/api/tail-risk/analyze` | Comprehensive tail risk analysis |
+| POST | `/api/tail-risk/cvar` | Historical and parametric CVaR |
+| POST | `/api/tail-risk/stress-test` | Stress test scenarios |
+| POST | `/api/exec-algos/compare` | Compare TWAP/VWAP/optimal-split |
+| POST | `/api/exec-algos/simulate` | Simulate specific execution algorithm |
+| POST | `/api/exec-algos/optimal-split` | Compute optimal order splitting |
 | POST | `/api/inference/jobs` | Submit strategy inference job |
 | GET | `/api/inference/jobs` | List inference jobs (newest first) |
 | GET | `/api/inference/jobs/{id}` | Get inference job detail |
@@ -2109,6 +2135,575 @@ If no critical drift, `retraining_request` is `null`.
 
 ---
 
+## Phase 6 — Data Retention (M-PRD-046)
+
+### GET /api/retention/policies
+
+**Purpose:** List all data retention policies with current TTL and enabled status.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "policies": [
+    {
+      "name": "jobs",
+      "ttl_days": 90,
+      "enabled": true,
+      "description": "Job store records"
+    },
+    {
+      "name": "executions",
+      "ttl_days": 180,
+      "enabled": true,
+      "description": "Execution results"
+    }
+  ]
+}
+```
+
+---
+
+### PUT /api/retention/policies/{policy_name}
+
+**Purpose:** Update a retention policy's TTL or enabled status.
+
+**Query params:**
+- `ttl_days` (optional, ≥1): New TTL in days.
+- `enabled` (optional, boolean): Enable or disable policy.
+
+**Response:** `200 OK`, JSON with updated policy.
+
+**Errors:** `404` if policy not found.
+
+---
+
+### POST /api/retention/purge
+
+**Purpose:** Manually trigger retention purge across all data stores.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "results": [
+    { "policy": "executions", "records_purged": 42 },
+    { "policy": "alerts", "records_purged": 15 }
+  ],
+  "total_purged": 57
+}
+```
+
+---
+
+### GET /api/retention/history
+
+**Purpose:** Get recent retention purge history.
+
+**Query params:**
+- `limit` (1-500, default 50): Max results.
+
+**Response:** `200 OK`, JSON with `history` array.
+
+---
+
+## Phase 6 — Background Scheduler (M-PRD-048)
+
+### GET /api/scheduler/status
+
+**Purpose:** Get scheduler running status and all job statuses.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "running": true,
+  "jobs": [
+    {
+      "job_id": "leader_check",
+      "enabled": true,
+      "interval_seconds": 300,
+      "last_run_at": "2026-03-04T10:00:00Z",
+      "next_run_at": "2026-03-04T10:05:00Z",
+      "run_count": 42,
+      "error_count": 0
+    }
+  ]
+}
+```
+
+---
+
+### POST /api/scheduler/start
+
+**Purpose:** Start the background scheduler.
+
+**Response:** `200 OK`, JSON (same as status).
+
+---
+
+### POST /api/scheduler/stop
+
+**Purpose:** Stop the background scheduler.
+
+**Response:** `200 OK`, JSON (same as status).
+
+---
+
+### POST /api/scheduler/jobs/{job_id}/trigger
+
+**Purpose:** Manually trigger a scheduled job to run immediately.
+
+**Response:** `200 OK`, JSON with job run result.
+
+**Errors:** `404` if job not found.
+
+---
+
+### PUT /api/scheduler/jobs/{job_id}
+
+**Purpose:** Configure a scheduled job's interval or enabled status.
+
+**Query params:**
+- `interval_seconds` (optional, ≥10): New interval in seconds.
+- `enabled` (optional, boolean): Enable or disable job.
+
+**Response:** `200 OK`, JSON with updated job config.
+
+**Errors:** `404` if job not found.
+
+---
+
+## Phase 6 — Snapshot Aggregation (M-PRD-051)
+
+### POST /api/snapshots/aggregate/{model_id}
+
+**Purpose:** Trigger performance snapshot aggregation for a model.
+
+**Query params:**
+- `strategy_id` (optional): Strategy ID to scope aggregation.
+
+**Response:** `200 OK`, JSON with aggregated snapshot including rolling stats (7d/30d/90d), trend analysis, and severity classification.
+
+---
+
+### GET /api/snapshots/summary/{model_id}
+
+**Purpose:** Get the latest aggregation summary for a model.
+
+**Response:** `200 OK`, JSON with latest snapshot summary and rolling stats.
+
+**Errors:** `404` if no snapshots for model.
+
+---
+
+### GET /api/snapshots/timeline/{model_id}
+
+**Purpose:** Get performance snapshot timeline (historical snapshots).
+
+**Query params:**
+- `limit` (1-500, default 50): Max snapshots.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "model_id": "my_model_v1",
+  "snapshots": [...],
+  "count": 42
+}
+```
+
+---
+
+### GET /api/snapshots/history
+
+**Purpose:** Get recent snapshot aggregation history.
+
+**Query params:**
+- `limit` (1-500, default 50): Max results.
+
+**Response:** `200 OK`, JSON with `history` array.
+
+---
+
+## Phase 6 — Model Promotion Pipeline (M-PRD-050)
+
+### POST /api/promotion/evaluate
+
+**Purpose:** Evaluate whether to promote a challenger model over a champion based on A/B test results.
+
+**Request body:** JSON:
+
+```json
+{
+  "champion_id": "model_v1",
+  "challenger_id": "model_v2",
+  "ab_test_result": {
+    "recommendation": "prefer_b",
+    "p_value": 0.02,
+    "effect_size": 0.15
+  }
+}
+```
+
+- `champion_id`: Current champion model/strategy ID.
+- `challenger_id`: Challenger model/strategy ID.
+- `ab_test_result`: A/B test result dict with `recommendation` key (`prefer_a`, `prefer_b`, `no_difference`).
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "decision_id": "uuid",
+  "champion_id": "model_v1",
+  "challenger_id": "model_v2",
+  "action": "promote",
+  "reason": "Challenger significantly outperforms champion",
+  "created_at": "2026-03-04T10:00:00Z"
+}
+```
+
+- `action`: `promote`, `keep`, `inconclusive`, or `error`.
+
+**Env:** `MENTAT_AUTO_PROMOTE` — set to `true` to auto-promote (default: `false`, requires manual confirmation).
+
+---
+
+### POST /api/promotion/rollback/{decision_id}
+
+**Purpose:** Rollback a promotion decision.
+
+**Response:** `200 OK`, JSON with rolled-back decision details.
+
+**Errors:** `404` if decision not found.
+
+---
+
+### GET /api/promotion/history
+
+**Purpose:** Get promotion decision history.
+
+**Query params:**
+- `limit` (1-500, default 50): Max results.
+
+**Response:** `200 OK`, JSON with `history` array.
+
+---
+
+### GET /api/promotion/decisions/{decision_id}
+
+**Purpose:** Get a specific promotion decision.
+
+**Response:** `200 OK`, JSON with full decision details.
+
+**Errors:** `404` if decision not found.
+
+---
+
+## Phase 6 — Strategy Drift Detection (M-PRD-054)
+
+### POST /api/strategy-drift/check
+
+**Purpose:** Run strategy drift detection on provided return/signal data. Detects Sharpe decay (CUSUM), signal aging (IC decay), and regime mismatch.
+
+**Request body:** JSON:
+
+```json
+{
+  "returns": [0.01, -0.02, 0.005, ...],
+  "signals": [0.8, -0.3, 0.5, ...],
+  "forward_returns": [0.01, -0.005, 0.008, ...],
+  "training_returns": [0.02, -0.01, 0.015, ...],
+  "window_size": 30
+}
+```
+
+- `returns`: Strategy return series (required, minimum 20 elements).
+- `signals`: Model signal series (optional, for IC decay detection).
+- `forward_returns`: Actual forward returns (optional, for signal validation).
+- `training_returns`: Training period returns (optional, for regime comparison).
+- `window_size`: Rolling window size (5-200, default 30).
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "drift_score": {
+    "score": 65.0,
+    "grade": "C",
+    "components": {
+      "sharpe_decay": 0.7,
+      "signal_aging": 0.5,
+      "regime_mismatch": 0.6
+    }
+  },
+  "sharpe_decay": {
+    "detected": true,
+    "cusum_value": 2.5,
+    "severity": "moderate"
+  },
+  "signal_aging": {
+    "detected": false,
+    "ic_half_life": null
+  },
+  "regime_mismatch": {
+    "detected": true,
+    "severity": "mild"
+  }
+}
+```
+
+- `drift_score.score`: Composite drift score (0-100, higher = more drift).
+- `drift_score.grade`: Letter grade (A-F; A = no drift, F = severe drift).
+
+---
+
+## Phase 6 — Kelly Criterion Position Sizing (M-PRD-052)
+
+### POST /api/kelly/sizing
+
+**Purpose:** Compute Kelly criterion position sizing. Supports binary (win rate + payoff ratio), general (return series), and from-trades (trade PnLs) methods.
+
+**Request body:** JSON (provide one of three input sets):
+
+```json
+{
+  "win_rate": 0.55,
+  "payoff_ratio": 1.5,
+  "fraction": 0.5,
+  "method": "auto"
+}
+```
+
+Or:
+
+```json
+{
+  "trade_pnls": [100, -50, 200, 75, -30, ...],
+  "starting_equity": 100000,
+  "fraction": 0.5,
+  "method": "auto"
+}
+```
+
+Or:
+
+```json
+{
+  "returns": [0.01, -0.02, 0.005, ...],
+  "fraction": 0.5
+}
+```
+
+- `win_rate` + `payoff_ratio`: Binary Kelly method.
+- `trade_pnls`: From-trades method (auto-selects binary or general).
+- `returns`: General Kelly method (mean/variance).
+- `fraction` (0-1, default 0.5): Fractional Kelly multiplier.
+- `starting_equity` (default 100,000): For PnL-to-return conversion.
+- `method`: `binary`, `general`, or `auto` (default `auto`).
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "full_kelly": 0.183,
+  "fractional_kelly": 0.092,
+  "fraction": 0.5,
+  "method": "binary",
+  "edge": 0.075,
+  "expected_growth_rate": 0.012
+}
+```
+
+**Errors:** `400` if none of the input sets are provided.
+
+---
+
+### POST /api/kelly/ruin
+
+**Purpose:** Compute Kelly sizing with ruin probability estimate.
+
+**Request body:** Same as `/api/kelly/sizing`.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "kelly": {
+    "full_kelly": 0.183,
+    "fractional_kelly": 0.092,
+    "fraction": 0.5,
+    "method": "binary"
+  },
+  "ruin": {
+    "ruin_probability": 0.02,
+    "expected_drawdown": 0.15,
+    "kelly_adjusted_fraction": 0.08
+  }
+}
+```
+
+---
+
+## Phase 6 — Tail Risk / CVaR Analytics (M-PRD-053)
+
+### POST /api/tail-risk/analyze
+
+**Purpose:** Comprehensive tail risk analysis: historical + parametric CVaR, EVT/GPD estimation, and stress tests.
+
+**Request body:** JSON:
+
+```json
+{
+  "returns": [0.01, -0.02, 0.005, -0.03, ...],
+  "confidence": 0.95
+}
+```
+
+- `returns`: Return series (required, minimum 10 elements).
+- `confidence` (0.5-1.0, default 0.95): Confidence level for CVaR/VaR.
+
+**Response:** `200 OK`, JSON with full report including `historical_cvar`, `parametric_cvar`, `evt_gpd`, `stress_tests`, and summary statistics.
+
+---
+
+### POST /api/tail-risk/cvar
+
+**Purpose:** Compute historical and parametric CVaR (Conditional Value at Risk).
+
+**Request body:** Same as `/api/tail-risk/analyze`.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "historical": {
+    "var": -0.025,
+    "cvar": -0.035,
+    "confidence": 0.95,
+    "n_exceedances": 12
+  },
+  "parametric": {
+    "var": -0.023,
+    "cvar": -0.031,
+    "confidence": 0.95,
+    "method": "gaussian"
+  }
+}
+```
+
+---
+
+### POST /api/tail-risk/stress-test
+
+**Purpose:** Run stress test scenarios on return distribution.
+
+**Request body:** Same as `/api/tail-risk/analyze`.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "scenarios": [
+    {
+      "name": "2x_volatility",
+      "var": -0.05,
+      "cvar": -0.07,
+      "impact_factor": 2.0
+    }
+  ]
+}
+```
+
+---
+
+## Phase 6 — Execution Algorithm Optimization (M-PRD-055)
+
+### POST /api/exec-algos/compare
+
+**Purpose:** Compare TWAP, VWAP, and optimal split execution algorithms side by side.
+
+**Request body:** JSON:
+
+```json
+{
+  "prices": [150.0, 150.1, 150.05, 150.2, ...],
+  "volumes": [100, 150, 80, 200, ...],
+  "total_order_size": 1000,
+  "reference_price": 150.0,
+  "kyle_lambda": 0.0001,
+  "n_slices": 10
+}
+```
+
+- `prices`: Price series (required, minimum 2 elements).
+- `volumes`: Volume series (required, same length as prices).
+- `total_order_size`: Total order size (required, > 0).
+- `reference_price`: Decision price (default: first price).
+- `kyle_lambda`: Kyle's lambda for optimal split (default 0.0001).
+- `n_slices`: Number of slices (optional; auto-selects if omitted).
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "algorithms": {
+    "twap": { "avg_price": 150.08, "slippage_bps": 5.3, "total_cost": 150080 },
+    "vwap": { "avg_price": 150.06, "slippage_bps": 4.0, "total_cost": 150060 },
+    "optimal_split": { "avg_price": 150.04, "slippage_bps": 2.7, "total_cost": 150040 }
+  },
+  "best": "optimal_split",
+  "reference_price": 150.0
+}
+```
+
+---
+
+### POST /api/exec-algos/simulate
+
+**Purpose:** Simulate a specific execution algorithm.
+
+**Query params:**
+- `algorithm`: `twap`, `vwap`, or `optimal_split` (default `twap`).
+
+**Request body:** Same as `/api/exec-algos/compare`.
+
+**Response:** `200 OK`, JSON with single algorithm result including `avg_price`, `slippage_bps`, `total_cost`, and per-slice fill details.
+
+**Errors:** `400` if unknown algorithm.
+
+---
+
+### POST /api/exec-algos/optimal-split
+
+**Purpose:** Compute optimal order splitting using Kyle's lambda (standalone, no price series needed).
+
+**Query params:**
+- `total_size` (required, > 0): Total order size.
+- `kyle_lambda` (required, ≥ 0): Kyle's lambda.
+- `n_slices` (default 10, ≥ 1): Number of slices.
+- `reference_price` (default 1.0, > 0): Reference price for bps calculation.
+
+**Response:** `200 OK`, JSON with slice sizes, expected impact per slice, total expected cost in bps, and optimal allocation.
+
+---
+
+## Phase 6 — Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `MENTAT_RETENTION_JOBS_TTL_DAYS` | `90` | Data retention TTL for job store records |
+| `MENTAT_RETENTION_EXECUTIONS_TTL_DAYS` | `180` | TTL for execution results |
+| `MENTAT_RETENTION_ALERTS_TTL_DAYS` | `60` | TTL for alerts |
+| `MENTAT_RETENTION_SNAPSHOTS_TTL_DAYS` | `365` | TTL for performance snapshots |
+| `MENTAT_SCHEDULER_LEADER_CHECK_INTERVAL` | `300` | Leader check interval (seconds) |
+| `MENTAT_SCHEDULER_EXECUTION_CHECK_INTERVAL` | `600` | Execution check interval (seconds) |
+| `MENTAT_SCHEDULER_RETENTION_PURGE_INTERVAL` | `86400` | Retention purge interval (seconds) |
+| `MENTAT_AUTO_PROMOTE` | `false` | Auto-promote challenger when A/B test prefers it |
+
+---
+
 ## Error responses
 
 All error responses (4xx and 5xx) return a JSON body with at least a **`detail`** field (string or list). Crank Control can parse errors uniformly by reading `detail`. Example: `{ "detail": "Model not found: xyz" }`. Validation errors may return `detail` as a list of per-field messages. HTTP status reflects the error type (400 Bad Request, 404 Not Found, 413 Payload Too Large, 500 Internal Server Error, 503 Service Unavailable).
@@ -2158,9 +2753,10 @@ export MENTAT_KALSHI_BASE_URL="https://trading-api.kalshi.com/trade-api/v2"
 
 ### POST /api/inference/jobs
 
-**Purpose:** Submit a strategy inference job. Runs `build_strategy_inference_bundle()` synchronously.
+**Purpose:** Submit a strategy inference job. Runs `build_strategy_inference_bundle()` synchronously and returns the completed job record.
 
-**Request body:** JSON
+**Request body:** JSON:
+
 ```json
 {
   "trade_data_path": "path/to/trades.csv",
@@ -2177,33 +2773,105 @@ export MENTAT_KALSHI_BASE_URL="https://trading-api.kalshi.com/trade-api/v2"
 }
 ```
 
-**Response:** `200 OK` — job record with `id`, `status`, `bundle_path`, `n_trades`, `win_rate`, `n_significant`, `account_stats`, `hypothesis_results`.
+- `trade_data_path`: Path to trade data CSV/JSON/Parquet (required).
+- `name`: Optional job name (auto-generated if omitted).
+- `alpha`: Significance level (default 0.05; must be 0 < alpha < 1).
+- `run_rules`: Run rule extraction (default true).
+- `run_validation`: Run walk-forward validation (default true).
+- `n_folds`: Number of CV folds (default 5; must be ≥ 2).
+- `max_depth`: Max decision tree depth (default 4; must be ≥ 1).
+- `n_placebo_shuffles`: Number of placebo shuffles (default 100; must be ≥ 10).
+- `max_delay_steps`: Max delay steps for latency sensitivity (default 10; must be ≥ 1).
+- `random_state`: Random seed (default 42).
+- `output_dir`: Custom output directory (default: auto).
 
-**Errors:** `400` if trade data file not found.
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "id": "a1b2c3d4e5f6",
+  "status": "completed",
+  "name": "my_inference",
+  "created_at": "2026-03-03T12:00:00+00:00",
+  "request": { "...full request params..." },
+  "bundle_path": "/path/to/bundle",
+  "n_trades": 500,
+  "win_rate": 0.58,
+  "n_significant": 3,
+  "account_stats": { "...account_stats.json contents..." },
+  "hypothesis_results": { "...hypothesis_results.json contents..." }
+}
+```
+
+- `id`: 12-character hex job identifier.
+- `status`: `completed` or `failed`.
+- `bundle_path`: Path to output bundle directory (completed jobs only).
+- `n_trades`: Number of trades from account stats.
+- `win_rate`: Win rate from account stats.
+- `n_significant`: Count of statistically significant hypotheses.
+- `account_stats`: Full contents of `account_stats.json` from the bundle.
+- `hypothesis_results`: Full contents of `hypothesis_results.json` from the bundle.
+- `error`: Error message string (failed jobs only).
+
+**Errors:**
+- `400` if `trade_data_path` file not found.
+
+---
 
 ### GET /api/inference/jobs
 
 **Purpose:** List inference jobs (newest first, summary fields only).
 
-**Response:** `200 OK` — array of `{id, status, name, created_at, n_trades, win_rate, n_significant}`.
+**Response:** `200 OK`, JSON:
+
+```json
+[
+  {
+    "id": "a1b2c3d4e5f6",
+    "status": "completed",
+    "name": "my_inference",
+    "created_at": "2026-03-03T12:00:00+00:00",
+    "n_trades": 500,
+    "win_rate": 0.58,
+    "n_significant": 3
+  }
+]
+```
+
+Returns an empty array if no jobs exist.
+
+---
 
 ### GET /api/inference/jobs/{id}
 
-**Purpose:** Get full detail for an inference job, including bundle_path and full account_stats/hypothesis_results.
+**Purpose:** Get full detail for an inference job, including `bundle_path`, `request`, `account_stats`, and `hypothesis_results`.
 
-**Response:** `200 OK` — full job record.
+**Response:** `200 OK` — full job record (same structure as POST response).
 
-**Errors:** `404` if job not found.
+**Errors:** `404` — `"Inference job not found: {job_id}"`.
+
+---
 
 ### POST /api/inference/jobs/{id}/promote
 
 **Purpose:** Promote a completed inference job to a strategy artifact bundle.
 
-**Response:** `200 OK` — `{job_id, artifact_path, status: "promoted"}`.
+**Response:** `200 OK`, JSON:
 
-**Errors:** `400` if job not completed; `404` if job not found; `500` if promotion fails.
+```json
+{
+  "job_id": "a1b2c3d4e5f6",
+  "artifact_path": "/path/to/artifact",
+  "status": "promoted"
+}
+```
 
-**Env:** `MENTAT_INFERENCE_JOBS_PATH` — path for persisted inference jobs JSON (default: `.mentat/inference_jobs.json`).
+**Errors:**
+- `404` — `"Inference job not found: {job_id}"`.
+- `400` — `"Only completed jobs can be promoted"`.
+- `500` — `"Promotion failed: {error}"`.
+
+**Env:** `MENTAT_INFERENCE_JOBS_PATH` — path for persisted inference jobs JSON (default: `.mentat/inference_jobs.json`). Max 1,000 jobs in memory; oldest evicted when limit exceeded.
 
 ---
 
@@ -2211,12 +2879,13 @@ export MENTAT_KALSHI_BASE_URL="https://trading-api.kalshi.com/trade-api/v2"
 
 ### POST /api/ruin/analyze
 
-**Purpose:** Submit a ruin analysis. Runs `build_ruin_bundle()` synchronously.
+**Purpose:** Submit a ruin analysis job. Runs `build_ruin_bundle()` synchronously and returns the completed job record.
 
-**Request body:** JSON
+**Request body:** JSON:
+
 ```json
 {
-  "trade_pnls": [100.0, -50.0, 200.0, ...],
+  "trade_pnls": [100.0, -50.0, 200.0, 75.0, -30.0],
   "name": "optional_name",
   "starting_equity": 100000.0,
   "n_runs": 1000,
@@ -2229,25 +2898,81 @@ export MENTAT_KALSHI_BASE_URL="https://trading-api.kalshi.com/trade-api/v2"
 }
 ```
 
-**Response:** `200 OK` — job record with `id`, `status`, `bundle_path`, `n_trades`, `moderate_fraction`, `ruin_curve`.
+- `trade_pnls`: Array of trade PnL values (required; minimum 2 elements).
+- `name`: Optional job name (auto-generated as `ruin_{id}` if omitted).
+- `starting_equity`: Initial equity (default 100,000; must be > 0).
+- `n_runs`: Number of Monte Carlo simulation runs (default 1,000; must be ≥ 10).
+- `block_length`: Block length for bootstrap resampling (default 5; must be ≥ 1).
+- `ruin_threshold`: Fraction of equity loss that constitutes ruin (default 0.5; must be 0 < x < 1).
+- `fractions`: Optional custom position fractions for sizing analysis.
+- `scenarios`: Optional stress-test scenario definitions.
+- `seed`: Random seed (default 42).
+- `output_dir`: Custom output directory (default: auto).
 
-**Errors:** `422` if `trade_pnls` has fewer than 2 elements.
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "id": "b2c3d4e5f6a7",
+  "status": "completed",
+  "name": "ruin_b2c3d4e5f6a7",
+  "created_at": "2026-03-03T12:00:00+00:00",
+  "request": { "...full request params..." },
+  "bundle_path": "/path/to/bundle",
+  "n_trades": 500,
+  "moderate_fraction": 0.15,
+  "ruin_curve": {
+    "trade_stats": { "n_trades": 500 },
+    "sizing_bands": { "moderate": 0.15 }
+  }
+}
+```
+
+- `id`: 12-character hex job identifier.
+- `status`: `completed` or `failed`.
+- `bundle_path`: Path to output bundle directory (completed jobs only).
+- `n_trades`: Number of trades analyzed.
+- `moderate_fraction`: Moderate position fraction from sizing bands.
+- `ruin_curve`: Full ruin analysis results (trade stats, sizing bands, ruin probabilities).
+- `error`: Error message string (failed jobs only).
+
+**Errors:**
+- `422` if `trade_pnls` has fewer than 2 elements (Pydantic validation).
+
+---
 
 ### GET /api/ruin/jobs
 
-**Purpose:** List ruin analysis jobs (newest first, summary fields).
+**Purpose:** List ruin analysis jobs (newest first, summary fields only — excludes `ruin_curve`).
 
-**Response:** `200 OK` — array of `{id, status, name, created_at, n_trades, moderate_fraction}`.
+**Response:** `200 OK`, JSON:
+
+```json
+[
+  {
+    "id": "b2c3d4e5f6a7",
+    "status": "completed",
+    "name": "ruin_b2c3d4e5f6a7",
+    "created_at": "2026-03-03T12:00:00+00:00",
+    "n_trades": 500,
+    "moderate_fraction": 0.15
+  }
+]
+```
+
+Returns an empty array if no jobs exist.
+
+---
 
 ### GET /api/ruin/jobs/{id}
 
-**Purpose:** Get full detail for a ruin analysis job.
+**Purpose:** Get full detail for a ruin analysis job, including `ruin_curve` and `request`.
 
-**Response:** `200 OK` — full job record with `ruin_curve`.
+**Response:** `200 OK` — full job record (same structure as POST response).
 
-**Errors:** `404` if job not found.
+**Errors:** `404` — `"Ruin job not found: {job_id}"`.
 
-**Env:** `MENTAT_RUIN_JOBS_PATH` — path for persisted ruin jobs JSON (default: `.mentat/ruin_jobs.json`).
+**Env:** `MENTAT_RUIN_JOBS_PATH` — path for persisted ruin jobs JSON (default: `.mentat/ruin_jobs.json`). Max 500 jobs in memory; oldest evicted when limit exceeded.
 
 ---
 
@@ -2255,13 +2980,22 @@ export MENTAT_KALSHI_BASE_URL="https://trading-api.kalshi.com/trade-api/v2"
 
 ### GET /api/artifacts/{bundle_name}/files/{filename}
 
-**Purpose:** Serve a JSON file from an artifact bundle directory.
+**Purpose:** Serve a JSON file from an artifact bundle directory. Used by Crank Control to fetch bundle artifacts (e.g. `ruin_curve.json`, `account_stats.json`).
+
+**Path parameters:**
+- `bundle_name`: Bundle directory name (no path separators or `..`).
+- `filename`: JSON filename to serve (must end with `.json`; no path separators or `..`).
 
 **Security:** Rejects path traversal (`..`, `/`, `\` in path components). Only serves `.json` files.
 
-**Response:** `200 OK` — parsed JSON content.
+**Response:** `200 OK` — parsed JSON content of the file.
 
-**Errors:** `400` for invalid path or non-JSON file; `404` if bundle or file not found.
+**Errors:**
+- `400` — `"Invalid path component"` (path traversal attempt) or `"Only .json files can be served"`.
+- `404` — `"File not found: {bundle_name}/{filename}"`.
+- `500` — `"Failed to read file: {error}"` (JSON decode or I/O failure).
+
+**Env:** `MENTAT_ARTIFACTS_DIR` — base directory for artifact bundles (default: `./artifacts`).
 
 ---
 
@@ -2269,20 +3003,103 @@ export MENTAT_KALSHI_BASE_URL="https://trading-api.kalshi.com/trade-api/v2"
 
 ### POST /api/microstructure/slippage-calibrate
 
-**Purpose:** Calibrate a slippage model from observed trade data.
+**Purpose:** Calibrate a slippage regression model from observed trade data. Fits: `slippage = β₀ + β₁·log(size) + β₂·spread + β₃·(1/depth) + β₄·volatility`.
 
-**Request body:** JSON — 5 arrays of equal length (min 20): `order_sizes`, `spreads_bps`, `depths`, `volatilities`, `actual_slippage_bps`.
+**Request body:** JSON:
 
-**Response:** `200 OK` — `{coefficients, r_squared, mae_bps, n_observations, feature_names}`.
+```json
+{
+  "order_sizes": [100, 200, 500, 1000, "..."],
+  "spreads_bps": [5.0, 6.0, 4.5, 8.0, "..."],
+  "depths": [50000, 45000, 60000, 30000, "..."],
+  "volatilities": [0.15, 0.18, 0.12, 0.25, "..."],
+  "actual_slippage_bps": [3.0, 5.0, 2.5, 12.0, "..."]
+}
+```
 
-**Errors:** `400` if array lengths mismatch or ValueError; `422` if arrays have fewer than 20 elements.
+- All 5 arrays required, equal length, minimum 20 elements.
+- `order_sizes`: Observed trade sizes.
+- `spreads_bps`: Bid-ask spread in basis points at time of trade.
+- `depths`: Market depth at time of trade.
+- `volatilities`: Realized volatility at time of trade.
+- `actual_slippage_bps`: Observed slippage in basis points.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "coefficients": {
+    "intercept": 1.5,
+    "log_size": 0.8,
+    "spread_bps": 0.45,
+    "inv_depth": 250.0,
+    "volatility": 15.0
+  },
+  "r_squared": 0.78,
+  "mae_bps": 2.5,
+  "n_observations": 500,
+  "feature_names": ["intercept", "log_size", "spread_bps", "inv_depth", "volatility"]
+}
+```
+
+- `coefficients`: Regression coefficients for each feature.
+- `r_squared`: Regression fit quality (0–1).
+- `mae_bps`: Mean absolute error in basis points.
+- `n_observations`: Valid observations after filtering NaN/inf.
+- `feature_names`: Feature names matching coefficient keys.
+
+**Errors:**
+- `400` — array lengths mismatch, fewer than 20 valid observations after filtering, or singular matrix.
+- `422` — any array has fewer than 20 elements (Pydantic validation).
+
+---
 
 ### POST /api/microstructure/rolling-kyle-lambda
 
-**Purpose:** Compute Kyle's lambda over a rolling window.
+**Purpose:** Compute Kyle's lambda (price impact coefficient) over a rolling window.
 
-**Request body:** JSON — `prices`, `volumes` (min 2 elements), optional `sides`, `window` (default 100), `min_observations` (default 30).
+**Request body:** JSON:
 
-**Response:** `200 OK` — array of `{index, lambda_estimate, r_squared, n_observations}`.
+```json
+{
+  "prices": [150.0, 150.1, 150.05, 150.2, "..."],
+  "volumes": [100, 150, 80, 200, "..."],
+  "sides": [1, -1, -1, 1, "..."],
+  "window": 100,
+  "min_observations": 30
+}
+```
 
-**Errors:** `400` if lengths mismatch, input exceeds 10,000 points, or ValueError.
+- `prices`: Price series (required; minimum 2 elements).
+- `volumes`: Volume series (required; same length as prices).
+- `sides`: Optional trade signs (+1 buy, −1 sell). Inferred via tick rule if omitted.
+- `window`: Rolling window size (default 100; must be ≥ 2).
+- `min_observations`: Minimum observations per window (default 30; must be ≥ 2).
+
+**Response:** `200 OK`, JSON:
+
+```json
+[
+  {
+    "index": 99,
+    "lambda_estimate": 0.00025,
+    "r_squared": 0.72,
+    "n_observations": 100
+  },
+  {
+    "index": 100,
+    "lambda_estimate": 0.00028,
+    "r_squared": 0.68,
+    "n_observations": 100
+  }
+]
+```
+
+- One entry per rolling window that meets `min_observations` threshold.
+- `index`: Window end index (0-based).
+- `lambda_estimate`: Kyle's lambda for this window.
+- `r_squared`: Regression fit quality.
+- `n_observations`: Valid observations in this window.
+
+**Errors:**
+- `400` — array lengths mismatch, input exceeds 10,000 points, or ValueError.

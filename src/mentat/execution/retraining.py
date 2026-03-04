@@ -75,8 +75,15 @@ class RetrainingQueue:
 
     def _get_conn(self) -> sqlite3.Connection:
         if self._conn is None:
-            self._conn = sqlite3.connect(self.db_path)
+            self._conn = sqlite3.connect(
+                self.db_path,
+                check_same_thread=False,
+                timeout=5.0,
+            )
             self._conn.row_factory = sqlite3.Row
+            if self.db_path != ":memory:":
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA busy_timeout=5000")
         return self._conn
 
     def _ensure_tables(self) -> None:
