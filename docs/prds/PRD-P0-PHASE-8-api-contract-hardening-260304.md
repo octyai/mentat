@@ -3,7 +3,7 @@
 **Doc ID:** M-PRD-066
 **Priority:** P0
 **Phase scope:** Phase 8 — Track F
-**Status:** Planned
+**Status:** Complete
 **Owner:** Mentat
 **Platforms:** Mentat (API)
 **Last updated:** 2026-03-04

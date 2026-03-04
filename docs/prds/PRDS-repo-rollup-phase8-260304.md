@@ -44,7 +44,7 @@ Archived: `docs/prds/archive/FUTURE_OUTLOOK.md`
 
 | Milestone | PRD | Track | Priority | Status |
 |-----------|-----|-------|----------|--------|
-| API Contract Hardening | M-PRD-066 | F | P0 | Planned |
+| API Contract Hardening | M-PRD-066 | F | P0 | Complete |
 | Crank SSE Subscription Module | M-PRD-067 | A | P0 | Planned |
 | Promotion Hot-Swap & Retraining Proxy | M-PRD-068 | A | P0 | Planned |
 | Quantitative API Wiring | M-PRD-069 | B | P0 | Planned |
