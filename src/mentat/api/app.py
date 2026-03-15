@@ -3559,13 +3559,13 @@ def migrations_status() -> dict[str, Any]:
 
 # ── Alerting Pipeline (M-PRD-108) ──
 
-def _get_alerting_pipeline():
+def _get_alerting_pipeline() -> Any:
     """Lazy-init singleton for alerting pipeline."""
     if not hasattr(_get_alerting_pipeline, "_instance"):
-        _get_alerting_pipeline._instance = None
-    return _get_alerting_pipeline._instance
+        _get_alerting_pipeline._instance = None  # type: ignore[attr-defined]
+    return _get_alerting_pipeline._instance  # type: ignore[attr-defined]
 
-def _init_alerting_pipeline():
+def _init_alerting_pipeline() -> Any:
     """Initialize and start alerting if enabled."""
     import os
     enabled = os.environ.get("MENTAT_ALERTING_ENABLED", "").lower() in ("1", "true", "yes")
@@ -3574,7 +3574,7 @@ def _init_alerting_pipeline():
     from mentat.alerting.pipeline import AlertingPipeline
     pipeline = AlertingPipeline()
     pipeline.start()
-    _get_alerting_pipeline._instance = pipeline
+    _get_alerting_pipeline._instance = pipeline  # type: ignore[attr-defined]
     register_shutdown(pipeline.stop)
     return pipeline
 
@@ -3746,20 +3746,20 @@ def backtest_regime_sizing(body: dict[str, Any]) -> dict[str, Any]:
 
 # ── Feature Store (M-PRD-118) ──
 
-def _get_feature_store_db():
+def _get_feature_store_db() -> Any:
     """Lazy-init singleton for feature store DB."""
     if not hasattr(_get_feature_store_db, "_instance"):
         from mentat.feature_store.db import FeatureStoreDB
-        _get_feature_store_db._instance = FeatureStoreDB()
-    return _get_feature_store_db._instance
+        _get_feature_store_db._instance = FeatureStoreDB()  # type: ignore[attr-defined]
+    return _get_feature_store_db._instance  # type: ignore[attr-defined]
 
 
-def _get_feature_registry():
+def _get_feature_registry() -> Any:
     """Lazy-init singleton for feature registry."""
     if not hasattr(_get_feature_registry, "_instance"):
         from mentat.feature_store.registry import FeatureRegistry
-        _get_feature_registry._instance = FeatureRegistry(_get_feature_store_db())
-    return _get_feature_registry._instance
+        _get_feature_registry._instance = FeatureRegistry(_get_feature_store_db())  # type: ignore[attr-defined]
+    return _get_feature_registry._instance  # type: ignore[attr-defined]
 
 
 @app.get("/api/features/registry")
@@ -3865,11 +3865,11 @@ def features_values_query(
     names = [n.strip() for n in feature_names.split(",") if n.strip()]
 
     if as_of_ms is not None:
-        result = retrieval.get_point_in_time(entity_id, names, as_of_ms)
-        return {"entity_id": entity_id, "as_of_ms": as_of_ms, "values": result}
+        pit_result = retrieval.get_point_in_time(entity_id, names, as_of_ms)
+        return {"entity_id": entity_id, "as_of_ms": as_of_ms, "values": pit_result}
     elif start_ms is not None and end_ms is not None:
-        result = retrieval.get_range(entity_id, names, start_ms, end_ms)
-        return {"entity_id": entity_id, "values": result}
+        range_result = retrieval.get_range(entity_id, names, start_ms, end_ms)
+        return {"entity_id": entity_id, "values": range_result}
     else:
         raise HTTPException(status_code=400, detail="Provide as_of_ms or start_ms+end_ms")
 
@@ -3901,6 +3901,7 @@ def backtest_walk_forward(body: dict[str, Any]) -> dict[str, Any]:
     path = _resolve_path(data_path, base)
 
     try:
+        import pandas as pd
         df = pd.read_parquet(str(path))
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to load data: {e}")
@@ -3953,12 +3954,12 @@ def backtest_portfolio(body: dict[str, Any]) -> dict[str, Any]:
 
 # ── Streaming Feature Computation (M-PRD-119) ──
 
-def _get_streaming_engine():
+def _get_streaming_engine() -> Any:
     """Lazy-init singleton for streaming feature engine."""
     if not hasattr(_get_streaming_engine, "_instance"):
         from mentat.feature_store.streaming import MultiEntityFeatureEngine
-        _get_streaming_engine._instance = MultiEntityFeatureEngine()
-    return _get_streaming_engine._instance
+        _get_streaming_engine._instance = MultiEntityFeatureEngine()  # type: ignore[attr-defined]
+    return _get_streaming_engine._instance  # type: ignore[attr-defined]
 
 
 @app.post("/api/features/ingest")
@@ -3986,18 +3987,18 @@ def features_engine_status() -> dict[str, Any]:
 
 # ── Feature Serving API (M-PRD-120) ──
 
-def _get_feature_cache():
+def _get_feature_cache() -> Any:
     if not hasattr(_get_feature_cache, "_instance"):
         from mentat.feature_store.cache import FeatureCache
-        _get_feature_cache._instance = FeatureCache(max_size=10000, ttl_seconds=1.0)
-    return _get_feature_cache._instance
+        _get_feature_cache._instance = FeatureCache(max_size=10000, ttl_seconds=1.0)  # type: ignore[attr-defined]
+    return _get_feature_cache._instance  # type: ignore[attr-defined]
 
 
-def _get_serving_metrics():
+def _get_serving_metrics() -> Any:
     if not hasattr(_get_serving_metrics, "_instance"):
         from mentat.feature_store.serving import ServingMetrics
-        _get_serving_metrics._instance = ServingMetrics()
-    return _get_serving_metrics._instance
+        _get_serving_metrics._instance = ServingMetrics()  # type: ignore[attr-defined]
+    return _get_serving_metrics._instance  # type: ignore[attr-defined]
 
 
 @app.get("/api/features/latest/{entity_id}")
@@ -4058,11 +4059,11 @@ def features_historical(
     names = [n.strip() for n in feature_names.split(",") if n.strip()]
 
     if as_of_ms is not None:
-        result = retrieval.get_point_in_time(entity_id, names, as_of_ms)
-        return {"entity_id": entity_id, "as_of_ms": as_of_ms, "values": result, "mode": "point_in_time"}
+        pit_result = retrieval.get_point_in_time(entity_id, names, as_of_ms)
+        return {"entity_id": entity_id, "as_of_ms": as_of_ms, "values": pit_result, "mode": "point_in_time"}
     elif start_ms is not None and end_ms is not None:
-        result = retrieval.get_range(entity_id, names, start_ms, end_ms)
-        return {"entity_id": entity_id, "values": result, "mode": "range"}
+        range_result = retrieval.get_range(entity_id, names, start_ms, end_ms)
+        return {"entity_id": entity_id, "values": range_result, "mode": "range"}
     else:
         raise HTTPException(status_code=400, detail="Provide as_of_ms or start_ms+end_ms")
 

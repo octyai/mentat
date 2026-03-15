@@ -89,6 +89,7 @@ module = [
     "scipy.*",
     "pyarrow.*",
     "pandas.*",
+    "redis.*",
 ]
 ignore_missing_imports = true
 

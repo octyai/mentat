@@ -16,7 +16,7 @@ import json
 import logging
 import os
 import threading
-from typing import TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from mentat.api.event_bus import Event
@@ -57,7 +57,7 @@ class DragonflyBridge:
 
     def __init__(self, url: str) -> None:
         self._url = url
-        self._client: object | None = None
+        self._client: Any = None
         self._lock = threading.Lock()
         self._connect()
 
@@ -72,7 +72,7 @@ class DragonflyBridge:
                 retry_on_timeout=True,
             )
             # Test connection
-            self._client.ping()  # type: ignore[union-attr]
+            self._client.ping()
             logger.info("[dragonfly] connected to %s", self._url)
         except Exception as exc:
             logger.warning("[dragonfly] connection failed: %s — events will not be published", exc)
@@ -84,7 +84,7 @@ class DragonflyBridge:
             return
         try:
             payload = json.dumps(event.to_dict(), default=str)
-            self._client.publish(CH_MENTAT_EVENTS, payload)  # type: ignore[union-attr]
+            self._client.publish(CH_MENTAT_EVENTS, payload)
         except Exception as exc:
             logger.warning("[dragonfly] publish failed: %s", exc)
             # Try to reconnect for next time
@@ -95,7 +95,7 @@ class DragonflyBridge:
         """Close the Redis connection."""
         if self._client is not None:
             try:
-                self._client.close()  # type: ignore[union-attr]
+                self._client.close()
             except Exception:
                 pass
             self._client = None
