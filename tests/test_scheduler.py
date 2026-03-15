@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -275,3 +276,178 @@ def test_scheduler_thread_safety():
     status = sched.get_status()
     job = status["jobs"][0]
     assert job["run_count"] == n_threads
+
+
+# ---------------------------------------------------------------------------
+# _env_int
+# ---------------------------------------------------------------------------
+
+
+def test_env_int_default():
+    """_env_int returns default when env var not set."""
+    from mentat.api.scheduler import _env_int
+    # Use a key unlikely to be set
+    assert _env_int("MENTAT_TEST_NONSENSE_KEY_99", 42) == 42
+
+
+def test_env_int_from_env(monkeypatch):
+    """_env_int reads integer from environment."""
+    from mentat.api.scheduler import _env_int
+    monkeypatch.setenv("MENTAT_TEST_INT_KEY", "100")
+    assert _env_int("MENTAT_TEST_INT_KEY", 42) == 100
+
+
+def test_env_int_enforces_minimum(monkeypatch):
+    """_env_int enforces minimum of 10."""
+    from mentat.api.scheduler import _env_int
+    monkeypatch.setenv("MENTAT_TEST_INT_KEY", "3")
+    assert _env_int("MENTAT_TEST_INT_KEY", 42) == 10
+
+
+def test_env_int_invalid_value(monkeypatch):
+    """_env_int returns default for non-integer values."""
+    from mentat.api.scheduler import _env_int
+    monkeypatch.setenv("MENTAT_TEST_INT_KEY", "not_a_number")
+    assert _env_int("MENTAT_TEST_INT_KEY", 42) == 42
+
+
+def test_env_int_empty_string(monkeypatch):
+    """_env_int returns default for empty string."""
+    from mentat.api.scheduler import _env_int
+    monkeypatch.setenv("MENTAT_TEST_INT_KEY", "  ")
+    assert _env_int("MENTAT_TEST_INT_KEY", 42) == 42
+
+
+# ---------------------------------------------------------------------------
+# _execute_job: error path
+# ---------------------------------------------------------------------------
+
+
+def test_execute_job_records_error():
+    """_execute_job records error when callback raises."""
+    from mentat.api.scheduler import MentatScheduler
+
+    def boom():
+        raise RuntimeError("kaboom")
+
+    sched = MentatScheduler()
+    sched.add_job("err", "Err Job", boom, interval_seconds=3600)
+    sched._execute_job(sched._jobs["err"])
+
+    job = sched._jobs["err"]
+    assert job.last_status == "error"
+    assert job.last_error == "kaboom"
+    assert job.run_count == 1
+    assert job.last_duration_ms is not None
+
+
+def test_execute_job_records_ok():
+    """_execute_job records success."""
+    from mentat.api.scheduler import MentatScheduler
+
+    sched = MentatScheduler()
+    sched.add_job("ok", "OK Job", lambda: None, interval_seconds=3600)
+    sched._execute_job(sched._jobs["ok"])
+
+    job = sched._jobs["ok"]
+    assert job.last_status == "ok"
+    assert job.last_error is None
+    assert job.run_count == 1
+
+
+# ---------------------------------------------------------------------------
+# configure_job: dynamic start/stop
+# ---------------------------------------------------------------------------
+
+
+def test_configure_enable_starts_thread():
+    """Enabling a job while scheduler is running starts its thread."""
+    from mentat.api.scheduler import MentatScheduler
+
+    sched = MentatScheduler()
+    sched.add_job("d", "Disabled", lambda: None, interval_seconds=3600, enabled=False)
+    sched.start()
+    try:
+        assert "d" not in sched._threads or not sched._threads.get("d", MagicMock()).is_alive()
+        sched.configure_job("d", enabled=True)
+        # Thread should now exist
+        assert "d" in sched._threads
+    finally:
+        sched.stop()
+
+
+def test_configure_disable_stops_thread():
+    """Disabling a job while scheduler is running signals its stop event."""
+    from mentat.api.scheduler import MentatScheduler
+
+    sched = MentatScheduler()
+    sched.add_job("j", "Job", lambda: None, interval_seconds=3600)
+    sched.start()
+    try:
+        sched.configure_job("j", enabled=False)
+        # Stop event should be set
+        assert sched._timers["j"].is_set()
+    finally:
+        sched.stop()
+
+
+# ---------------------------------------------------------------------------
+# ScheduledJob.to_dict
+# ---------------------------------------------------------------------------
+
+
+def test_scheduled_job_to_dict():
+    """ScheduledJob.to_dict returns all expected fields."""
+    from mentat.api.scheduler import ScheduledJob
+
+    job = ScheduledJob(
+        job_id="t1", name="Test", interval_seconds=30,
+        callback=lambda: None, last_run="2026-01-01", last_status="ok"
+    )
+    d = job.to_dict()
+    assert d["job_id"] == "t1"
+    assert d["name"] == "Test"
+    assert d["interval_seconds"] == 30
+    assert d["enabled"] is True
+    assert d["last_run"] == "2026-01-01"
+    assert d["last_status"] == "ok"
+    assert "callback" not in d  # callback not serialized
+
+
+# ---------------------------------------------------------------------------
+# start idempotent
+# ---------------------------------------------------------------------------
+
+
+def test_scheduler_start_idempotent():
+    """Calling start() twice does not duplicate threads."""
+    from mentat.api.scheduler import MentatScheduler
+
+    sched = MentatScheduler()
+    sched.add_job("j", "Job", lambda: None, interval_seconds=3600)
+    sched.start()
+    try:
+        thread1 = sched._threads.get("j")
+        sched.start()  # second call should be no-op
+        thread2 = sched._threads.get("j")
+        assert thread1 is thread2
+    finally:
+        sched.stop()
+
+
+# ---------------------------------------------------------------------------
+# disabled job not started
+# ---------------------------------------------------------------------------
+
+
+def test_disabled_job_not_started():
+    """Disabled jobs don't get threads on start()."""
+    from mentat.api.scheduler import MentatScheduler
+
+    sched = MentatScheduler()
+    sched.add_job("dis", "Disabled", lambda: None, interval_seconds=3600, enabled=False)
+    sched.start()
+    try:
+        assert "dis" not in sched._threads
+    finally:
+        sched.stop()
