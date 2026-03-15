@@ -3,7 +3,7 @@
 **Doc ID:** M-PRD-069
 **Priority:** P0
 **Phase scope:** Phase 8 — Track B
-**Status:** Complete
+**Status:** Partial (archived 2026-03-15)
 **Owner:** Crank (spec authored by Mentat)
 **Platforms:** Crank (Rust trading engine)
 **Last updated:** 2026-03-04

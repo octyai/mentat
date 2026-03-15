@@ -47,3 +47,18 @@ Integrate Mentat's SSE event stream into Crank-Control for real-time updates, no
 | `[crank-control] components/EventToast.tsx` | Toast notification component |
 | `[crank-control] components/EventLogPanel.tsx` | Slide-out event log panel |
 | `[crank-control] tests/sse/` | SSE integration tests |
+
+---
+
+## Actual State (2026-03-15)
+
+SSE hook exists as `useMentatEventsStream` (not `useEventStream`). Events page with
+type badges and connection status implemented. Key gaps carried to follow-up PRD:
+- **Toast→event wiring missing**: Toast infrastructure exists (ToastProvider, useToast)
+  but no integration between SSE events and toast notifications.
+- **Auto-refresh not wired**: Manual refresh buttons exist on pages but no event-driven
+  auto-refresh from SSE.
+- **Header event panel missing**: Events visible only as full page, no slide-out panel.
+- **Unread badge missing**: No header icon badge for new events.
+
+See: PRD-P0-PHASE-13-cross-repo-completion-260315.md

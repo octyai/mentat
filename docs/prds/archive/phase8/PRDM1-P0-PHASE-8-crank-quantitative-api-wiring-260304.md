@@ -44,3 +44,14 @@ Wire Kelly, CVaR, and optimal-split APIs into Crank's position sizing, risk mana
 |------|-------------|
 | `[crank] src/mentat_client.rs` | optimal_split(), create_retraining_request(), 4 new types, 4 new tests |
 | `[crank] src/execution_safeguards.rs` | check_kelly_cap(), check_tail_risk_cvar() (Phase 6, already wired) |
+
+---
+
+## Actual State (2026-03-15)
+
+Kelly sizing and CVaR gating fully integrated in execution_safeguards.rs with float
+sanitization and graceful fallbacks. Optimal-split has client stubs only (request/response
+types + async method in mentat_client.rs) but is **not wired into the trading loop** —
+no call site in executor.rs, no config fields, no slice execution logic.
+
+See: PRD-P0-PHASE-13-cross-repo-completion-260315.md

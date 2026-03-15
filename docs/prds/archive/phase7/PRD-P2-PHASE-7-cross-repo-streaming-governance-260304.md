@@ -4,7 +4,7 @@
 **Priority:** P2
 **Track:** E — Cross-Repo Debt
 **Date:** 2026-03-04
-**Status:** Complete
+**Status:** Partial (archived 2026-03-15)
 
 ---
 

@@ -45,3 +45,17 @@ Implement promotion hot-swap handler and retraining proxy in Crank, enabling eve
 | `[crank] src/inference.rs` | handle_mentat_event, try_hot_swap_model, spawn_mentat_sse_subscriber |
 | `[crank] src/config.rs` | MlConfig: mentat_sse_enabled, mentat_retraining_proxy_enabled, mentat_retraining_strategy_id |
 | `[crank] src/main.rs` | SSE subscriber spawn logic with poller fallback |
+
+---
+
+## Actual State (2026-03-15)
+
+Core SSE handlers and retraining proxy implemented. Key gaps carried to follow-up PRD:
+- **Hot-swap lacks feature contract validation**: PRD requires model metadata download and
+  feature name/order/normalization verification. Crank uses file-existence check only.
+- **No rollback mechanism**: PRD specifies rollback if new model fails validation or first
+  N inferences. Not implemented — stateless ONNX reload design used instead.
+- **Retraining proxy lacks deduplication**: Each drift.detected event fires a new request.
+  PRD expected local pending-request tracking to prevent duplicates.
+
+See: PRD-P0-PHASE-13-cross-repo-completion-260315.md
