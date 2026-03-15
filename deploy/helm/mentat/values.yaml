@@ -1,0 +1,78 @@
+# Mentat Helm chart values
+
+image:
+  repository: mentat
+  tag: latest
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+service:
+  type: ClusterIP
+  port: 8000
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+probes:
+  readiness:
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    failureThreshold: 3
+  liveness:
+    initialDelaySeconds: 30
+    periodSeconds: 30
+    failureThreshold: 5
+  startup:
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    failureThreshold: 12
+
+persistence:
+  enabled: true
+  size: 5Gi
+  accessMode: ReadWriteOnce
+  storageClass: ""
+
+config:
+  MENTAT_MODELS_DIR: "/data/models"
+  MENTAT_BASE_DIR: "/app"
+  MENTAT_CORS_ORIGINS: "http://localhost:3000"
+  MENTAT_GOVERNANCE_DB_PATH: "/data/governance.db"
+  MENTAT_EXECUTION_DB_PATH: "/data/execution.db"
+  MENTAT_RETRAINING_DB_PATH: "/data/retraining.db"
+  MENTAT_MONITOR_DB_PATH: "/data/monitor.db"
+  MENTAT_FEATURE_STORE_DB_PATH: "/data/feature_store.db"
+
+secrets: {}
+  # MENTAT_SLACK_WEBHOOK_URL: ""
+  # MENTAT_PAGERDUTY_ROUTING_KEY: ""
+
+metrics:
+  enabled: true
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    namespace: ""
+
+alerting:
+  enabled: false
+
+hpa:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 1
+  targetCPUUtilization: 80
+
+pdb:
+  enabled: true
+  maxUnavailable: 1
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

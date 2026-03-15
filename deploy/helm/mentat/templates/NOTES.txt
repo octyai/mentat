@@ -1,0 +1,16 @@
+Mentat has been deployed!
+
+1. Get the application URL:
+{{- if eq .Values.service.type "ClusterIP" }}
+  kubectl port-forward svc/{{ include "mentat.fullname" . }} {{ .Values.service.port }}:{{ .Values.service.port }}
+  echo "Visit http://localhost:{{ .Values.service.port }}/api/health"
+{{- end }}
+
+2. Check health:
+  curl http://localhost:{{ .Values.service.port }}/api/health
+
+3. View Prometheus metrics:
+  curl http://localhost:{{ .Values.service.port }}/metrics
+
+4. View API docs:
+  open http://localhost:{{ .Values.service.port }}/docs

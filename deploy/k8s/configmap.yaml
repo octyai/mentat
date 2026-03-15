@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mentat-config
+  labels:
+    app: mentat
+data:
+  MENTAT_MODELS_DIR: "/data/models"
+  MENTAT_BASE_DIR: "/app"
+  MENTAT_CORS_ORIGINS: "http://localhost:3000"
+  MENTAT_GOVERNANCE_DB_PATH: "/data/governance.db"
+  MENTAT_EXECUTION_DB_PATH: "/data/execution.db"
+  MENTAT_RETRAINING_DB_PATH: "/data/retraining.db"
+  MENTAT_MONITOR_DB_PATH: "/data/monitor.db"
+  MENTAT_FEATURE_STORE_DB_PATH: "/data/feature_store.db"
+  MENTAT_BACKTEST_JOBS_PATH: "/data/backtest_jobs.json"
+  MENTAT_PARAMETER_SEARCH_JOBS_PATH: "/data/parameter_search_jobs.json"
+  MENTAT_INFERENCE_JOBS_PATH: "/data/inference_jobs.json"
+  MENTAT_RUIN_JOBS_PATH: "/data/ruin_jobs.json"
+  MENTAT_ALERTING_ENABLED: "false"
+  MENTAT_SCHED_LEADER_CHECK_SECONDS: "300"
+  MENTAT_SCHED_EXECUTION_CHECK_SECONDS: "600"
+  MENTAT_SCHED_RETENTION_CHECK_SECONDS: "86400"
+  MENTAT_SCHED_RETRAIN_CHECK_SECONDS: "120"
+  MENTAT_RBAC_DEFAULT_USER: "default"
+  MENTAT_RBAC_DEFAULT_ROLES: "viewer"
+  # Dragonfly subscriber: comma-separated channels to subscribe to (default: all 7)
+  # MENTAT_DRAGONFLY_SUBSCRIBE_CHANNELS: "crank:orders,crank:regime,crank:risk,crank:strategy_events,crank:wallet_intel,crank:market_discovery,crank:copytrade"

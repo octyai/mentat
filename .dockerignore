@@ -1,0 +1,13 @@
+.git
+__pycache__
+*.pyc
+.pytest_cache
+.venv
+*.db
+*.db-shm
+*.db-wal
+data/
+notebooks/
+docs/
+monitor.db*
+retraining.db*
