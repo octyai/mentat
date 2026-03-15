@@ -1,8 +1,8 @@
 # Mentat
 
-**Mentat** is the Research Application for the [Crank](https://github.com/madmansn0w/crank) crypto trading framework. Named after the human "computers" in Frank Herbert's *Dune*, it handles data ingestion, feature engineering, model training, validation, backtesting, and model export. Crank consumes Mentat’s artifacts (ONNX models + feature config) for low-latency inference in the live trading loop.
+**Mentat** is the ML research and production service for the [Crank](https://github.com/madmansn0w/crank) crypto trading framework. Named after the human "computers" in Frank Herbert’s *Dune*, it handles data ingestion, feature engineering, model training, validation, backtesting, model export, and production serving. Crank consumes Mentat’s artifacts (ONNX models + feature config) for low-latency inference in the live trading loop, and calls Mentat’s APIs at runtime for Kelly sizing, CVaR risk limits, drift detection, and governance.
 
-Mentat does **not** run in production next to Crank; it is used offline to discover and validate signals, then export models and contracts so Crank can run them in real time.
+Mentat runs as a production HTTP service alongside Crank, providing 158 API endpoints for model management, backtesting, feature serving, observability, and governance. It ships with Kubernetes manifests, a Helm chart, Prometheus metrics, and a structured alerting pipeline.
 
 ---
 
@@ -17,18 +17,18 @@ See [docs/CRANK_INTEGRATION.md](docs/CRANK_INTEGRATION.md) for data contracts (s
 
 ## Crank Control / TCI
 
-**Crank Control** is the Trading Command Interface (TCI) for Crank and Mentat — a separate UI repo that consumes Crank’s HTTP API and, when available, Mentat’s HTTP APIs.
+**Crank Control** is the Trading Command Interface (TCI) — a Next.js dashboard that consumes both Crank and Mentat APIs. Mentat provides APIs for:
 
-Mentat exposes HTTP APIs consumed by Crank Control:
+- **Model management** — Registry, upload, drift detection, A/B testing, promotion
+- **Backtesting** — Standard, walk-forward, regime-aware sizing, portfolio-level
+- **Quantitative tools** — Kelly sizing, CVaR/tail risk, execution algorithms
+- **Governance** — Audit log, lineage, model cards, promotion decisions
+- **Feature serving** — Feature store, streaming computation, point-in-time retrieval
+- **Observability** — Prometheus metrics, structured alerting, event streaming (SSE)
 
-1. **Backtest API** — Submit backtest jobs, retrieve results (e.g. Sharpe, Sortino, equity curve). Powers the Backtest Lab in the UI.
-2. **Mentat ML service** — Model registry, upload ONNX + feature config, drift. Set `NEXT_PUBLIC_MENTAT_API_URL` in `.env` to connect; when configured, the ML page will show the registry, upload flow, and drift graph.
+**Serving:** `mentat serve` (default: `http://0.0.0.0:8000`). Set `MENTAT_HOST`/`MENTAT_PORT` or use CLI flags. In Crank Control’s `.env`, set `NEXT_PUBLIC_MENTAT_API_URL=http://localhost:8000`.
 
-These APIs are the HTTP surface for the TCI; they do **not** change the existing Crank–Mentat artifact contract (ONNX, feature config). Data contracts remain as in `docs/CRANK_INTEGRATION.md`.
-
-- **Crank Control repo:** Same org as Crank (e.g. `crank-control`); see Crank’s docs/roadmap for the TCI plan and phasing.
-
-**Serving the API:** Run `mentat serve` (default: `http://0.0.0.0:8000`). Set `MENTAT_HOST` / `MENTAT_PORT` or use `mentat serve --host 0.0.0.0 --port 8000`. In Crank Control’s `.env`, set **`NEXT_PUBLIC_MENTAT_API_URL`** to the Mentat base URL (e.g. `http://localhost:8000`) to connect to the Mentat Backtest API. Until that is set, run backtests via the Mentat or Crank CLI; when configured, the Backtest Lab page will list jobs, support parameter search, run new backtests, and show results (Sharpe/Sortino, equity curve, Monte Carlo). The same URL connects the **Mentat ML service** page (model registry, upload ONNX + feature config, drift); when configured, that page will show the registry, upload flow, and drift graph. To start Mentat together with Crank and Crank Control via Crank’s `run-all.sh`, set `export MENTAT_CMD=mentat serve` (or `mentat serve --port 8000`) before running the script. **Quick start:** [Connecting Crank Control to Mentat](docs/CRANK_CONTROL_INTEGRATION.md). **Full API contract:** [docs/API_CONTRACT.md](docs/API_CONTRACT.md).
+**Quick start:** [Connecting Crank Control to Mentat](docs/CRANK_CONTROL_INTEGRATION.md). **Full API contract:** [docs/API_CONTRACT.md](docs/API_CONTRACT.md).
 
 ---
 
@@ -45,22 +45,39 @@ These APIs are the HTTP surface for the TCI; they do **not** change the existing
 
 ## Repository layout
 
-- `data/` — Parquet datasets (gitignored by default; add sample or schema docs).
-- `models/` — Exported ONNX models and feature configs (gitignored; document naming).
+- `data/` — Parquet datasets (gitignored).
+- `models/` — Exported ONNX models and feature configs (gitignored).
 - `notebooks/` — Jupyter notebooks for exploration and experiments.
-- `src/` — Python package: data loaders, feature pipeline, training, backtest, export.
-- `docs/` — Data contracts, Crank integration, and references.
+- `src/mentat/` — Python package:
+  - `api/` — FastAPI application (158 endpoints), SSE streaming, event bus, Dragonfly bridge, Prometheus metrics
+  - `features/` — Feature engineering pipeline + temporal features
+  - `feature_store/` — Feature registry, retrieval, serving, streaming, caching (10 modules)
+  - `training/` — Model training: ensemble, temporal attention, online learning, diversity metrics
+  - `backtest/` — Backtesting: standard, walk-forward, regime-aware sizing, portfolio-level, attribution
+  - `export/` — ONNX export for classifiers, ensembles, attention models
+  - `governance/` — Audit log, lineage, model cards, promotion decisions, event bridge
+  - `execution/` — Drift detection, retraining executor
+  - `alerting/` — Structured alerting pipeline with rules engine
+  - `migrations/` — Database migration framework
+- `deploy/` — Kubernetes manifests (`k8s/`) and Helm chart (`helm/mentat/`)
+- `docs/` — Data contracts, API contract, Crank integration guides.
 
 ---
 
 ## Setup
 
 ```bash
+# Using uv (recommended)
+uv sync
+uv sync --extra dev       # for tests
+
+# Or using pip
 python -m venv .venv
-source .venv/bin/activate   # or .venv\Scripts\activate on Windows
-pip install -r requirements.txt
-pip install -e ".[dev]"    # optional: for tests and examples
+source .venv/bin/activate
+pip install -e ".[dev]"
 ```
+
+Optional extras: `pip install -e ".[dragonfly]"` for DragonflyDB/Redis pub/sub support.
 
 Place Parquet files (from Crank’s pipeline or Binance-style exports) in `data/` or set paths in config/notebooks.
 
@@ -68,13 +85,31 @@ Place Parquet files (from Crank’s pipeline or Binance-style exports) in `data/
 
 ## Usage
 
-**Pipeline (CLI):** `mentat --data path/to/snapshots.parquet --output models --model-name my_model`. Use `--model-type regressor` to train on forward return. See `examples/README.md` and `mentat --help` for options. **API (Crank Control):** `mentat serve` — serves GET `/api/health`, GET `/api/models`, POST `/api/backtest`. **Validate export:** `python examples/validate_export.py --onnx ... --feature-config ...` **Tests:** `pytest tests/`
+```bash
+# Train a model
+mentat --data path/to/snapshots.parquet --output models --model-name my_model
 
-- **Data:** Shared snapshot schema in `docs/DATA_CONTRACTS.md`.
-- **Features:** `src/mentat/features/`; feature config (names, order, normalization) exported for Crank.
-- **Train:** Classifier (direction label) or regressor (forward return); pipeline handles split, backtest, export.
-- **Backtest:** Same metrics as Crank BacktestResult (PnL, Sharpe, Sortino, drawdown).
-- **Export:** ONNX + feature config + short doc to output_dir; thresholds and labeling rule documented for Crank.
+# Serve the API
+mentat serve                          # http://0.0.0.0:8000
+mentat serve --host 0.0.0.0 --port 9000
+
+# Validate an export
+python examples/validate_export.py --onnx model.onnx --feature-config config.json
+
+# Run tests
+uv run pytest tests/ -x -q            # 1138 tests
+
+# Type checking
+uv run mypy src/mentat/api/           # strict, 0 errors
+```
+
+**Docker:**
+```bash
+docker build -t mentat .
+docker run -p 8000:8000 mentat
+```
+
+See `mentat --help` for all CLI options, [docs/API_CONTRACT.md](docs/API_CONTRACT.md) for the full endpoint reference.
 
 ---
 

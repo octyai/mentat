@@ -175,6 +175,30 @@ Set **`NEXT_PUBLIC_MENTAT_API_URL`** in Crank Control's `.env` to the Mentat ser
 | POST | `/api/governance/model-cards/{model_id}` | Create/update model card |
 | GET | `/api/governance/promotion-decisions` | List promotion decisions |
 | GET | `/api/governance/promotion-decisions/{decision_id}` | Get promotion decision |
+| GET | `/api/migrations/status` | Get migration status for all databases |
+| GET | `/api/alerting/rules` | List all alert rules |
+| POST | `/api/alerting/rules` | Add or update an alert rule |
+| DELETE | `/api/alerting/rules/{rule_id}` | Delete an alert rule |
+| POST | `/api/alerting/test` | Test alert dispatch by publishing a test event |
+| GET | `/api/alerting/stats` | Get alerting pipeline statistics |
+| GET | `/api/dragonfly/subscriber/status` | Get Dragonfly subscriber stats and running state |
+| GET | `/api/dragonfly/state` | Get current CrankStateCache snapshot |
+| POST | `/api/backtest/regime-sizing` | Analyze regime-aware position sizing |
+| GET | `/api/features/registry` | List registered features |
+| POST | `/api/features/registry` | Register a new feature |
+| GET | `/api/features/registry/{name}` | Get a feature definition by name |
+| POST | `/api/features/registry/seed` | Seed default features from FEATURE_NAMES |
+| GET | `/api/features/sets` | List feature sets |
+| POST | `/api/features/sets` | Create a feature set |
+| POST | `/api/features/values` | Store feature values |
+| GET | `/api/features/values` | Query feature values (point-in-time or range) |
+| POST | `/api/backtest/walk-forward` | Run walk-forward optimization |
+| POST | `/api/backtest/portfolio` | Run portfolio-level backtest across multiple strategies |
+| POST | `/api/features/ingest` | Ingest a market snapshot and compute features |
+| GET | `/api/features/engine/status` | Get streaming feature engine status |
+| GET | `/api/features/latest/{entity_id}` | Get latest features for an entity |
+| GET | `/api/features/historical` | Get historical features (point-in-time or range) |
+| GET | `/api/features/serving/metrics` | Get feature serving performance metrics |
 
 ---
 
@@ -3460,3 +3484,896 @@ The `POST /api/exec-algos/optimal-split` endpoint returns:
 - `expected_total_impact_bps`: Expected total market impact with splitting (basis points).
 - `naive_impact_bps`: Impact if executed all at once (basis points).
 - `impact_savings_bps`: Cost savings from splitting (basis points).
+
+---
+
+## Phase 12 Endpoints
+
+### GET /api/migrations/status
+
+**Purpose:** Get migration status for all databases (governance, execution, retraining, monitor).
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "databases": {
+    "governance": {
+      "current_version": 3,
+      "pending_migrations": 0,
+      "last_applied": "2026-03-15T12:00:00Z",
+      "status": "up_to_date"
+    },
+    "execution": {
+      "current_version": 2,
+      "pending_migrations": 1,
+      "last_applied": "2026-03-14T10:00:00Z",
+      "status": "pending"
+    },
+    "retraining": {
+      "current_version": 1,
+      "pending_migrations": 0,
+      "last_applied": "2026-03-10T08:00:00Z",
+      "status": "up_to_date"
+    },
+    "monitor": {
+      "current_version": 2,
+      "pending_migrations": 0,
+      "last_applied": "2026-03-12T14:30:00Z",
+      "status": "up_to_date"
+    }
+  }
+}
+```
+
+**Errors:** None (returns error object per database on failure).
+
+---
+
+## Alerting Pipeline (M-PRD-108)
+
+### GET /api/alerting/rules
+
+**Purpose:** List all alert rules.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "rules": [
+    {
+      "rule_id": "drift-alert-1",
+      "name": "Drift Threshold Alert",
+      "event_type_pattern": "drift.*",
+      "severity_min": "warning",
+      "cooldown_seconds": 300,
+      "enabled": true,
+      "destinations": [
+        {
+          "destination_type": "webhook",
+          "url": "https://hooks.slack.com/...",
+          "headers": { "Authorization": "Bearer token" }
+        }
+      ]
+    }
+  ],
+  "enabled": true
+}
+```
+
+**Errors:**
+- `503` if alerting not enabled (set `MENTAT_ALERTING_ENABLED=true`).
+
+---
+
+### POST /api/alerting/rules
+
+**Purpose:** Add or update an alert rule.
+
+**Request body:** JSON:
+
+```json
+{
+  "rule_id": "drift-alert-1",
+  "name": "Drift Threshold Alert",
+  "event_type_pattern": "drift.*",
+  "severity_min": "warning",
+  "cooldown_seconds": 300,
+  "enabled": true,
+  "destinations": [
+    {
+      "destination_type": "webhook",
+      "url": "https://hooks.slack.com/...",
+      "headers": { "Authorization": "Bearer token" }
+    }
+  ]
+}
+```
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "rule_id": "drift-alert-1",
+  "status": "added"
+}
+```
+
+**Errors:**
+- `503` if alerting not enabled.
+
+---
+
+### DELETE /api/alerting/rules/{rule_id}
+
+**Purpose:** Delete an alert rule.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "rule_id": "drift-alert-1",
+  "status": "removed"
+}
+```
+
+**Errors:**
+- `404` if rule not found.
+- `503` if alerting not enabled.
+
+---
+
+### POST /api/alerting/test
+
+**Purpose:** Test alert dispatch by publishing a test event to the event bus.
+
+**Request body:** JSON:
+
+```json
+{
+  "event_type": "drift.alert",
+  "payload": {
+    "test": true,
+    "severity": "warning",
+    "message": "Test alert from API"
+  }
+}
+```
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "status": "published",
+  "event_type": "drift.alert"
+}
+```
+
+**Errors:**
+- `503` if event bus not initialized.
+
+---
+
+### GET /api/alerting/stats
+
+**Purpose:** Get alerting pipeline statistics (uptime, rules count, events dispatched, errors).
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "enabled": true,
+  "running": true,
+  "uptime_seconds": 3600,
+  "total_rules": 5,
+  "active_rules": 4,
+  "events_received": 150,
+  "events_dispatched": 120,
+  "dispatch_failures": 2,
+  "last_event_at": "2026-03-15T12:30:00Z"
+}
+```
+
+**Errors:** None (returns `enabled: false, running: false` if not initialized).
+
+---
+
+## Dragonfly Bridge (M-PRD-112)
+
+### GET /api/dragonfly/subscriber/status
+
+**Purpose:** Get Dragonfly subscriber connection status, per-channel message counts, and running state.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "enabled": true,
+  "running": true,
+  "connection_state": "connected",
+  "uptime_seconds": 7200,
+  "total_messages_received": 45000,
+  "channel_stats": {
+    "crank:regime": {
+      "messages_received": 12000,
+      "last_message_at": "2026-03-15T12:59:30Z"
+    },
+    "crank:risk": {
+      "messages_received": 15000,
+      "last_message_at": "2026-03-15T12:59:45Z"
+    },
+    "crank:markets": {
+      "messages_received": 18000,
+      "last_message_at": "2026-03-15T12:59:55Z"
+    }
+  },
+  "error_count": 0,
+  "reconnect_attempts": 0
+}
+```
+
+**Errors:** None (returns `enabled: false, running: false` if Redis not installed).
+
+---
+
+### GET /api/dragonfly/state
+
+**Purpose:** Get current CrankStateCache snapshot containing regime, risk metrics, and markets state.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "available": true,
+  "regime": "low_volatility",
+  "regime_confidence": 0.92,
+  "risk_level": "medium",
+  "risk_score": 65,
+  "portfolio_equity": 500000.0,
+  "portfolio_pnl": 25000.0,
+  "max_drawdown": 0.08,
+  "sharpe_ratio": 1.45,
+  "markets": {
+    "BTC": {
+      "price": 42500.0,
+      "volatility": 0.15,
+      "bias": "bullish"
+    },
+    "ETH": {
+      "price": 2300.0,
+      "volatility": 0.18,
+      "bias": "neutral"
+    }
+  },
+  "timestamp": "2026-03-15T12:59:55Z"
+}
+```
+
+**Errors:** None (returns `available: false` if Redis not installed or cache empty).
+
+---
+
+## Regime-Aware Position Sizing (M-PRD-116)
+
+### POST /api/backtest/regime-sizing
+
+**Purpose:** Analyze regime-aware position sizing for a set of trades to optimize risk across market conditions.
+
+**Request body:** JSON:
+
+```json
+{
+  "config": {
+    "regime_multipliers": {
+      "normal": 1.0,
+      "high_volatility": 0.5,
+      "drawdown": 0.25
+    },
+    "drawdown_threshold_pct": 10.0,
+    "drawdown_max_pct": 25.0,
+    "use_per_regime_kelly": false,
+    "kelly_fraction": 0.5,
+    "use_vol_forecast": false
+  },
+  "trades": [
+    {
+      "regime": "normal",
+      "base_size": 100.0,
+      "fill_price": 42500.0,
+      "pnl": 1250.0
+    },
+    {
+      "regime": "high_volatility",
+      "base_size": 100.0,
+      "fill_price": 42400.0,
+      "pnl": -850.0
+    }
+  ],
+  "starting_equity": 100000.0
+}
+```
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "results": [
+    {
+      "regime": "normal",
+      "base_size": 100.0,
+      "adjusted_size": 100.0,
+      "equity_before": 100000.0
+    },
+    {
+      "regime": "high_volatility",
+      "base_size": 100.0,
+      "adjusted_size": 50.0,
+      "equity_before": 101250.0
+    }
+  ],
+  "final_equity": 100400.0,
+  "sizing_summary": {
+    "total_base_size": 200.0,
+    "total_adjusted_size": 150.0,
+    "avg_multiplier": 0.75
+  },
+  "per_regime_kelly": {
+    "normal": 0.55,
+    "high_volatility": 0.25
+  }
+}
+```
+
+---
+
+## Feature Store (M-PRD-118)
+
+### GET /api/features/registry
+
+**Purpose:** List all registered features with optional status and limit filters.
+
+**Query params:**
+- `status` (optional): Filter by feature status (e.g., `active`, `deprecated`).
+- `limit` (optional, default 1000): Max features to return (1-10000).
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "features": [
+    {
+      "name": "close_price",
+      "description": "Closing price",
+      "data_type": "float64",
+      "source": "binance",
+      "status": "active",
+      "created_at": "2026-03-01T10:00:00Z",
+      "metadata": {
+        "decimals": 2,
+        "unit": "USD"
+      }
+    },
+    {
+      "name": "volume_24h",
+      "description": "24-hour trading volume",
+      "data_type": "float64",
+      "source": "binance",
+      "status": "active",
+      "created_at": "2026-03-02T10:00:00Z",
+      "metadata": {}
+    }
+  ],
+  "count": 2
+}
+```
+
+---
+
+### POST /api/features/registry
+
+**Purpose:** Register a new feature in the feature store.
+
+**Request body:** JSON:
+
+```json
+{
+  "name": "rsi_14",
+  "description": "Relative Strength Index (14-period)",
+  "data_type": "float64",
+  "source": "computed",
+  "metadata": {
+    "period": 14,
+    "normalized": true
+  }
+}
+```
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "name": "rsi_14",
+  "feature_id": "f_rsi_14_1234",
+  "status": "registered",
+  "created_at": "2026-03-15T12:30:00Z"
+}
+```
+
+**Errors:**
+- `400` if name not provided.
+
+---
+
+### GET /api/features/registry/{name}
+
+**Purpose:** Get a specific feature definition by name.
+
+**Response:** `200 OK`, JSON (same as list item).
+
+**Errors:**
+- `404` if feature not found.
+
+---
+
+### POST /api/features/registry/seed
+
+**Purpose:** Seed default features from FEATURE_NAMES constant.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "seeded": 42
+}
+```
+
+---
+
+### GET /api/features/sets
+
+**Purpose:** List all feature sets.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "feature_sets": [
+    {
+      "name": "core_technical",
+      "description": "Core technical indicators",
+      "feature_names": ["close_price", "volume_24h", "rsi_14"],
+      "created_at": "2026-03-01T10:00:00Z"
+    },
+    {
+      "name": "liquidity",
+      "description": "Liquidity indicators",
+      "feature_names": ["bid_ask_spread", "order_book_depth"],
+      "created_at": "2026-03-05T10:00:00Z"
+    }
+  ],
+  "count": 2
+}
+```
+
+---
+
+### POST /api/features/sets
+
+**Purpose:** Create a feature set grouping multiple features.
+
+**Request body:** JSON:
+
+```json
+{
+  "name": "volatility",
+  "description": "Volatility-related features",
+  "feature_names": ["rsi_14", "atr_20", "bollinger_bands"]
+}
+```
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "name": "volatility",
+  "feature_set_id": "fs_volatility_5678",
+  "status": "created",
+  "created_at": "2026-03-15T12:30:00Z"
+}
+```
+
+**Errors:**
+- `400` if name not provided.
+
+---
+
+### POST /api/features/values
+
+**Purpose:** Store feature values for an entity (time-series ingestion).
+
+**Request body:** JSON:
+
+```json
+{
+  "feature_id": "f_close_price",
+  "entity_id": "BTC",
+  "values": [
+    [1710500400000, 42500.0],
+    [1710500460000, 42520.5],
+    [1710500520000, 42510.0]
+  ]
+}
+```
+
+- `values`: Array of `[timestamp_ms, value]` tuples.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "stored": 3
+}
+```
+
+**Errors:**
+- `400` if feature_id, entity_id, or values not provided.
+
+---
+
+### GET /api/features/values
+
+**Purpose:** Query feature values (point-in-time or range).
+
+**Query params:**
+- `entity_id` (required): Entity identifier.
+- `feature_names` (optional): Comma-separated feature names.
+- `as_of_ms` (optional): Timestamp in milliseconds for point-in-time query.
+- `start_ms`, `end_ms` (optional): Range query bounds.
+
+**Response (point-in-time):** `200 OK`, JSON:
+
+```json
+{
+  "entity_id": "BTC",
+  "as_of_ms": 1710500400000,
+  "values": {
+    "close_price": 42500.0,
+    "volume_24h": 25000000.0,
+    "rsi_14": 65.5
+  }
+}
+```
+
+**Response (range):** `200 OK`, JSON:
+
+```json
+{
+  "entity_id": "BTC",
+  "values": {
+    "close_price": [
+      [1710500400000, 42500.0],
+      [1710500460000, 42520.5],
+      [1710500520000, 42510.0]
+    ],
+    "volume_24h": [
+      [1710500400000, 25000000.0],
+      [1710500460000, 25100000.0],
+      [1710500520000, 25050000.0]
+    ]
+  },
+  "mode": "range"
+}
+```
+
+**Errors:**
+- `400` if neither as_of_ms nor start_ms+end_ms provided.
+
+---
+
+## Walk-Forward Optimization (M-PRD-115)
+
+### POST /api/backtest/walk-forward
+
+**Purpose:** Run walk-forward optimization across time windows for model validation.
+
+**Request body:** JSON:
+
+```json
+{
+  "data_path": "data/snapshots.parquet",
+  "feature_names": ["close_price", "volume_24h", "rsi_14"],
+  "config": {
+    "n_windows": 5,
+    "window_mode": "anchored",
+    "train_ratio": 0.7,
+    "param_grid": {
+      "C": [0.1, 1.0, 10.0],
+      "alpha": [0.001, 0.01]
+    },
+    "scoring_metric": "sharpe_ratio",
+    "estimator": "logistic"
+  }
+}
+```
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "n_windows": 5,
+  "window_results": [
+    {
+      "window_idx": 0,
+      "train_size": 700,
+      "test_size": 300,
+      "best_params": {
+        "C": 1.0,
+        "alpha": 0.01
+      },
+      "best_score": 1.23,
+      "out_of_sample_sharpe": 0.95
+    }
+  ],
+  "aggregate_sharpe": 0.98,
+  "aggregate_sortino": 1.15,
+  "consistency": 0.92,
+  "parameter_stability": {
+    "C": {
+      "mean": 1.0,
+      "std": 0.33
+    },
+    "alpha": {
+      "mean": 0.01,
+      "std": 0.003
+    }
+  }
+}
+```
+
+---
+
+## Portfolio-Level Backtesting (M-PRD-117)
+
+### POST /api/backtest/portfolio
+
+**Purpose:** Run portfolio-level backtest across multiple strategies with allocation and rebalancing.
+
+**Request body:** JSON:
+
+```json
+{
+  "config": {
+    "allocation_method": "equal_weight",
+    "rebalance_frequency": 20,
+    "starting_equity": 100000.0,
+    "correlation_lookback": 60
+  },
+  "strategy_results": [
+    {
+      "strategy_id": "strategy_a",
+      "returns": [0.01, -0.005, 0.015, ...],
+      "weight": 0.5
+    },
+    {
+      "strategy_id": "strategy_b",
+      "returns": [0.008, 0.002, 0.012, ...],
+      "weight": 0.5
+    }
+  ]
+}
+```
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "portfolio_sharpe": 1.45,
+  "portfolio_sortino": 1.72,
+  "portfolio_max_drawdown": 0.12,
+  "portfolio_net_pnl": 15000.0,
+  "strategy_contributions": [
+    {
+      "strategy_id": "strategy_a",
+      "pnl": 8000.0,
+      "sharpe": 1.2,
+      "correlation_to_portfolio": 0.85
+    },
+    {
+      "strategy_id": "strategy_b",
+      "pnl": 7000.0,
+      "sharpe": 1.3,
+      "correlation_to_portfolio": 0.90
+    }
+  ],
+  "rebalances": 5,
+  "final_weights": {
+    "strategy_a": 0.48,
+    "strategy_b": 0.52
+  }
+}
+```
+
+---
+
+## Streaming Feature Computation (M-PRD-119)
+
+### POST /api/features/ingest
+
+**Purpose:** Ingest a market snapshot and compute features in real-time.
+
+**Request body:** JSON:
+
+```json
+{
+  "entity_id": "BTC",
+  "snapshot": {
+    "timestamp_ms": 1710500400000,
+    "close": 42500.0,
+    "volume": 1000.0,
+    "bid": 42495.0,
+    "ask": 42505.0,
+    "open_interest": 50000.0
+  }
+}
+```
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "entity_id": "BTC",
+  "computed": true,
+  "features": {
+    "close_price": 42500.0,
+    "volume_24h": 25000000.0,
+    "rsi_14": 65.5,
+    "atr_20": 325.0,
+    "bid_ask_spread": 10.0
+  }
+}
+```
+
+**Errors:**
+- `400` if entity_id not provided.
+
+---
+
+### GET /api/features/engine/status
+
+**Purpose:** Get streaming feature engine status and per-entity buffer statistics.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "running": true,
+  "uptime_seconds": 1800,
+  "total_entities": 50,
+  "total_snapshots_ingested": 45000,
+  "entities": {
+    "BTC": {
+      "buffer_size": 250,
+      "last_snapshot_at": "2026-03-15T12:59:55Z",
+      "snapshots_received": 1000,
+      "features_computed": 980
+    },
+    "ETH": {
+      "buffer_size": 180,
+      "last_snapshot_at": "2026-03-15T12:59:50Z",
+      "snapshots_received": 950,
+      "features_computed": 920
+    }
+  }
+}
+```
+
+---
+
+## Feature Serving API (M-PRD-120)
+
+### GET /api/features/latest/{entity_id}
+
+**Purpose:** Get latest features for an entity with multi-tier lookup: cache -> streaming engine -> DB fallback.
+
+**Query params:**
+- `model_name` (optional): Filter features for a specific model.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "entity_id": "BTC",
+  "features": {
+    "close_price": 42500.0,
+    "volume_24h": 25000000.0,
+    "rsi_14": 65.5,
+    "bid_ask_spread": 10.0
+  },
+  "source": "cache",
+  "served_at": "2026-03-15T12:59:55.123Z"
+}
+```
+
+- `source`: `cache`, `streaming`, or `none`.
+
+---
+
+### GET /api/features/historical
+
+**Purpose:** Get historical features (point-in-time or range queries).
+
+**Query params:**
+- `entity_id` (required): Entity identifier.
+- `feature_names` (optional): Comma-separated feature names.
+- `as_of_ms` (optional): Timestamp in milliseconds for point-in-time query.
+- `start_ms`, `end_ms` (optional): Range query bounds.
+
+**Response (point-in-time):** `200 OK`, JSON:
+
+```json
+{
+  "entity_id": "BTC",
+  "as_of_ms": 1710500400000,
+  "values": {
+    "close_price": 42500.0,
+    "volume_24h": 25000000.0,
+    "rsi_14": 65.5
+  },
+  "mode": "point_in_time"
+}
+```
+
+**Response (range):** `200 OK`, JSON:
+
+```json
+{
+  "entity_id": "BTC",
+  "values": {
+    "close_price": [
+      [1710500400000, 42500.0],
+      [1710500460000, 42520.5],
+      [1710500520000, 42510.0]
+    ],
+    "volume_24h": [
+      [1710500400000, 25000000.0],
+      [1710500460000, 25100000.0],
+      [1710500520000, 25050000.0]
+    ]
+  },
+  "mode": "range"
+}
+```
+
+**Errors:**
+- `400` if neither as_of_ms nor start_ms+end_ms provided.
+
+---
+
+### GET /api/features/serving/metrics
+
+**Purpose:** Get feature serving performance metrics (latencies, cache hit rates, contract validity).
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "serving": {
+    "total_requests": 45000,
+    "cache_hits": 35000,
+    "cache_hit_rate": 0.78,
+    "avg_latency_ms": 2.3,
+    "p99_latency_ms": 15.0,
+    "contract_valid_rate": 0.998,
+    "errors": 5
+  },
+  "cache": {
+    "max_size": 10000,
+    "current_size": 7500,
+    "evictions": 250,
+    "ttl_seconds": 1.0,
+    "memory_bytes": 45000000
+  }
+}
+```
+
+---

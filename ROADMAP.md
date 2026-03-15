@@ -688,7 +688,18 @@ APIs already implemented in Phases 6-7.
 
 ## Success criteria
 
+### Phase 1 (Research Foundation)
 - Parquet data loaded and split for train/val/test.
 - Feature pipeline and feature config produced and documented.
 - At least one trained model backtested with Sharpe/Sortino/drawdown reported.
 - ONNX model + feature config + short doc delivered for use in Crank.
+
+### Current (Phase 12 complete)
+- 1138 tests passing across all modules.
+- Strict mypy type checking passes on `mentat.api` package (0 errors, 12 files).
+- Full ML service API: 80+ endpoints covering training, evaluation, backtesting, governance, execution, features, observability.
+- Model governance: audit log, lineage chain, model cards, promotion decisions with event bridge.
+- Production infrastructure: Dockerfile, K8s manifests, Helm chart, Prometheus metrics, alerting pipeline, DragonflyDB bridge.
+- Advanced ML: ensemble methods, temporal attention, online learning with ONNX export.
+- Advanced backtesting: walk-forward optimization, regime-aware sizing, portfolio-level backtesting.
+- Feature store: 10-module system with registry, streaming computation, point-in-time retrieval, serving API.
