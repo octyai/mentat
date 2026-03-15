@@ -135,6 +135,199 @@ def test_dispatch_alert_returns_false_on_bad_url():
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# 6b. _evaluate and _dispatch (unit-level)
+# ---------------------------------------------------------------------------
+
+def test_evaluate_increments_events_evaluated():
+    """_evaluate increments events_evaluated counter."""
+    from mentat.alerting.pipeline import AlertingPipeline
+    from types import SimpleNamespace
+    p = AlertingPipeline()
+    # Remove default rules so nothing dispatches
+    for rid in list(p._rules):
+        p.remove_rule(rid)
+    event = SimpleNamespace(event_type="drift.alert", payload={"severity": "warning"})
+    p._evaluate(event)
+    assert p.get_stats()["events_evaluated"] == 1
+    p._evaluate(event)
+    assert p.get_stats()["events_evaluated"] == 2
+
+
+def test_evaluate_dispatches_matching_rule():
+    """_evaluate dispatches when a rule matches."""
+    from mentat.alerting.pipeline import AlertingPipeline
+    from mentat.alerting.rules import AlertRule
+    from types import SimpleNamespace
+    p = AlertingPipeline()
+    # Clear defaults, add one catch-all with no destinations (no-op dispatch)
+    for rid in list(p._rules):
+        p.remove_rule(rid)
+    p.add_rule(AlertRule(rule_id="test-all", event_type_pattern="*", severity_min="info", cooldown_seconds=0))
+    event = SimpleNamespace(event_type="drift.alert", payload={"severity": "warning"})
+    p._evaluate(event)
+    assert p.get_stats()["alerts_dispatched"] == 1
+
+
+def test_evaluate_suppresses_during_cooldown():
+    """_evaluate suppresses alerts during cooldown period."""
+    from mentat.alerting.pipeline import AlertingPipeline
+    from mentat.alerting.rules import AlertRule
+    from types import SimpleNamespace
+    p = AlertingPipeline()
+    for rid in list(p._rules):
+        p.remove_rule(rid)
+    p.add_rule(AlertRule(rule_id="cd", event_type_pattern="*", severity_min="info", cooldown_seconds=9999))
+    event = SimpleNamespace(event_type="test", payload={"severity": "warning"})
+    p._evaluate(event)
+    assert p.get_stats()["alerts_dispatched"] == 1
+    p._evaluate(event)
+    assert p.get_stats()["alerts_suppressed"] == 1
+    assert p.get_stats()["alerts_dispatched"] == 1  # still 1
+
+
+def test_evaluate_non_matching_rule_does_not_dispatch():
+    """_evaluate skips rules that don't match."""
+    from mentat.alerting.pipeline import AlertingPipeline
+    from mentat.alerting.rules import AlertRule
+    from types import SimpleNamespace
+    p = AlertingPipeline()
+    for rid in list(p._rules):
+        p.remove_rule(rid)
+    p.add_rule(AlertRule(rule_id="only-retrain", event_type_pattern="retrain.*", severity_min="info", cooldown_seconds=0))
+    event = SimpleNamespace(event_type="drift.alert", payload={"severity": "critical"})
+    p._evaluate(event)
+    assert p.get_stats()["alerts_dispatched"] == 0
+
+
+def test_evaluate_event_type_enum_value():
+    """_evaluate handles event_type as enum with .value attribute."""
+    from mentat.alerting.pipeline import AlertingPipeline
+    from mentat.alerting.rules import AlertRule
+    from types import SimpleNamespace
+    p = AlertingPipeline()
+    for rid in list(p._rules):
+        p.remove_rule(rid)
+    p.add_rule(AlertRule(rule_id="t", event_type_pattern="drift.*", severity_min="info", cooldown_seconds=0))
+    enum_type = SimpleNamespace(value="drift.alert")
+    event = SimpleNamespace(event_type=enum_type, payload={"severity": "warning"})
+    p._evaluate(event)
+    assert p.get_stats()["alerts_dispatched"] == 1
+
+
+def test_dispatch_with_mock_destination():
+    """_dispatch with a webhook destination calls dispatch_alert."""
+    from unittest.mock import patch
+    from mentat.alerting.pipeline import AlertingPipeline
+    from mentat.alerting.rules import AlertRule, AlertDestination
+    p = AlertingPipeline()
+    dest = AlertDestination(destination_type="webhook", url="http://localhost:1/test")
+    rule = AlertRule(rule_id="d", event_type_pattern="*", destinations=[dest], cooldown_seconds=0)
+    with patch("mentat.alerting.pipeline.dispatch_alert", return_value=True) as mock_dispatch:
+        p._dispatch(rule, "test.event", {"key": "val"})
+        mock_dispatch.assert_called_once_with(dest, "test.event", {"key": "val"}, "")
+
+
+def test_dispatch_failure_increments_counter():
+    """_dispatch increments dispatch_failures on failure."""
+    from unittest.mock import patch
+    from mentat.alerting.pipeline import AlertingPipeline
+    from mentat.alerting.rules import AlertRule, AlertDestination
+    p = AlertingPipeline()
+    dest = AlertDestination(destination_type="webhook", url="http://localhost:1/test")
+    rule = AlertRule(rule_id="f", event_type_pattern="*", destinations=[dest], cooldown_seconds=0)
+    with patch("mentat.alerting.pipeline.dispatch_alert", return_value=False):
+        p._dispatch(rule, "test.event", {})
+    assert p.get_stats()["dispatch_failures"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 6c. Dispatcher formatting
+# ---------------------------------------------------------------------------
+
+def test_slack_message_format():
+    """_send_slack builds correct body format."""
+    from unittest.mock import patch
+    from mentat.alerting.dispatcher import _send_slack
+    from mentat.alerting.rules import AlertDestination
+    dest = AlertDestination(destination_type="slack", url="http://localhost:1/slack")
+    with patch("mentat.alerting.dispatcher._http_post", return_value=True) as mock_post:
+        result = _send_slack(dest, "drift.alert", {"severity": "critical"}, "Drift Rule")
+        assert result is True
+        body = mock_post.call_args[0][1]
+        assert "Mentat Alert" in body["text"]
+        assert "drift.alert" in body["text"]
+
+
+def test_pagerduty_message_format():
+    """_send_pagerduty builds correct PagerDuty Events v2 body."""
+    from unittest.mock import patch
+    from mentat.alerting.dispatcher import _send_pagerduty
+    from mentat.alerting.rules import AlertDestination
+    dest = AlertDestination(destination_type="pagerduty", url="http://localhost:1/pd", headers={"routing_key": "abc123"})
+    with patch("mentat.alerting.dispatcher._http_post", return_value=True) as mock_post:
+        result = _send_pagerduty(dest, "retrain.failed", {"severity": "warning"}, "Retrain Rule")
+        assert result is True
+        body = mock_post.call_args[0][1]
+        assert body["routing_key"] == "abc123"
+        assert body["event_action"] == "trigger"
+        assert body["payload"]["source"] == "mentat-api"
+
+
+def test_webhook_message_format():
+    """_send_webhook includes source, rule_name, event_type, payload."""
+    from unittest.mock import patch
+    from mentat.alerting.dispatcher import _send_webhook
+    from mentat.alerting.rules import AlertDestination
+    dest = AlertDestination(destination_type="webhook", url="http://localhost:1/wh")
+    with patch("mentat.alerting.dispatcher._http_post", return_value=True) as mock_post:
+        _send_webhook(dest, "test.event", {"data": 1}, "My Rule")
+        body = mock_post.call_args[0][1]
+        assert body["source"] == "mentat"
+        assert body["rule_name"] == "My Rule"
+        assert body["event_type"] == "test.event"
+        assert body["payload"] == {"data": 1}
+
+
+def test_glob_match_middle_wildcard():
+    """_glob_match handles pattern with wildcard in middle."""
+    from mentat.alerting.rules import _glob_match
+    assert _glob_match("drift*alert", "drift.alert") is True
+    assert _glob_match("drift*alert", "retrain.alert") is False
+
+
+def test_glob_match_leading_wildcard():
+    """_glob_match handles pattern with leading wildcard."""
+    from mentat.alerting.rules import _glob_match
+    assert _glob_match("*.failed", "retrain.failed") is True
+    assert _glob_match("*.failed", "retrain.ok") is False
+
+
+def test_alert_destination_to_dict_redacts_headers():
+    """AlertDestination.to_dict redacts header values."""
+    from mentat.alerting.rules import AlertDestination
+    dest = AlertDestination(destination_type="slack", url="http://slack.example", headers={"Authorization": "Bearer secret"})
+    d = dest.to_dict()
+    assert d["headers"]["Authorization"] == "***"
+
+
+def test_alert_rule_to_dict():
+    """AlertRule.to_dict returns expected fields."""
+    from mentat.alerting.rules import AlertRule
+    rule = AlertRule(rule_id="r1", name="Test Rule", event_type_pattern="drift.*", cooldown_seconds=60)
+    d = rule.to_dict()
+    assert d["rule_id"] == "r1"
+    assert d["name"] == "Test Rule"
+    assert d["event_type_pattern"] == "drift.*"
+    assert d["cooldown_seconds"] == 60
+    assert d["enabled"] is True
+
+
+# ---------------------------------------------------------------------------
+# 7. API endpoints
+# ---------------------------------------------------------------------------
+
+
 def test_alerting_api_rules_disabled():
     """GET /api/alerting/rules returns empty when alerting disabled."""
     from mentat.api.event_bus import reset_event_bus, init_event_bus
