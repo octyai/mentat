@@ -65,3 +65,25 @@ coverage.xml
 .mypy_cache/
 .dmypy.json
 dmypy.json
+
+# SQLite databases
+*.db
+*.db-shm
+*.db-wal
+
+# Claude Code
+.claude/
+
+# .claudeignore
+target/
+*.onnx
+*.so
+*.dylib
+node_modules/
+.git/objects/
+*.log
+*.csv
+data/
+models/
+backtest-results/
+.gitnexus
