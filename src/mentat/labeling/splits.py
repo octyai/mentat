@@ -133,3 +133,62 @@ def walk_forward_splits(
             (int(train_df[ts].min()), int(train_df[ts].max())),
             (int(val_df[ts].min()), int(val_df[ts].max())),
         )
+
+
+def sliding_window_splits(
+    df: pd.DataFrame,
+    window_size: int,
+    step_size: int,
+    train_ratio: float = 0.7,
+) -> list[TrainValTestSplits]:
+    """Generate sliding window splits for walk-forward optimization.
+
+    Unlike walk_forward_splits (anchored), the training window slides forward
+    so each window has the same size.
+
+    Args:
+        df: DataFrame sorted by time.
+        window_size: Total rows per window (train + val).
+        step_size: Rows to advance between windows.
+        train_ratio: Fraction of window for training.
+
+    Returns:
+        List of TrainValTestSplits (val serves as OOS test in walk-forward context).
+    """
+    n = len(df)
+    if window_size > n:
+        raise ValueError(f"window_size {window_size} > data length {n}")
+
+    splits = []
+    train_size = int(window_size * train_ratio)
+    val_size = window_size - train_size
+
+    start = 0
+    while start + window_size <= n:
+        train_end = start + train_size
+        val_end = start + window_size
+
+        train_df = df.iloc[start:train_end].copy()
+        val_df = df.iloc[train_end:val_end].copy()
+
+        # Timestamps
+        ts_col = "timestamp_ms"
+        if ts_col in df.columns:
+            t_range = (int(train_df[ts_col].min()), int(train_df[ts_col].max()))
+            v_range = (int(val_df[ts_col].min()), int(val_df[ts_col].max()))
+        else:
+            t_range = (start, train_end)
+            v_range = (train_end, val_end)
+
+        splits.append(TrainValTestSplits(
+            train=train_df,
+            val=val_df,
+            test=val_df.copy(),  # OOS = val in walk-forward
+            train_time_range=t_range,
+            val_time_range=v_range,
+            test_time_range=v_range,
+        ))
+
+        start += step_size
+
+    return splits

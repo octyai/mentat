@@ -2,6 +2,7 @@
 # Artifact registry: universal bundle schema, writer, and validator.
 
 from mentat.export.artifact_schema import ArtifactBundle, BundleType, REQUIRED_FILES
+from mentat.export.attention_export import export_attention_to_onnx
 from mentat.export.bundle import create_bundle
 from mentat.export.bundle_validator import BundleValidationError, validate_bundle
 from mentat.export.bundle_writer import BundleWriter
@@ -19,6 +20,7 @@ __all__ = [
     "create_bundle",
     "compare_feature_stats",
     "compute_feature_stats",
+    "export_attention_to_onnx",
     "export_feature_stats",
     "export_sklearn_to_onnx",
     "ModelDoc",

@@ -12,6 +12,7 @@ def test_bundle_type_values() -> None:
         "convexity", "feature_importance", "vol_transition", "cross_venue",
         "strategy_inference", "strategy_artifact", "polymarket_edge",
         "portfolio_allocation", "venue_edge", "ab_test", "kalshi_edge",
+        "ensemble", "walk_forward", "portfolio_backtest",
     }
     assert {bt.value for bt in BundleType} == expected
 

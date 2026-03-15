@@ -22,9 +22,10 @@ class BacktestConfig:
     taker_fee_bps: float = 10.0
     slippage_bps: float = 0.0
     size: float = 1.0  # Fixed size per trade (base units); used when position_size_mode == "fixed".
-    position_size_mode: Literal["fixed", "fixed_fraction", "kelly"] = "fixed"
+    position_size_mode: Literal["fixed", "fixed_fraction", "kelly", "regime_aware"] = "fixed"
     position_fraction: float = 0.1  # Fraction of current equity per trade when position_size_mode == "fixed_fraction".
     kelly_fraction: float = 0.5  # Fractional Kelly multiplier (0.5 = half Kelly)
+    regime_sizing_config: Optional[dict[str, Any]] = None  # Config for regime_aware position sizing
     latency_snapshots: int = 0  # When > 0, fill at this many snapshots after signal (same as Crank).
 
 

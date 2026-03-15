@@ -26,6 +26,9 @@ class BundleType(str, enum.Enum):
     VENUE_EDGE = "venue_edge"
     AB_TEST = "ab_test"
     KALSHI_EDGE = "kalshi_edge"
+    ENSEMBLE = "ensemble"
+    WALK_FORWARD = "walk_forward"
+    PORTFOLIO_BACKTEST = "portfolio_backtest"
 
 
 # Required files per bundle type (relative to bundle directory).
@@ -86,6 +89,15 @@ REQUIRED_FILES: dict[BundleType, list[str]] = {
     ],
     BundleType.KALSHI_EDGE: [
         "edge_summary.json",
+    ],
+    BundleType.ENSEMBLE: [
+        "ensemble_config.json",
+    ],
+    BundleType.WALK_FORWARD: [
+        "walk_forward_results.json",
+    ],
+    BundleType.PORTFOLIO_BACKTEST: [
+        "portfolio_results.json",
     ],
 }
 
