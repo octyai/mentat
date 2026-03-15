@@ -1,60 +1,69 @@
-# Run tests on push and pull_request; pipeline-on-fixture + validate_export for artifact contract.
+# CI: lint, type-check, test, pipeline-export validation.
 
-name: tests
+name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
   pull_request:
-    branches: [main, master]
+    branches: [main]
 
 jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.12", "3.14"]
     steps:
       - uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: uv sync --extra dev
       - name: Run tests
-        run: pytest tests/ -v --tb=short
+        run: uv run pytest tests/ -v --tb=short
+
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+      - name: Set up Python
+        run: uv python install 3.12
+      - name: Install dependencies
+        run: uv sync --extra dev
+      - name: Run mypy
+        run: uv run mypy src/mentat/api/
 
   pipeline-export:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
       - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+        run: uv python install 3.12
+      - name: Install dependencies
+        run: uv sync --extra dev
       - name: Create base fixture
-        run: python tests/fixtures/make_snapshot_fixture.py
+        run: uv run python tests/fixtures/make_snapshot_fixture.py
       - name: Create CI Parquet
-        run: python tests/fixtures/create_ci_parquet.py --output ci_data.parquet --rows 200
+        run: uv run python tests/fixtures/create_ci_parquet.py --output ci_data.parquet --rows 200
       - name: Run pipeline
         run: >
-          mentat --data ci_data.parquet --output ci_models --model-name ci_fixture
+          uv run mentat --data ci_data.parquet --output ci_models --model-name ci_fixture
           --min-train 30 --min-val 10 --min-test 10
       - name: Validate export
         run: >
-          python examples/validate_export.py
+          uv run python examples/validate_export.py
           --onnx ci_models/ci_fixture.onnx
           --feature-config ci_models/ci_fixture_feature_config.json
-      - name: Run parity script (Mentat backtest → JSON for Crank comparison)
+      - name: Run parity script
         run: >
-          python examples/backtest_parity_metrics.py
+          uv run python examples/backtest_parity_metrics.py
           --data ci_data.parquet
           --onnx ci_models/ci_fixture.onnx
           --feature-config ci_models/ci_fixture_feature_config.json
