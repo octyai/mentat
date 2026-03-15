@@ -295,7 +295,7 @@ Phase 7: 10 PRDs, 6 new source modules, 11 new API endpoints, 108 new tests — 
 
 ---
 
-## Phase 8: End-to-End Integration — Crank Consumption & Crank-Control UI (this repo — planned)
+## Phase 8: End-to-End Integration — Crank Consumption & Crank-Control UI (this repo — complete)
 
 PRDs under `docs/prds/`. Rollup: [PRDS-repo-rollup-phase8-260304.md](docs/prds/PRDS-repo-rollup-phase8-260304.md).
 
@@ -363,6 +363,307 @@ Wave 3:  070 Governance UI             [parallel]
 Wave 4:  068 Hot-Swap + Retrain       [depends on 067]
 
 Wave 5:  074 SSE UI                   [depends on 070-073]
+```
+
+---
+
+## Phase 9: Production Readiness — Resilience, Loop Closure, Test Coverage (cross-repo — complete, archived)
+
+PRDs archived to `docs/prds/archive/phase9/`. Crank-targeted PRDs archived with scope notes — re-audit against current Crank code if revisiting.
+
+Rollup: [PRDS-repo-rollup-phase9-260304.md](docs/prds/archive/phase9/PRDS-repo-rollup-phase9-260304.md).
+
+Phase 9: 12 PRDs across 7 tracks. Crank: 6 files modified (graceful shutdown, circuit breaker, heartbeat timeout, retry backoff, ONNX caching, classifier fallbacks). Crank-Control: 2 page rewrites + 10 new test files. Mentat: 0 code changes (stable API surface).
+
+### Track A — Crank Resilience (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [Graceful shutdown](docs/prds/archive/phase9/PRD-P0-PHASE-9-graceful-shutdown-coordination-260304.md) | M-PRD-075 — Replace `mem::forget(shutdown_tx)` with proper ctrl-c handler, await JoinHandles, 5s timeout |
+| [Poller circuit breaker](docs/prds/archive/phase9/PRD-P0-PHASE-9-promotion-poller-circuit-breaker-260304.md) | M-PRD-076 — Backoff + failure counter in promotion polling loop (5 failures → exponential backoff up to 5min) |
+| [SSE heartbeat timeout](docs/prds/archive/phase9/PRD-P0-PHASE-9-sse-heartbeat-timeout-260304.md) | M-PRD-077 — Track last-event timestamp, `tokio::select!` timeout → reconnect after 90s silence |
+
+### Track B — Crank Reliability (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [Client retry with backoff](docs/prds/archive/phase9/PRD-P0-PHASE-9-mentat-client-retry-backoff-260304.md) | M-PRD-078 — 3-attempt jittered exponential backoff, retry on 5xx/network, skip 4xx |
+| [ONNX session caching](docs/prds/archive/phase9/PRD-P0-PHASE-9-onnx-session-caching-260304.md) | M-PRD-079 — Static `OnceLock<Mutex<HashMap>>` session cache, invalidate on hot-swap |
+
+### Track C — Crank Loop Closure (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Kelly/CVaR trading loop wiring](docs/prds/archive/phase9/PRD-P1-PHASE-9-kelly-cvar-trading-loop-wiring-260304.md) | M-PRD-080 — Wire `check_kelly_cap` and `check_tail_risk_gate` into execution path |
+
+### Track D — Crank-Control Page Completion (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Events page](docs/prds/archive/phase9/PRD-P1-PHASE-9-events-page-implementation-260304.md) | M-PRD-081 — Live SSE event log using `streamManager.ts`, connection status, event badges |
+| [Exec-algos page](docs/prds/archive/phase9/PRD-P1-PHASE-9-exec-algos-page-implementation-260304.md) | M-PRD-082 — Interactive algorithm comparison UI with ranking and slice breakdown |
+
+### Track E — Crank-Control Test Coverage (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Page test coverage sprint](docs/prds/archive/phase9/PRD-P1-PHASE-9-page-test-coverage-sprint-260304.md) | M-PRD-083 — 10 new Vitest render test files for untested pages |
+
+### Track F — Crank Cleanup (P2)
+
+| PRD | Description |
+|-----|-------------|
+| [HMM/Bayesian fallbacks](docs/prds/archive/phase9/PRD-P2-PHASE-9-hmm-bayesian-classifier-fallbacks-260304.md) | M-PRD-084 — Replace `unimplemented!()` panics with graceful defaults returning empty classification |
+| [Feature flag cleanup](docs/prds/archive/phase9/PRD-P2-PHASE-9-feature-flag-cleanup-260304.md) | M-PRD-085 — Remove unused `integration-heavy = []` from Cargo.toml |
+
+### Track G — Crank-Control Cleanup (P2)
+
+| PRD | Description |
+|-----|-------------|
+| [Auth header TODO](docs/prds/archive/phase9/PRD-P2-PHASE-9-auth-header-todo-260304.md) | M-PRD-086 — Replace TODO in `copytradeProxy.ts` with documented placeholder |
+
+### Dependency graph (Phase 9)
+
+```
+Wave 1 (P0 — all independent, parallel):
+  075 Graceful Shutdown
+  076 Poller Circuit Breaker
+  077 SSE Heartbeat Timeout
+  078 Client Retry Backoff
+  079 ONNX Session Caching
+
+Wave 2 (P1 — after Wave 1):
+  080 Kelly/CVaR Wiring        [depends on 078 + 079]
+  081 Events Page               [independent]
+  082 Exec-Algos Page            [independent]
+
+Wave 3 (P1/P2 — after Wave 2):
+  083 Test Coverage Sprint      [after 081 + 082]
+  084 HMM/Bayesian Fallbacks   [independent]
+  085 Feature Flag Cleanup     [independent]
+  086 Auth Header TODO          [independent]
+```
+
+---
+
+## Phase 10: Hardening, Observability, Test Depth (cross-repo — complete, archived)
+
+PRDs archived to `docs/prds/archive/phase10/`. Crank-targeted PRDs archived with scope notes — re-audit against current Crank code if revisiting.
+
+Rollup: [PRDS-repo-rollup-phase10-260304.md](docs/prds/archive/phase10/PRDS-repo-rollup-phase10-260304.md).
+
+Phase 10: 10 PRDs across 5 tracks. Focus: correctness hazards, test depth, and operational readiness — the work that differentiates "works in dev" from "safe in prod."
+
+### Track A — Crank Safety Fixes (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [Critical safety fixes](docs/prds/archive/phase10/PRD-P0-PHASE-10-critical-safety-fixes-260304.md) | M-PRD-087 — SSE `.expect()` → `Result`, unsafe static counter → `AtomicU32`, `unreachable!()` → `Err` |
+| [Config validation](docs/prds/archive/phase10/PRD-P0-PHASE-10-config-validation-260304.md) | M-PRD-088 — `AppConfig::validate()` with bounds checks on 10+ numeric fields |
+| [Float sanitization](docs/prds/archive/phase10/PRD-P0-PHASE-10-float-sanitization-260304.md) | M-PRD-089 — `is_finite()` guards on all Mentat API response values before trading math |
+
+### Track B — Crank Configurability (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Configurable retry & circuit breaker](docs/prds/archive/phase10/PRD-P1-PHASE-10-configurable-retry-circuit-breaker-260304.md) | M-PRD-090 — Move hardcoded constants into `MlConfig` (retry max, backoff, CB thresholds) |
+| [Randomized jitter](docs/prds/archive/phase10/PRD-P1-PHASE-10-randomized-jitter-260304.md) | M-PRD-091 — Replace deterministic jitter with `rand::thread_rng()` to prevent thundering herd |
+
+### Track C — Crank Test Depth (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Resilience integration tests](docs/prds/archive/phase10/PRD-P1-PHASE-10-resilience-integration-tests-260304.md) | M-PRD-092 — Tests for retry, circuit breaker, SSE reconnect, ONNX cache, config validation |
+
+### Track D — Crank-Control Test Coverage (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Page test coverage Phase 2](docs/prds/archive/phase10/PRD-P1-PHASE-10-page-test-coverage-phase2-260304.md) | M-PRD-093 — 20+ new Vitest render tests for remaining untested pages |
+| [Hook test coverage](docs/prds/archive/phase10/PRD-P1-PHASE-10-hook-test-coverage-260304.md) | M-PRD-094 — Tests for 8 untested hooks (governance, config, security, quant) |
+
+### Track E — Mentat Operational Readiness (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Governance integration tests](docs/prds/archive/phase10/PRD-P1-PHASE-10-governance-integration-tests-260304.md) | M-PRD-095 — 4 integration tests: promotion→audit, lineage, model cards, event bridge |
+| [Dockerfile + health check hardening](docs/prds/archive/phase10/PRD-P1-PHASE-10-dockerfile-health-check-hardening-260304.md) | M-PRD-096 — Multi-stage Dockerfile; enhanced `/health` with DB + models + ONNX checks |
+
+### Dependency graph (Phase 10)
+
+```
+Wave 1 (P0 — all independent, parallel):
+  087 Critical Safety Fixes
+  088 Config Validation
+  089 Float Sanitization
+
+Wave 2 (P1 — after Wave 1):
+  090 Configurable Retry/CB       [depends on 087]
+  091 Randomized Jitter           [depends on 087]
+  092 Resilience Integration Tests [depends on 087 + 088 + 089]
+
+Wave 3 (P1 — independent of Crank waves):
+  093 CC Page Tests Phase 2       [independent]
+  094 CC Hook Tests               [independent]
+  095 Mentat Governance Tests     [independent]
+  096 Mentat Dockerfile + Health  [independent]
+```
+
+---
+
+## Phase 11: Error Handling Hardening, Type Safety, CI/CD (cross-repo — complete, archived)
+
+PRDs archived to `docs/prds/archive/phase11/`. Crank-targeted PRDs archived with scope notes — re-audit against current Crank code if revisiting.
+
+Rollup: [PRDS-repo-rollup-phase11-260304.md](docs/prds/archive/phase11/PRDS-repo-rollup-phase11-260304.md).
+
+Phase 11: 10 PRDs across 5 tracks. Focus: systematic error-handling improvement in Crank's critical paths, type safety in Mentat, CI/CD + test coverage in Crank-Control.
+
+### Track A — Crank Error Handling: Critical Path (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [Copytrade lock safety](docs/prds/archive/phase11/PRD-P0-PHASE-11-copytrade-lock-safety-260304.md) | M-PRD-097 — Replace `.expect("lock poisoned")` calls with graceful error propagation |
+| [Message bus panic elimination](docs/prds/archive/phase11/PRD-P0-PHASE-11-message-bus-panic-elimination-260304.md) | M-PRD-098 — Replace `panic!()` in message_bus.rs with `Result::Err` or logged fallback |
+| [Order book panic elimination](docs/prds/archive/phase11/PRD-P0-PHASE-11-order-book-panic-elimination-260304.md) | M-PRD-099 — Replace `panic!()` in order_book.rs + audit remaining panics across codebase |
+
+### Track B — Crank Error Handling: Config & Parsing (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [Config unwrap elimination](docs/prds/archive/phase11/PRD-P0-PHASE-11-config-unwrap-elimination-260304.md) | M-PRD-100 — Replace `.unwrap()` in config.rs with `?` operator + `anyhow::Context` |
+| [Top-20 unwrap hotspots](docs/prds/archive/phase11/PRD-P0-PHASE-11-top-20-unwrap-hotspots-260304.md) | M-PRD-101 — Systematic `.unwrap()` → `?` / `.unwrap_or_default()` for highest-risk sites |
+
+### Track C — Crank Error Handling: Expect Audit (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Expect-to-Result migration](docs/prds/archive/phase11/PRD-P1-PHASE-11-expect-to-result-migration-260304.md) | M-PRD-102 — Convert hot-path `.expect()` to `Result`; leave `.expect()` in startup code |
+
+### Track D — Mentat Type Safety (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Mypy type checking](docs/prds/archive/phase11/PRD-P1-PHASE-11-mypy-type-checking-260304.md) | M-PRD-103 — Strict mypy config, type annotations for `src/mentat/api/`, CI-ready invocation |
+| [Dead code cleanup](docs/prds/archive/phase11/PRD-P1-PHASE-11-dead-code-cleanup-260304.md) | M-PRD-104 — Remove empty `src/loaders/`, clean Dockerfile dev deps from prod stage |
+
+### Track E — Crank-Control CI/CD & Test Gaps (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Remaining test coverage](docs/prds/archive/phase11/PRD-P1-PHASE-11-remaining-test-coverage-260304.md) | M-PRD-105 — Tests for 4 untested hooks + 1 untested page |
+| [GitHub Actions CI pipeline](docs/prds/archive/phase11/PRD-P1-PHASE-11-github-actions-ci-pipeline-260304.md) | M-PRD-106 — `.github/workflows/ci.yml`: lint, type-check, test, build |
+
+### Dependency graph (Phase 11)
+
+```
+Wave 1 (P0 — all independent, parallel):
+  097 Copytrade Lock Safety
+  098 Message Bus Panic Elim
+  099 Order Book Panic Elim
+  100 Config Unwrap Elimination
+
+Wave 2 (P0-P1 — after Wave 1):
+  101 Top-20 Unwrap Hotspots    [after 100]
+  102 Expect-to-Result Migration [after 097]
+
+Wave 3 (P1 — independent of Crank waves):
+  103 Mentat Mypy               [independent]
+  104 Mentat Dead Code Cleanup  [independent]
+  105 CC Remaining Test Coverage [independent]
+  106 CC GitHub Actions CI       [independent]
+```
+
+---
+
+## Phase 12: Observability, Deployment, ML Research, Backtesting, Features (cross-repo — complete, archived)
+
+PRDs archived to `docs/prds/archive/phase12/`. All PRDM1s Complete. Code confirmed with 1113+ tests passing.
+
+Rollup: [PRDS-repo-rollup-phase12-260304.md](docs/prds/archive/phase12/PRDS-repo-rollup-phase12-260304.md).
+
+Phase 12: 14 PRDs across 5 tracks. 1113 tests passing. Observability (Prometheus + alerting), deployment infrastructure (K8s manifests, Helm chart, DB migrations), ML research (ensembles, temporal attention, online learning), advanced backtesting (walk-forward, regime-aware sizing, portfolio), and feature engineering (store, streaming, serving API).
+
+| PRD | Track | Priority | Status |
+|-----|-------|----------|--------|
+| M-PRD-107 Prometheus Metrics | A — Observability | P0 | Complete |
+| M-PRD-108 Alerting Pipeline | A — Observability | P0 | Complete |
+| M-PRD-109 K8s Manifests | B — Deployment | P0 | Complete |
+| M-PRD-110 Helm Chart | B — Deployment | P0 | Complete |
+| M-PRD-111 DB Migration Framework | B — Deployment | P1 | Complete |
+| M-PRD-112 Ensemble Methods | C — ML Research | P1 | Complete |
+| M-PRD-113 Temporal Attention | C — ML Research | P1 | Complete |
+| M-PRD-114 Online Learning | C — ML Research | P2 | Complete |
+| M-PRD-115 Walk-Forward | D — Backtesting | P0 | Complete |
+| M-PRD-116 Regime-Aware Sizing | D — Backtesting | P1 | Complete |
+| M-PRD-117 Portfolio Backtesting | D — Backtesting | P1 | Complete |
+| M-PRD-118 Feature Store | E — Features | P0 | Complete |
+| M-PRD-119 Streaming Computation | E — Features | P1 | Complete |
+| M-PRD-120 Feature Serving API | E — Features | P1 | Complete |
+
+### Track A — Observability (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [Prometheus Metrics](docs/prds/archive/phase12/) | M-PRD-107 — Instrument API endpoints, ML pipelines, drift detectors, and governance with Prometheus counters, histograms, gauges |
+| [Alerting Pipeline](docs/prds/archive/phase12/) | M-PRD-108 — Alert rules for latency, error rate, drift severity, model staleness; notification channel integration |
+
+### Track B — Deployment (P0-P1)
+
+| PRD | Description |
+|-----|-------------|
+| [K8s Manifests](docs/prds/archive/phase12/) | M-PRD-109 — Raw Kubernetes manifests (Deployment, Service, ConfigMap, Secret, PVC) under `deploy/k8s/` |
+| [Helm Chart](docs/prds/archive/phase12/) | M-PRD-110 — Full Helm chart at `deploy/helm/mentat/`: Deployment, Service, ConfigMap, Secret, PVC, HPA, PDB, ServiceMonitor, test pod |
+| [DB Migration Framework](docs/prds/archive/phase12/) | M-PRD-111 — Versioned schema migrations for SQLite databases (monitor, retraining, governance) with up/down support |
+
+### Track C — ML Research (P1-P2)
+
+| PRD | Description |
+|-----|-------------|
+| [Ensemble Methods](docs/prds/archive/phase12/) | M-PRD-112 — Stacking, blending, weighted ensemble of classifiers with cross-validated meta-learner |
+| [Temporal Attention](docs/prds/archive/phase12/) | M-PRD-113 — Attention-based sequence model for time-series features with positional encoding and ONNX export |
+| [Online Learning](docs/prds/archive/phase12/) | M-PRD-114 — Incremental model updates from streaming execution feedback without full retraining |
+
+### Track D — Backtesting (P0-P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Walk-Forward](docs/prds/archive/phase12/) | M-PRD-115 — Rolling train/test windows with anchored and expanding variants, OOS performance aggregation |
+| [Regime-Aware Sizing](docs/prds/archive/phase12/) | M-PRD-116 — Position sizing adapting to detected volatility regime (calm/transition/crisis) |
+| [Portfolio Backtesting](docs/prds/archive/phase12/) | M-PRD-117 — Multi-asset backtesting with correlation-aware allocation, rebalance triggers, portfolio metrics |
+
+### Track E — Features (P0-P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Feature Store](docs/prds/archive/phase12/) | M-PRD-118 — Offline feature registry with versioned schemas, point-in-time-correct joins, feature lineage |
+| [Streaming Computation](docs/prds/archive/phase12/) | M-PRD-119 — Real-time feature computation from event streams with windowed aggregations |
+| [Feature Serving API](docs/prds/archive/phase12/) | M-PRD-120 — Low-latency feature retrieval API with caching, batch support, freshness guarantees |
+
+### Dependency graph (Phase 12)
+
+```
+Wave 1 (P0 — all independent, parallel):
+  107 Prometheus Metrics
+  109 K8s Manifests
+  115 Walk-Forward
+  118 Feature Store
+
+Wave 2 (P0-P1 — after Wave 1):
+  108 Alerting Pipeline           [depends on 107]
+  110 Helm Chart                  [depends on 109]
+  111 DB Migration Framework      [independent]
+  112 Ensemble Methods            [independent]
+
+Wave 3 (P1 — after Wave 2):
+  113 Temporal Attention          [depends on 112]
+  116 Regime-Aware Sizing         [depends on 115]
+  117 Portfolio Backtesting       [depends on 115]
+  119 Streaming Computation       [depends on 118]
+
+Wave 4 (P1-P2 — after Wave 3):
+  114 Online Learning             [depends on 113]
+  120 Feature Serving API         [depends on 118 + 119]
 ```
 
 ---
