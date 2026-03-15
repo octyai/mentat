@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import contextvars
 import logging
+from typing import Any
 from uuid import uuid4
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
+from starlette.responses import Response
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +55,7 @@ class CorrelationIdMiddleware(BaseHTTPMiddleware):
     Sets X-Request-Id response header.
     """
 
-    async def dispatch(self, request: Request, call_next):  # type: ignore[override]
+    async def dispatch(self, request: Request, call_next: Any) -> Response:
         # Generate or extract request ID
         rid = request.headers.get("X-Request-Id", "").strip() or str(uuid4())
         request_id_var.set(rid)

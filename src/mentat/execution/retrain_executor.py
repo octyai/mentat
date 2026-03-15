@@ -276,6 +276,11 @@ class RetrainExecutor:
                 "model_id": model_id,
                 "validation_passed": True,
             })
+            try:
+                from mentat.api.prometheus import RETRAIN_CYCLES
+                RETRAIN_CYCLES.labels(status="completed").inc()
+            except Exception:
+                pass
             logger.info("retrain completed request=%s model=%s", request_id, model_id)
 
         except Exception as e:
@@ -286,6 +291,11 @@ class RetrainExecutor:
                 "model_id": model_id,
                 "error": str(e),
             })
+            try:
+                from mentat.api.prometheus import RETRAIN_CYCLES
+                RETRAIN_CYCLES.labels(status="failed").inc()
+            except Exception:
+                pass
             logger.exception("retrain failed request=%s: %s", request_id, e)
             if queue:
                 try:

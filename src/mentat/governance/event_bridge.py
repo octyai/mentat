@@ -32,6 +32,22 @@ EVENT_AUDIT_MAP: dict[EventType, tuple[str, str]] = {
     EventType.SCHEDULER_JOB_FAILED: ("scheduler", "job_failed"),
     EventType.SNAPSHOT_AGGREGATED: ("snapshot", "aggregated"),
     EventType.MODEL_EXPORTED: ("model", "exported"),
+    EventType.ONLINE_LEARNING_TRIGGERED: ("online_learning", "triggered"),
+    EventType.ONLINE_LEARNING_COMPLETED: ("online_learning", "completed"),
+    EventType.ONLINE_LEARNING_DRIFT_DETECTED: ("online_learning", "drift_detected"),
+    EventType.FEATURE_REGISTERED: ("feature", "registered"),
+    EventType.FEATURE_UPDATED: ("feature", "updated"),
+    EventType.FEATURE_DEPRECATED: ("feature", "deprecated"),
+    EventType.FEATURE_COMPUTED: ("feature", "computed"),
+    EventType.FEATURE_SLA_BREACH: ("feature", "sla_breach"),
+    # Crank-sourced events
+    EventType.CRANK_ORDER_FILL: ("order", "fill"),
+    EventType.CRANK_ORDER_REJECT: ("order", "reject"),
+    EventType.CRANK_REGIME_CHANGED: ("regime", "changed"),
+    EventType.CRANK_RISK_CHANGED: ("risk", "changed"),
+    EventType.CRANK_STRATEGY_EVENT: ("strategy", "event"),
+    EventType.CRANK_WALLET_INTEL: ("wallet_intel", "received"),
+    EventType.CRANK_MARKET_DISCOVERY: ("market", "discovered"),
 }
 
 

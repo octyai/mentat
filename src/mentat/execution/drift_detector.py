@@ -85,6 +85,13 @@ class LivePerformanceDriftDetector:
                     message=f"{consecutive_limit} consecutive losses detected",
                 ))
 
+        if alerts:
+            try:
+                from mentat.api.prometheus import DRIFT_ALERTS
+                DRIFT_ALERTS.labels(detector_type="live_performance").inc(len(alerts))
+            except Exception:
+                pass
+
         return alerts
 
 
@@ -116,6 +123,13 @@ class PredictionAccuracyDriftDetector:
                 severity="warning",
                 message=f"Prediction accuracy {accuracy:.1%} below threshold {min_accuracy:.1%} ({settled_count} settled)",
             ))
+
+        if alerts:
+            try:
+                from mentat.api.prometheus import DRIFT_ALERTS
+                DRIFT_ALERTS.labels(detector_type="prediction_accuracy").inc(len(alerts))
+            except Exception:
+                pass
 
         return alerts
 

@@ -55,9 +55,14 @@ async def _event_stream(
 
     sub = bus.subscribe(filter_types=filter_types)
     try:
+        from mentat.api.prometheus import ACTIVE_SSE_CONNECTIONS
+        ACTIVE_SSE_CONNECTIONS.inc()
+    except Exception:
+        pass
+    try:
         while True:
             # Use asyncio to poll the synchronous queue without blocking the event loop
-            event = await asyncio.to_thread(sub.get, timeout=KEEPALIVE_INTERVAL)
+            event = await asyncio.to_thread(sub.get, timeout=KEEPALIVE_INTERVAL)  # type: ignore[arg-type]
             if event is None:
                 if sub.closed:
                     break
@@ -66,6 +71,11 @@ async def _event_stream(
             else:
                 yield sse_format(event)
     finally:
+        try:
+            from mentat.api.prometheus import ACTIVE_SSE_CONNECTIONS
+            ACTIVE_SSE_CONNECTIONS.dec()
+        except Exception:
+            pass
         bus.unsubscribe(sub)
 
 

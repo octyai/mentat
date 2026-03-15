@@ -25,12 +25,20 @@ from uuid import uuid4
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from starlette.responses import StreamingResponse
+from starlette.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from mentat.api.lifespan import lifespan, register_shutdown
 from mentat.api.middleware import CorrelationIdMiddleware
+from mentat.api.prometheus import (
+    REGISTRY,
+    REQUEST_LATENCY,
+    REQUEST_COUNT,
+    ACTIVE_SSE_CONNECTIONS,
+    generate_latest,
+    CONTENT_TYPE_LATEST,
+)
 from mentat.backtest import run_backtest_onnx, run_monte_carlo
 from mentat.export.feature_stats import compare_feature_stats
 from mentat.export.validate_export import validate_onnx_feature_config
@@ -39,7 +47,6 @@ from mentat.tuning.search import TUNEABLE_PARAMS, run_grid_search, run_random_se
 
 logger = logging.getLogger(__name__)
 
-# Version for /api/health
 def _version() -> str:
     try:
         from importlib.metadata import version
@@ -159,7 +166,7 @@ _PIPELINE_CONFIG_FIELDS = {f.name for f in fields(PipelineConfig)}
 class MetricsMiddleware(BaseHTTPMiddleware):
     """Record request path, status, and duration for GET /api/metrics."""
 
-    async def dispatch(self, request, call_next):
+    async def dispatch(self, request: Request, call_next: Any) -> Response:
         start = time.monotonic()
         response = await call_next(request)
         path = request.url.path or "/"
@@ -170,6 +177,21 @@ class MetricsMiddleware(BaseHTTPMiddleware):
         _metrics_latencies.append(duration)
         if len(_metrics_latencies) > _MAX_LATENCIES:
             _metrics_latencies.pop(0)
+        return response
+
+
+class PrometheusMiddleware(BaseHTTPMiddleware):
+    """Record request metrics in Prometheus counters/histograms."""
+
+    async def dispatch(self, request: Request, call_next: Any) -> Response:
+        start = time.monotonic()
+        response = await call_next(request)
+        path = request.url.path or "/"
+        method = request.method
+        status = str(response.status_code)
+        duration = time.monotonic() - start
+        REQUEST_LATENCY.labels(method=method, path=path, status=status).observe(duration)
+        REQUEST_COUNT.labels(method=method, path=path, status=status).inc()
         return response
 
 
@@ -187,7 +209,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(MetricsMiddleware)
+app.add_middleware(PrometheusMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
+
+
+@app.get("/metrics", include_in_schema=False)
+def prometheus_metrics() -> Response:
+    """Prometheus scrape endpoint."""
+    body = generate_latest(REGISTRY)
+    return Response(content=body, media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/api")
@@ -231,6 +261,11 @@ def api_info() -> dict[str, Any]:
             "governance_lineage": "/api/governance/lineage/{model_id}",
             "governance_model_cards": "/api/governance/model-cards",
             "governance_promotion_decisions": "/api/governance/promotion-decisions",
+            "alerting_rules": "/api/alerting/rules",
+            "alerting_stats": "/api/alerting/stats",
+            "dragonfly_subscriber_status": "/api/dragonfly/subscriber/status",
+            "dragonfly_crank_state": "/api/dragonfly/state",
+            "migrations_status": "/api/migrations/status",
             "docs": "/docs",
             "openapi": "/openapi.json",
         },
@@ -261,7 +296,6 @@ def api_ml_info() -> dict[str, Any]:
 # --- Data: download latest historical (for Crank Control) ---
 
 def _data_scripts_dir() -> Path:
-    """Directory containing scripts (download_binance_historical.py, etc.). Resolved from MENTAT_BASE_DIR or cwd."""
     base = _base_dir() or Path.cwd()
     # Scripts may live at repo root (mentat/scripts/) or next to api (mentat/src/mentat/api/ -> ../../.. = mentat)
     for candidate in [base / "scripts", base, Path(__file__).resolve().parent.parent.parent / "scripts"]:
@@ -359,11 +393,50 @@ def health() -> dict[str, Any]:
         models_accessible = root.is_dir() or (not root.exists() and root.parent.exists())
     except OSError:
         models_accessible = False
+
+    checks: dict[str, Any] = {}
+
+    # Check 1: DB connectivity — attempt GovernanceDB in-memory initialisation
+    try:
+        from mentat.governance.db import GovernanceDB
+        _probe = GovernanceDB(":memory:")
+        _probe.close()
+        checks["db"] = {"status": "ok"}
+    except Exception as exc:
+        checks["db"] = {"status": "error", "detail": str(exc)}
+
+    # Check 2: Models directory — existence and model count (*.onnx files)
+    try:
+        if root.is_dir():
+            model_count = len(list(root.glob("*.onnx")))
+            checks["models"] = {"status": "ok", "count": model_count}
+        else:
+            checks["models"] = {"status": "ok", "count": 0}
+    except Exception as exc:
+        checks["models"] = {"status": "error", "detail": str(exc)}
+
+    # Check 3: ONNX runtime availability
+    try:
+        import onnxruntime as _ort
+        checks["onnx_runtime"] = {"status": "ok", "version": _ort.__version__}
+    except ImportError:
+        checks["onnx_runtime"] = {"status": "unavailable"}
+    except Exception as exc:
+        checks["onnx_runtime"] = {"status": "error", "detail": str(exc)}
+
+    # Overall status: degraded if any check has an error
+    overall = "ok"
+    for check in checks.values():
+        if check.get("status") == "error":
+            overall = "degraded"
+            break
+
     return {
-        "status": "ok",
+        "status": overall,
         "version": _version(),
         "models_dir": str(root),
         "models_dir_accessible": models_accessible,
+        "checks": checks,
     }
 
 
@@ -996,7 +1069,8 @@ def _compare_backtest_jobs_response(
     leaderboard: list[dict[str, Any]] = []
     for job in picked:
         jid = str(job.get("id", ""))
-        result = job.get("result") if isinstance(job.get("result"), dict) else {}
+        _raw = job.get("result")
+        result: dict[str, Any] = _raw if isinstance(_raw, dict) else {}
         entry: dict[str, Any] = {
             "id": jid,
             "status": job.get("status"),
@@ -1542,15 +1616,15 @@ def polymarket_portfolio_current() -> dict[str, Any]:
 _MONITOR_CONFIGS: dict[str, dict[str, Any]] = {}  # per-leader overrides
 
 
-def _get_monitor_db():
+def _get_monitor_db() -> Any:
     """Lazy-init monitor DB singleton."""
     if not hasattr(_get_monitor_db, "_instance"):
         import os
         from mentat.polymarket.monitor_db import MonitorDB
         db_path = os.environ.get("MENTAT_MONITOR_DB", "monitor.db")
-        _get_monitor_db._instance = MonitorDB(db_path)
-        register_shutdown(_get_monitor_db._instance.close)
-    return _get_monitor_db._instance
+        _get_monitor_db._instance = MonitorDB(db_path)  # type: ignore[attr-defined]
+        register_shutdown(_get_monitor_db._instance.close)  # type: ignore[attr-defined]
+    return _get_monitor_db._instance  # type: ignore[attr-defined]
 
 
 class MonitorConfigureRequest(BaseModel):
@@ -1651,7 +1725,7 @@ def list_ml_artifacts() -> list[dict[str, Any]]:
 # Strategy registry
 # ---------------------------------------------------------------------------
 
-def _get_strategy_registry():
+def _get_strategy_registry() -> Any:
     """Get a StrategyRegistry scanning the artifacts directory."""
     from mentat.inference.registry import StrategyRegistry
     reg = StrategyRegistry(_artifacts_dir())
@@ -1748,9 +1822,9 @@ def _get_execution_db() -> "Any":
     if not hasattr(_get_execution_db, "_instance"):
         db_path = os.environ.get("MENTAT_EXECUTION_DB", "execution.db")
         from mentat.execution.db import ExecutionDB
-        _get_execution_db._instance = ExecutionDB(db_path)
-        register_shutdown(_get_execution_db._instance.close)
-    return _get_execution_db._instance
+        _get_execution_db._instance = ExecutionDB(db_path)  # type: ignore[attr-defined]
+        register_shutdown(_get_execution_db._instance.close)  # type: ignore[attr-defined]
+    return _get_execution_db._instance  # type: ignore[attr-defined]
 
 
 def _get_retraining_queue() -> "Any":
@@ -1758,9 +1832,9 @@ def _get_retraining_queue() -> "Any":
     if not hasattr(_get_retraining_queue, "_instance"):
         db_path = os.environ.get("MENTAT_RETRAINING_DB", "retraining.db")
         from mentat.execution.retraining import RetrainingQueue
-        _get_retraining_queue._instance = RetrainingQueue(db_path)
-        register_shutdown(_get_retraining_queue._instance.close)
-    return _get_retraining_queue._instance
+        _get_retraining_queue._instance = RetrainingQueue(db_path)  # type: ignore[attr-defined]
+        register_shutdown(_get_retraining_queue._instance.close)  # type: ignore[attr-defined]
+    return _get_retraining_queue._instance  # type: ignore[attr-defined]
 
 
 def _get_ab_registry() -> "Any":
@@ -1768,8 +1842,8 @@ def _get_ab_registry() -> "Any":
     if not hasattr(_get_ab_registry, "_instance"):
         base = os.environ.get("MENTAT_AB_TESTS_DIR", "ab_tests")
         from mentat.inference.ab_registry import ABTestRegistry
-        _get_ab_registry._instance = ABTestRegistry(base)
-    return _get_ab_registry._instance
+        _get_ab_registry._instance = ABTestRegistry(Path(base))  # type: ignore[attr-defined]
+    return _get_ab_registry._instance  # type: ignore[attr-defined]
 
 
 # ---------------------------------------------------------------------------
@@ -1850,7 +1924,7 @@ def run_ab_test_endpoint(req: ABTestRequest) -> dict[str, Any]:
     except (json.JSONDecodeError, OSError) as e:
         raise HTTPException(status_code=500, detail=f"Failed to read feature configs: {e}")
 
-    def _make_onnx_predict(onnx_path: Path, fc_data: dict[str, Any]):
+    def _make_onnx_predict(onnx_path: Path, fc_data: dict[str, Any]) -> tuple[Any, list[str]]:
         """Return a predict function backed by an ONNX session."""
         try:
             import onnxruntime as rt
@@ -1861,7 +1935,7 @@ def run_ab_test_endpoint(req: ABTestRequest) -> dict[str, Any]:
         input_name = sess.get_inputs()[0].name
         feature_names: list[str] = fc_data.get("feature_names", [])
 
-        def predict(X):
+        def predict(X: Any) -> Any:
             X_arr = np.array(X, dtype=np.float32)
             out = sess.run(None, {input_name: X_arr})
             # Binary classifier: return probability of class 1
@@ -1981,7 +2055,7 @@ def build_kalshi_bundle_endpoint(req: KalshiBundleRequest) -> dict[str, Any]:
         tmp = tmp_ctx.__enter__()
         out_dir = Path(tmp) / "bundle"
     else:
-        out_dir = Path(req.output_dir).resolve()
+        out_dir = Path(req.output_dir or ".").resolve()
 
     try:
         build_kalshi_bundle(
@@ -2317,15 +2391,15 @@ def list_strategies_by_ab_role(
 # Volatility regime forecasting (Phase 5c — M10)
 # ---------------------------------------------------------------------------
 
-def _get_vol_forecast_service():
+def _get_vol_forecast_service() -> Any:
     """Lazy-init VolTransitionService singleton."""
     if not hasattr(_get_vol_forecast_service, "_instance"):
         from mentat.forecasting.vol_transition_service import VolTransitionService
         ttl = int(os.environ.get("MENTAT_VOL_FORECAST_TTL", "3600"))
-        _get_vol_forecast_service._instance = VolTransitionService(
+        _get_vol_forecast_service._instance = VolTransitionService(  # type: ignore[attr-defined]
             _artifacts_dir(), ttl_seconds=ttl,
         )
-    return _get_vol_forecast_service._instance
+    return _get_vol_forecast_service._instance  # type: ignore[attr-defined]
 
 
 class VolTransitionPredictRequest(BaseModel):
@@ -2861,8 +2935,8 @@ def _get_retention_manager() -> "Any":
     """Lazy-init RetentionManager singleton."""
     if not hasattr(_get_retention_manager, "_instance"):
         from mentat.api.retention import RetentionManager
-        _get_retention_manager._instance = RetentionManager()
-    return _get_retention_manager._instance
+        _get_retention_manager._instance = RetentionManager()  # type: ignore[attr-defined]
+    return _get_retention_manager._instance  # type: ignore[attr-defined]
 
 
 @app.get("/api/retention/policies")
@@ -2940,8 +3014,8 @@ def _get_scheduler() -> "Any":
         from mentat.api.scheduler import create_default_scheduler
         sched = create_default_scheduler()
         register_shutdown(sched.stop)
-        _get_scheduler._instance = sched
-    return _get_scheduler._instance
+        _get_scheduler._instance = sched  # type: ignore[attr-defined]
+    return _get_scheduler._instance  # type: ignore[attr-defined]
 
 
 @app.get("/api/scheduler/status")
@@ -2999,8 +3073,8 @@ def _get_snapshot_aggregator() -> "Any":
     """Lazy-init SnapshotAggregator singleton."""
     if not hasattr(_get_snapshot_aggregator, "_instance"):
         from mentat.execution.snapshot_aggregator import SnapshotAggregator
-        _get_snapshot_aggregator._instance = SnapshotAggregator()
-    return _get_snapshot_aggregator._instance
+        _get_snapshot_aggregator._instance = SnapshotAggregator()  # type: ignore[attr-defined]
+    return _get_snapshot_aggregator._instance  # type: ignore[attr-defined]
 
 
 @app.post("/api/snapshots/aggregate/{model_id}")
@@ -3053,16 +3127,16 @@ def _get_retrain_executor() -> "Any":
     """Lazy-init RetrainExecutor singleton."""
     if not hasattr(_get_retrain_executor, "_instance"):
         from mentat.execution.retrain_executor import RetrainExecutor
-        _get_retrain_executor._instance = RetrainExecutor()
-    return _get_retrain_executor._instance
+        _get_retrain_executor._instance = RetrainExecutor()  # type: ignore[attr-defined]
+    return _get_retrain_executor._instance  # type: ignore[attr-defined]
 
 
 def _get_model_promoter() -> "Any":
     """Lazy-init ModelPromoter singleton."""
     if not hasattr(_get_model_promoter, "_instance"):
         from mentat.execution.promoter import ModelPromoter
-        _get_model_promoter._instance = ModelPromoter()
-    return _get_model_promoter._instance
+        _get_model_promoter._instance = ModelPromoter()  # type: ignore[attr-defined]
+    return _get_model_promoter._instance  # type: ignore[attr-defined]
 
 
 class PromotionEvaluateRequest(BaseModel):
@@ -3455,3 +3529,550 @@ def governance_promotion_decision_get(decision_id: str) -> dict[str, Any]:
     if d is None:
         raise HTTPException(status_code=404, detail=f"Decision {decision_id} not found")
     return d
+
+
+# ── Database Migrations (M-PRD-111) ──
+
+@app.get("/api/migrations/status")
+def migrations_status() -> dict[str, Any]:
+    """Get migration status for all databases."""
+    from mentat.migrations.runner import get_all_runners
+    import sqlite3
+    statuses = {}
+    db_paths = {
+        "governance": os.environ.get("MENTAT_GOVERNANCE_DB_PATH", "governance.db"),
+        "execution": os.environ.get("MENTAT_EXECUTION_DB_PATH", "execution.db"),
+        "retraining": os.environ.get("MENTAT_RETRAINING_DB_PATH", "retraining.db"),
+        "monitor": os.environ.get("MENTAT_MONITOR_DB_PATH", "monitor.db"),
+    }
+    runners = get_all_runners()
+    for name, runner in runners.items():
+        try:
+            db_path = db_paths.get(name, f"{name}.db")
+            conn = sqlite3.connect(db_path)
+            conn.row_factory = sqlite3.Row
+            statuses[name] = runner.get_status(conn)
+            conn.close()
+        except Exception as e:
+            statuses[name] = {"error": str(e)}
+    return {"databases": statuses}
+
+# ── Alerting Pipeline (M-PRD-108) ──
+
+def _get_alerting_pipeline():
+    """Lazy-init singleton for alerting pipeline."""
+    if not hasattr(_get_alerting_pipeline, "_instance"):
+        _get_alerting_pipeline._instance = None
+    return _get_alerting_pipeline._instance
+
+def _init_alerting_pipeline():
+    """Initialize and start alerting if enabled."""
+    import os
+    enabled = os.environ.get("MENTAT_ALERTING_ENABLED", "").lower() in ("1", "true", "yes")
+    if not enabled:
+        return None
+    from mentat.alerting.pipeline import AlertingPipeline
+    pipeline = AlertingPipeline()
+    pipeline.start()
+    _get_alerting_pipeline._instance = pipeline
+    register_shutdown(pipeline.stop)
+    return pipeline
+
+
+@app.get("/api/alerting/rules")
+def alerting_list_rules() -> dict[str, Any]:
+    """List all alert rules."""
+    pipeline = _get_alerting_pipeline()
+    if pipeline is None:
+        return {"rules": [], "enabled": False}
+    return {"rules": pipeline.list_rules(), "enabled": True}
+
+
+@app.post("/api/alerting/rules")
+def alerting_add_rule(body: dict[str, Any]) -> dict[str, Any]:
+    """Add or update an alert rule."""
+    pipeline = _get_alerting_pipeline()
+    if pipeline is None:
+        raise HTTPException(status_code=503, detail="Alerting not enabled (set MENTAT_ALERTING_ENABLED=true)")
+    from mentat.alerting.rules import AlertRule, AlertDestination
+    dests = []
+    for d in body.get("destinations", []):
+        dests.append(AlertDestination(
+            destination_type=d.get("destination_type", "webhook"),
+            url=d.get("url", ""),
+            headers=d.get("headers", {}),
+        ))
+    rule = AlertRule(
+        rule_id=body.get("rule_id", ""),
+        name=body.get("name", ""),
+        event_type_pattern=body.get("event_type_pattern", "*"),
+        severity_min=body.get("severity_min", "warning"),
+        cooldown_seconds=body.get("cooldown_seconds", 300),
+        destinations=dests,
+        enabled=body.get("enabled", True),
+    )
+    if not rule.rule_id:
+        from uuid import uuid4
+        rule.rule_id = str(uuid4())
+    pipeline.add_rule(rule)
+    return {"rule_id": rule.rule_id, "status": "added"}
+
+
+@app.delete("/api/alerting/rules/{rule_id}")
+def alerting_delete_rule(rule_id: str) -> dict[str, Any]:
+    """Delete an alert rule."""
+    pipeline = _get_alerting_pipeline()
+    if pipeline is None:
+        raise HTTPException(status_code=503, detail="Alerting not enabled")
+    removed = pipeline.remove_rule(rule_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"Rule {rule_id} not found")
+    return {"rule_id": rule_id, "status": "removed"}
+
+
+@app.post("/api/alerting/test")
+def alerting_test(body: dict[str, Any]) -> dict[str, Any]:
+    """Test alert dispatch by publishing a test event."""
+    from mentat.api.event_bus import get_event_bus, EventType
+    bus = get_event_bus()
+    if bus is None:
+        raise HTTPException(status_code=503, detail="Event bus not initialized")
+    event_type = body.get("event_type", "drift.alert")
+    payload = body.get("payload", {"test": True, "severity": "warning"})
+    try:
+        bus.publish(EventType(event_type), payload)
+        return {"status": "published", "event_type": event_type}
+    except ValueError:
+        return {"status": "published_raw", "event_type": event_type, "note": "Unknown event type; no bus delivery"}
+
+
+@app.get("/api/alerting/stats")
+def alerting_stats() -> dict[str, Any]:
+    """Get alerting pipeline statistics."""
+    pipeline = _get_alerting_pipeline()
+    if pipeline is None:
+        return {"enabled": False, "running": False}
+    stats = pipeline.get_stats()
+    stats["enabled"] = True
+    return stats
+
+
+# ---------------------------------------------------------------------------
+# Dragonfly subscriber status (M-PRD-118)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/dragonfly/subscriber/status")
+def dragonfly_subscriber_status() -> dict[str, Any]:
+    """Get Dragonfly subscriber stats, per-channel counts, and running state."""
+    try:
+        from mentat.api.dragonfly_subscriber import get_dragonfly_subscriber
+        subscriber = get_dragonfly_subscriber()
+        if subscriber is None:
+            return {"enabled": False, "running": False}
+        stats = subscriber.get_stats()
+        stats["enabled"] = True
+        return stats
+    except ImportError:
+        return {"enabled": False, "running": False, "error": "redis not installed"}
+
+
+@app.get("/api/dragonfly/state")
+def dragonfly_crank_state() -> dict[str, Any]:
+    """Get current CrankStateCache snapshot (regime, risk, markets, etc.)."""
+    try:
+        from mentat.api.dragonfly_subscriber import get_crank_state_cache
+        cache = get_crank_state_cache()
+        if cache is None:
+            return {"available": False}
+        result = cache.to_dict()
+        result["available"] = True
+        return result
+    except ImportError:
+        return {"available": False, "error": "redis not installed"}
+
+
+# ── Regime-Aware Position Sizing (M-PRD-116) ──
+
+@app.post("/api/backtest/regime-sizing")
+def backtest_regime_sizing(body: dict[str, Any]) -> dict[str, Any]:
+    """Analyze regime-aware position sizing for a set of trades."""
+    from mentat.backtest.regime_sizing import RegimePositionSizer, RegimeSizingConfig
+
+    config_data = body.get("config", {})
+    config = RegimeSizingConfig(
+        regime_multipliers=config_data.get("regime_multipliers", RegimeSizingConfig().regime_multipliers),
+        drawdown_threshold_pct=config_data.get("drawdown_threshold_pct", 10.0),
+        drawdown_max_pct=config_data.get("drawdown_max_pct", 25.0),
+        use_per_regime_kelly=config_data.get("use_per_regime_kelly", False),
+        kelly_fraction=config_data.get("kelly_fraction", 0.5),
+        use_vol_forecast=config_data.get("use_vol_forecast", False),
+    )
+
+    sizer = RegimePositionSizer(config)
+
+    # Simulate sizing on provided trades
+    trades = body.get("trades", [])
+    results = []
+    equity = body.get("starting_equity", 100000.0)
+
+    for trade in trades:
+        regime = trade.get("regime", "normal")
+        base_size = trade.get("base_size", 1.0)
+        fill_price = trade.get("fill_price", 1.0)
+        pnl = trade.get("pnl", 0.0)
+
+        adjusted_size = sizer.compute_size(base_size, regime, equity, fill_price)
+        results.append({
+            "regime": regime,
+            "base_size": base_size,
+            "adjusted_size": round(adjusted_size, 6),
+            "equity_before": round(equity, 2),
+        })
+
+        sizer.record_trade(regime, pnl)
+        equity += pnl
+
+    # Update Kelly
+    per_regime_kelly = sizer.update_per_regime_kelly()
+
+    return {
+        "results": results,
+        "final_equity": round(equity, 2),
+        "sizing_summary": sizer.get_sizing_summary(),
+        "per_regime_kelly": per_regime_kelly,
+    }
+
+
+# ── Feature Store (M-PRD-118) ──
+
+def _get_feature_store_db():
+    """Lazy-init singleton for feature store DB."""
+    if not hasattr(_get_feature_store_db, "_instance"):
+        from mentat.feature_store.db import FeatureStoreDB
+        _get_feature_store_db._instance = FeatureStoreDB()
+    return _get_feature_store_db._instance
+
+
+def _get_feature_registry():
+    """Lazy-init singleton for feature registry."""
+    if not hasattr(_get_feature_registry, "_instance"):
+        from mentat.feature_store.registry import FeatureRegistry
+        _get_feature_registry._instance = FeatureRegistry(_get_feature_store_db())
+    return _get_feature_registry._instance
+
+
+@app.get("/api/features/registry")
+def features_registry_list(
+    status: str | None = Query(None),
+    limit: int = Query(1000, ge=1, le=10000),
+) -> dict[str, Any]:
+    """List registered features."""
+    registry = _get_feature_registry()
+    features = registry.list_features(status=status, limit=limit)
+    return {"features": features, "count": len(features)}
+
+
+@app.post("/api/features/registry")
+def features_registry_register(body: dict[str, Any]) -> dict[str, Any]:
+    """Register a new feature."""
+    registry = _get_feature_registry()
+    name = body.get("name", "")
+    if not name:
+        raise HTTPException(status_code=400, detail="name required")
+    result = registry.register_feature(
+        name=name,
+        description=body.get("description", ""),
+        data_type=body.get("data_type", "float64"),
+        source=body.get("source", ""),
+        metadata=body.get("metadata"),
+    )
+    return result
+
+
+@app.get("/api/features/registry/{name}")
+def features_registry_get(name: str) -> dict[str, Any]:
+    """Get a feature definition by name."""
+    registry = _get_feature_registry()
+    feat = registry.get_feature(name)
+    if feat is None:
+        raise HTTPException(status_code=404, detail=f"Feature '{name}' not found")
+    return feat
+
+
+@app.post("/api/features/registry/seed")
+def features_registry_seed() -> dict[str, Any]:
+    """Seed default features from FEATURE_NAMES."""
+    registry = _get_feature_registry()
+    count = registry.seed_defaults()
+    return {"seeded": count}
+
+
+@app.get("/api/features/sets")
+def features_sets_list() -> dict[str, Any]:
+    """List feature sets."""
+    registry = _get_feature_registry()
+    sets = registry.list_feature_sets()
+    return {"feature_sets": sets, "count": len(sets)}
+
+
+@app.post("/api/features/sets")
+def features_sets_create(body: dict[str, Any]) -> dict[str, Any]:
+    """Create a feature set."""
+    registry = _get_feature_registry()
+    name = body.get("name", "")
+    if not name:
+        raise HTTPException(status_code=400, detail="name required")
+    result = registry.create_feature_set(
+        name=name,
+        feature_names=body.get("feature_names", []),
+        description=body.get("description", ""),
+    )
+    return result
+
+
+@app.post("/api/features/values")
+def features_values_store(body: dict[str, Any]) -> dict[str, Any]:
+    """Store feature values."""
+    db = _get_feature_store_db()
+    from mentat.feature_store.retrieval import FeatureRetrieval
+    retrieval = FeatureRetrieval(db)
+
+    feature_id = body.get("feature_id", "")
+    entity_id = body.get("entity_id", "")
+    values = body.get("values", [])  # list of [timestamp_ms, value]
+
+    if not feature_id or not entity_id or not values:
+        raise HTTPException(status_code=400, detail="feature_id, entity_id, and values required")
+
+    count = retrieval.store_values(feature_id, entity_id, [(v[0], v[1]) for v in values])
+    return {"stored": count}
+
+
+@app.get("/api/features/values")
+def features_values_query(
+    entity_id: str = Query(...),
+    feature_names: str = Query(""),
+    as_of_ms: int | None = Query(None),
+    start_ms: int | None = Query(None),
+    end_ms: int | None = Query(None),
+) -> dict[str, Any]:
+    """Query feature values (point-in-time or range)."""
+    db = _get_feature_store_db()
+    from mentat.feature_store.retrieval import FeatureRetrieval
+    retrieval = FeatureRetrieval(db)
+
+    names = [n.strip() for n in feature_names.split(",") if n.strip()]
+
+    if as_of_ms is not None:
+        result = retrieval.get_point_in_time(entity_id, names, as_of_ms)
+        return {"entity_id": entity_id, "as_of_ms": as_of_ms, "values": result}
+    elif start_ms is not None and end_ms is not None:
+        result = retrieval.get_range(entity_id, names, start_ms, end_ms)
+        return {"entity_id": entity_id, "values": result}
+    else:
+        raise HTTPException(status_code=400, detail="Provide as_of_ms or start_ms+end_ms")
+
+# ── Walk-Forward Optimization (M-PRD-115) ──
+
+@app.post("/api/backtest/walk-forward")
+def backtest_walk_forward(body: dict[str, Any]) -> dict[str, Any]:
+    """Run walk-forward optimization."""
+    from mentat.backtest.walk_forward import run_walk_forward, WalkForwardConfig
+
+    data_path = body.get("data_path")
+    if not data_path:
+        raise HTTPException(status_code=400, detail="data_path required")
+
+    config_data = body.get("config", {})
+    feature_names_param = body.get("feature_names")
+
+    config = WalkForwardConfig(
+        n_windows=config_data.get("n_windows", 5),
+        window_mode=config_data.get("window_mode", "anchored"),
+        train_ratio=config_data.get("train_ratio", 0.7),
+        param_grid=config_data.get("param_grid", {}),
+        scoring_metric=config_data.get("scoring_metric", "sharpe_ratio"),
+        estimator=config_data.get("estimator", "logistic"),
+    )
+
+    # Load data
+    base = _base_dir()
+    path = _resolve_path(data_path, base)
+
+    try:
+        df = pd.read_parquet(str(path))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to load data: {e}")
+
+    # Resolve feature names
+    if feature_names_param:
+        fnames = feature_names_param
+    else:
+        from mentat.features.pipeline import resolve_feature_names
+        fnames = resolve_feature_names(df)
+
+    # Compute features if needed
+    missing = [f for f in fnames if f not in df.columns]
+    if missing:
+        from mentat.features.pipeline import compute_features_batch
+        df = compute_features_batch(df)
+
+    # Compute labels if needed
+    if "label" not in df.columns:
+        from mentat.labeling import compute_forward_returns, label_direction
+        df = compute_forward_returns(df)
+        df = label_direction(df)
+
+    result = run_walk_forward(df, fnames, config)
+    return result
+
+
+# ── Portfolio-Level Backtesting (M-PRD-117) ──
+
+@app.post("/api/backtest/portfolio")
+def backtest_portfolio(body: dict[str, Any]) -> dict[str, Any]:
+    """Run portfolio-level backtest across multiple strategies."""
+    from mentat.backtest.portfolio import run_portfolio_backtest, PortfolioBacktestConfig
+
+    config_data = body.get("config", {})
+    config = PortfolioBacktestConfig(
+        allocation_method=config_data.get("allocation_method", "equal_weight"),
+        rebalance_frequency=config_data.get("rebalance_frequency", 20),
+        starting_equity=config_data.get("starting_equity", 100000.0),
+        correlation_lookback=config_data.get("correlation_lookback", 60),
+    )
+
+    strategy_results = body.get("strategy_results", [])
+    if not strategy_results:
+        raise HTTPException(status_code=400, detail="strategy_results required")
+
+    result = run_portfolio_backtest(strategy_results, config)
+    return result
+
+
+# ── Streaming Feature Computation (M-PRD-119) ──
+
+def _get_streaming_engine():
+    """Lazy-init singleton for streaming feature engine."""
+    if not hasattr(_get_streaming_engine, "_instance"):
+        from mentat.feature_store.streaming import MultiEntityFeatureEngine
+        _get_streaming_engine._instance = MultiEntityFeatureEngine()
+    return _get_streaming_engine._instance
+
+
+@app.post("/api/features/ingest")
+def features_ingest(body: dict[str, Any]) -> dict[str, Any]:
+    """Ingest a market snapshot and compute features."""
+    engine = _get_streaming_engine()
+    entity_id = body.get("entity_id", "")
+    snapshot = body.get("snapshot", {})
+    if not entity_id:
+        raise HTTPException(status_code=400, detail="entity_id required")
+    features = engine.ingest(entity_id, snapshot)
+    return {
+        "entity_id": entity_id,
+        "features": features,
+        "computed": features is not None,
+    }
+
+
+@app.get("/api/features/engine/status")
+def features_engine_status() -> dict[str, Any]:
+    """Get streaming feature engine status."""
+    engine = _get_streaming_engine()
+    return engine.get_status()
+
+
+# ── Feature Serving API (M-PRD-120) ──
+
+def _get_feature_cache():
+    if not hasattr(_get_feature_cache, "_instance"):
+        from mentat.feature_store.cache import FeatureCache
+        _get_feature_cache._instance = FeatureCache(max_size=10000, ttl_seconds=1.0)
+    return _get_feature_cache._instance
+
+
+def _get_serving_metrics():
+    if not hasattr(_get_serving_metrics, "_instance"):
+        from mentat.feature_store.serving import ServingMetrics
+        _get_serving_metrics._instance = ServingMetrics()
+    return _get_serving_metrics._instance
+
+
+@app.get("/api/features/latest/{entity_id}")
+def features_latest(
+    entity_id: str,
+    model_name: str | None = Query(None),
+) -> dict[str, Any]:
+    """Get latest features for an entity. Cache -> streaming engine -> DB fallback."""
+    start = time.monotonic()
+    cache = _get_feature_cache()
+    metrics = _get_serving_metrics()
+
+    cache_key = f"latest:{entity_id}"
+    cached = cache.get(cache_key)
+    if cached is not None:
+        latency_ms = (time.monotonic() - start) * 1000
+        metrics.record_request(latency_ms, cache_hit=True, contract_valid=True)
+        return {"entity_id": entity_id, "features": cached, "source": "cache"}
+
+    # Try streaming engine
+    features = None
+    try:
+        engine = _get_streaming_engine()
+        eng = engine.get_engine(entity_id)
+        if eng.get_buffer_size(entity_id) > 0:
+            features = eng._compute_features(entity_id)
+    except Exception:
+        pass
+
+    source = "streaming" if features else "none"
+
+    if features:
+        cache.put(cache_key, features)
+
+    latency_ms = (time.monotonic() - start) * 1000
+    metrics.record_request(latency_ms, cache_hit=False, contract_valid=True)
+
+    return {
+        "entity_id": entity_id,
+        "features": features,
+        "source": source,
+    }
+
+
+@app.get("/api/features/historical")
+def features_historical(
+    entity_id: str = Query(...),
+    feature_names: str = Query(""),
+    as_of_ms: int | None = Query(None),
+    start_ms: int | None = Query(None),
+    end_ms: int | None = Query(None),
+) -> dict[str, Any]:
+    """Get historical features (point-in-time or range)."""
+    db = _get_feature_store_db()
+    from mentat.feature_store.retrieval import FeatureRetrieval
+    retrieval = FeatureRetrieval(db)
+
+    names = [n.strip() for n in feature_names.split(",") if n.strip()]
+
+    if as_of_ms is not None:
+        result = retrieval.get_point_in_time(entity_id, names, as_of_ms)
+        return {"entity_id": entity_id, "as_of_ms": as_of_ms, "values": result, "mode": "point_in_time"}
+    elif start_ms is not None and end_ms is not None:
+        result = retrieval.get_range(entity_id, names, start_ms, end_ms)
+        return {"entity_id": entity_id, "values": result, "mode": "range"}
+    else:
+        raise HTTPException(status_code=400, detail="Provide as_of_ms or start_ms+end_ms")
+
+
+@app.get("/api/features/serving/metrics")
+def features_serving_metrics() -> dict[str, Any]:
+    """Get feature serving performance metrics."""
+    metrics = _get_serving_metrics()
+    cache = _get_feature_cache()
+    return {
+        "serving": metrics.get_metrics(),
+        "cache": cache.stats,
+    }

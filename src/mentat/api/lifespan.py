@@ -42,6 +42,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except (OSError, ValueError):
         pass  # Not main thread or unsupported
 
+    # Initialize Dragonfly bridge for event bus dual-write (optional)
+    try:
+        from mentat.api.dragonfly import init_dragonfly_bridge, reset_dragonfly_bridge
+        init_dragonfly_bridge()
+        _shutdown_callbacks.append(reset_dragonfly_bridge)
+    except ImportError:
+        pass  # redis not installed — bridge disabled
+
+    # Initialize Dragonfly subscriber for Crank → Mentat events (optional)
+    try:
+        from mentat.api.dragonfly_subscriber import (
+            init_dragonfly_subscriber,
+            reset_dragonfly_subscriber,
+        )
+        subscriber = init_dragonfly_subscriber()
+        if subscriber is not None:
+            subscriber.bootstrap_snapshots()
+            subscriber.start()
+            _shutdown_callbacks.append(reset_dragonfly_subscriber)
+    except ImportError:
+        pass  # redis not installed — subscriber disabled
+
     yield  # App runs here
 
     # Shutdown: close all registered resources

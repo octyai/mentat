@@ -138,6 +138,12 @@ class MentatScheduler:
                 job.last_duration_ms = round(duration, 2)
                 job.run_count += 1
             _try_emit("scheduler.job_completed", {"job_id": job.job_id, "duration_ms": round(duration, 2)})
+            try:
+                from mentat.api.prometheus import SCHEDULER_JOB_DURATION, SCHEDULER_JOB_TOTAL
+                SCHEDULER_JOB_DURATION.labels(job_id=job.job_id).observe(duration / 1000.0)
+                SCHEDULER_JOB_TOTAL.labels(job_id=job.job_id, status="ok").inc()
+            except Exception:
+                pass
             logger.debug("scheduler job %s completed in %.1fms", job.job_id, duration)
         except Exception as e:
             duration = (time.monotonic() - start) * 1000
@@ -148,6 +154,12 @@ class MentatScheduler:
                 job.last_duration_ms = round(duration, 2)
                 job.run_count += 1
             _try_emit("scheduler.job_failed", {"job_id": job.job_id, "error": str(e), "duration_ms": round(duration, 2)})
+            try:
+                from mentat.api.prometheus import SCHEDULER_JOB_DURATION, SCHEDULER_JOB_TOTAL
+                SCHEDULER_JOB_DURATION.labels(job_id=job.job_id).observe(duration / 1000.0)
+                SCHEDULER_JOB_TOTAL.labels(job_id=job.job_id, status="error").inc()
+            except Exception:
+                pass
             logger.warning("scheduler job %s failed: %s", job.job_id, e)
 
     def stop(self) -> None:

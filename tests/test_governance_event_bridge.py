@@ -123,5 +123,5 @@ def test_bridge_handles_all_event_types() -> None:
     time.sleep(1.0)
     bridge.stop()
 
-    entries = svc.query_audit_log(limit=20)
+    entries = svc.query_audit_log(limit=100)
     assert len(entries) == len(EventType)

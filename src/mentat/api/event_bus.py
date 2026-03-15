@@ -34,6 +34,23 @@ class EventType(str, Enum):
     SCHEDULER_JOB_FAILED = "scheduler.job_failed"
     SNAPSHOT_AGGREGATED = "snapshot.aggregated"
     MODEL_EXPORTED = "model.exported"
+    ONLINE_LEARNING_TRIGGERED = "online_learning.triggered"
+    ONLINE_LEARNING_COMPLETED = "online_learning.completed"
+    ONLINE_LEARNING_DRIFT_DETECTED = "online_learning.drift_detected"
+    FEATURE_REGISTERED = "feature.registered"
+    FEATURE_UPDATED = "feature.updated"
+    FEATURE_DEPRECATED = "feature.deprecated"
+    FEATURE_COMPUTED = "feature.computed"
+    FEATURE_SLA_BREACH = "feature.sla_breach"
+
+    # Crank-sourced events (received via Dragonfly subscription)
+    CRANK_ORDER_FILL = "crank.order_fill"
+    CRANK_ORDER_REJECT = "crank.order_reject"
+    CRANK_REGIME_CHANGED = "crank.regime_changed"
+    CRANK_RISK_CHANGED = "crank.risk_changed"
+    CRANK_STRATEGY_EVENT = "crank.strategy_event"
+    CRANK_WALLET_INTEL = "crank.wallet_intel"
+    CRANK_MARKET_DISCOVERY = "crank.market_discovery"
 
 
 @dataclass
@@ -131,8 +148,21 @@ class EventBus:
         with self._lock:
             self._history.append(event)
             subs = list(self._subscribers.values())
+        try:
+            from mentat.api.prometheus import EVENT_BUS_PUBLISHED
+            EVENT_BUS_PUBLISHED.labels(event_type=event.event_type.value).inc()
+        except Exception:
+            pass
         for sub in subs:
             sub.put(event)
+        # Dual-write to Dragonfly if bridge is configured
+        try:
+            from mentat.api.dragonfly import get_dragonfly_bridge
+            bridge = get_dragonfly_bridge()
+            if bridge is not None:
+                bridge.publish_event(event)
+        except Exception:
+            pass  # Never block on Dragonfly failures
         return event
 
     def subscribe(
@@ -145,6 +175,11 @@ class EventBus:
         sub = EventSubscription(sub_id=sub_id, filter_types=filter_types, maxsize=maxsize)
         with self._lock:
             self._subscribers[sub_id] = sub
+        try:
+            from mentat.api.prometheus import EVENT_BUS_SUBSCRIBERS
+            EVENT_BUS_SUBSCRIBERS.inc()
+        except Exception:
+            pass
         return sub
 
     def unsubscribe(self, sub: EventSubscription) -> None:
@@ -152,6 +187,11 @@ class EventBus:
         sub.close()
         with self._lock:
             self._subscribers.pop(sub.sub_id, None)
+        try:
+            from mentat.api.prometheus import EVENT_BUS_SUBSCRIBERS
+            EVENT_BUS_SUBSCRIBERS.dec()
+        except Exception:
+            pass
 
     def get_history(
         self,
