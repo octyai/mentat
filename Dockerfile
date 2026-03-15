@@ -19,8 +19,12 @@ COPY src/ src/
 # Install the package (production only — no dev/test dependencies)
 RUN uv sync --no-dev --frozen
 
-# Create models directory
-RUN mkdir -p models
+# Create data directories with correct ownership
+RUN mkdir -p models /data && \
+    groupadd -r mentat && useradd -r -g mentat -u 1000 mentat && \
+    chown -R mentat:mentat /app /data
+
+USER mentat
 
 EXPOSE 8000
 

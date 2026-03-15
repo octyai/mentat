@@ -7,6 +7,7 @@ metadata:
 data:
   MENTAT_MODELS_DIR: "/data/models"
   MENTAT_BASE_DIR: "/app"
+  # IMPORTANT: Override in production with your actual Crank Control origin(s)
   MENTAT_CORS_ORIGINS: "http://localhost:3000"
   MENTAT_GOVERNANCE_DB_PATH: "/data/governance.db"
   MENTAT_EXECUTION_DB_PATH: "/data/execution.db"

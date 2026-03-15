@@ -18,6 +18,13 @@ def _make_bridge() -> tuple[GovernanceEventBridge, EventBus, GovernanceService]:
     return bridge, bus, svc
 
 
+def _wait_processed(bridge: GovernanceEventBridge, count: int, timeout: float = 5.0) -> None:
+    """Wait until bridge.processed_count reaches count, or timeout."""
+    deadline = time.monotonic() + timeout
+    while bridge.processed_count < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
 # ---------------------------------------------------------------------------
 # Event mapping
 # ---------------------------------------------------------------------------
@@ -38,7 +45,7 @@ def test_bridge_writes_audit_entries() -> None:
     bridge.start()
     bus.publish(EventType.DRIFT_ALERT, {"model_id": "m1", "severity": "critical"})
     bus.publish(EventType.PROMOTION_DECIDED, {"decision_id": "d1", "action": "promoted"})
-    time.sleep(0.5)
+    _wait_processed(bridge, 2)
     bridge.stop()
 
     entries = svc.query_audit_log()
@@ -52,7 +59,7 @@ def test_bridge_extracts_entity_id() -> None:
     bridge, bus, svc = _make_bridge()
     bridge.start()
     bus.publish(EventType.TRADE_INGESTED, {"trade_id": "t99"})
-    time.sleep(0.5)
+    _wait_processed(bridge, 1)
     bridge.stop()
 
     entries = svc.query_audit_log()
@@ -64,7 +71,7 @@ def test_bridge_maps_entity_type_and_action() -> None:
     bridge, bus, svc = _make_bridge()
     bridge.start()
     bus.publish(EventType.RETRAIN_COMPLETED, {"request_id": "r1", "model_id": "m1"})
-    time.sleep(0.5)
+    _wait_processed(bridge, 1)
     bridge.stop()
 
     entries = svc.query_audit_log()
@@ -78,7 +85,7 @@ def test_bridge_processed_count() -> None:
     bridge.start()
     for i in range(5):
         bus.publish(EventType.TRADE_INGESTED, {"trade_id": f"t{i}"})
-    time.sleep(0.5)
+    _wait_processed(bridge, 5)
     bridge.stop()
     assert bridge.processed_count == 5
 
@@ -95,7 +102,8 @@ def test_bridge_survives_governance_error() -> None:
     db.close()
 
     bus.publish(EventType.TRADE_INGESTED, {"trade_id": "t1"})
-    time.sleep(0.5)
+    # Can't wait for processed_count since writes fail — just give it a moment
+    time.sleep(0.2)
     bridge.stop()
     # Should not crash; processed count may be 0 due to error
 
@@ -120,7 +128,7 @@ def test_bridge_handles_all_event_types() -> None:
     bridge.start()
     for et in EventType:
         bus.publish(et, {"test": True})
-    time.sleep(1.0)
+    _wait_processed(bridge, len(EventType))
     bridge.stop()
 
     entries = svc.query_audit_log(limit=100)

@@ -24,9 +24,19 @@ spec:
         prometheus.io/port: "8000"
         prometheus.io/path: "/metrics"
     spec:
+      serviceAccountName: mentat
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 2000
       containers:
         - name: mentat
           image: mentat:latest
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false  # SQLite needs write access to /data
+            capabilities:
+              drop: ["ALL"]
           ports:
             - name: http
               containerPort: 8000
