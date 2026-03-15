@@ -75,15 +75,19 @@ class FeatureStoreDB:
 
     def _get_conn(self) -> sqlite3.Connection:
         self._lock.acquire()
-        if self._conn is None:
-            self._conn = sqlite3.connect(
-                self.db_path, check_same_thread=False, timeout=5.0
-            )
-            self._conn.row_factory = sqlite3.Row
-            if self.db_path != ":memory:":
-                self._conn.execute("PRAGMA journal_mode=WAL")
-                self._conn.execute("PRAGMA busy_timeout=5000")
-        return self._conn
+        try:
+            if self._conn is None:
+                self._conn = sqlite3.connect(
+                    self.db_path, check_same_thread=False, timeout=5.0
+                )
+                self._conn.row_factory = sqlite3.Row
+                if self.db_path != ":memory:":
+                    self._conn.execute("PRAGMA journal_mode=WAL")
+                    self._conn.execute("PRAGMA busy_timeout=5000")
+            return self._conn
+        except Exception:
+            self._lock.release()
+            raise
 
     def _return_conn(self, conn: sqlite3.Connection) -> None:
         self._lock.release()

@@ -9,6 +9,7 @@ configure_logging()
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -89,6 +90,16 @@ def _resolve_path(path_str: str, base: Path | None) -> Path:
         except ValueError:
             raise HTTPException(status_code=400, detail=f"Path escapes base: {path_str}")
     return p
+
+
+_SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9_\-][a-zA-Z0-9_\-. ]{0,254}$")
+
+
+def _validate_model_name(name: str) -> str:
+    """Validate model_name to prevent path injection. Returns the name or raises 400."""
+    if not _SAFE_NAME_RE.match(name):
+        raise HTTPException(status_code=400, detail=f"Invalid model_name: {name!r}")
+    return name
 
 
 def _cors_origins() -> list[str]:
@@ -532,8 +543,7 @@ def get_model(model_name: str, request: Request) -> dict[str, Any]:
         return compare_models(model_ids=request.query_params.get("model_ids"), include_curves=include_curves)
     root = _models_dir()
     # Restrict to stem-like name (no path segments)
-    if "/" in model_name or "\\" in model_name or not model_name.strip():
-        raise HTTPException(status_code=400, detail="Invalid model name")
+    _validate_model_name(model_name)
     item = _model_item(root, model_name.strip()) if root.is_dir() else None
     if item is None:
         raise HTTPException(status_code=404, detail=f"Model not found: {model_name}")
@@ -558,8 +568,7 @@ _MODEL_ARTIFACT_SUFFIXES = [
 def _delete_model_artifacts(model_name: str) -> dict[str, Any]:
     """Remove all known artifact files for the model from the models dir. 404 if model (onnx) missing."""
     root = _models_dir()
-    if "/" in model_name or "\\" in model_name or not model_name.strip():
-        raise HTTPException(status_code=400, detail="Invalid model name")
+    _validate_model_name(model_name)
     base = model_name.strip()
     onnx_path = root / f"{base}.onnx"
     if not onnx_path.is_file():
@@ -604,7 +613,7 @@ def _upload_bundle_bytes(contents: bytes) -> dict[str, Any]:
                 detail="ZIP must contain exactly one .onnx file at top level",
             )
         onnx_path = onnx_files[0]
-        model_name = onnx_path.stem
+        model_name = _validate_model_name(onnx_path.stem)
         feature_config_path = extract_dir / f"{model_name}_feature_config.json"
         short_doc_path = extract_dir / f"{model_name}_short_doc.md"
         if not feature_config_path.is_file():
@@ -698,8 +707,7 @@ async def upload_ml_model(bundle: UploadFile = File(..., description="ZIP bundle
 def _get_model_contract(model_name: str) -> dict[str, Any]:
     """Build per-model feature contract from feature_config + optional feature_stats."""
     root = _models_dir()
-    if "/" in model_name or "\\" in model_name or not model_name.strip():
-        raise HTTPException(status_code=400, detail="Invalid model name")
+    _validate_model_name(model_name)
     if not (root / f"{model_name}.onnx").is_file():
         raise HTTPException(status_code=404, detail=f"Model not found: {model_name}")
     fc_path = root / f"{model_name}_feature_config.json"

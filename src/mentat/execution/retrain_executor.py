@@ -244,7 +244,7 @@ class RetrainExecutor:
                     try:
                         queue.fail(request_id)
                     except Exception:
-                        pass
+                        logger.warning("queue.fail() failed for request=%s", request_id, exc_info=True)
                 logger.warning(
                     "retrain validation failed request=%s: %s",
                     request_id,
@@ -269,7 +269,7 @@ class RetrainExecutor:
                 try:
                     queue.complete(request_id)
                 except Exception:
-                    pass
+                    logger.warning("queue.complete() failed for request=%s", request_id, exc_info=True)
 
             _try_emit("retrain.completed", {
                 "request_id": request_id,
@@ -301,7 +301,7 @@ class RetrainExecutor:
                 try:
                     queue.fail(request_id)
                 except Exception:
-                    pass
+                    logger.warning("queue.fail() failed for request=%s", request_id, exc_info=True)
         finally:
             progress.completed_at = _now_iso()
             progress.duration_ms = (time.monotonic() - start_time) * 1000

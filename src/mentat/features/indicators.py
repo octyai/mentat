@@ -76,7 +76,7 @@ def compute_hurst(prices: pd.Series, max_lag: int = 128) -> pd.Series:
         try:
             poly = np.polyfit(np.log(lags), np.log(tau), 1)
             return poly[0] * 2.0
-        except:
+        except Exception:
             return 0.5
 
     # As rolling on python is slow, we use a simpler rolling hurst approximation if needed.
