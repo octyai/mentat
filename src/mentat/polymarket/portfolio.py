@@ -147,11 +147,30 @@ def shrinkage_covariance(returns: np.ndarray) -> np.ndarray:
     return lw.covariance_
 
 
+def _get_effective_score(addr: str, data: dict[str, Any]) -> float:
+    """Return reputation_score if available with enough observations, else quality_score."""
+    try:
+        from mentat.polymarket.reputation import ReputationConfig
+        min_obs = ReputationConfig().min_observations
+        # Check if a reputation engine is available via the API singleton
+        from mentat.api.app import _get_reputation_engine
+        engine = _get_reputation_engine()
+        rep = engine.get(addr)
+        if rep is not None and rep.n_observations >= min_obs:
+            return rep.reputation_score
+    except Exception:
+        pass
+    quality = data.get("leader_quality", {})
+    return quality.get("score", 0.0)
+
+
 def _filter_leaders(
     cache: dict[str, dict[str, Any]],
     constraints: PortfolioConstraints,
 ) -> tuple[list[str], list[str]]:
-    """Filter leaders by quality score and trade count.
+    """Filter leaders by effective score (reputation or quality) and trade count.
+
+    Uses reputation_score when sufficient observations exist, otherwise quality_score.
 
     Args:
         cache: Polymarket cache keyed by leader address.
@@ -163,14 +182,13 @@ def _filter_leaders(
     included = []
     excluded = []
     for addr, data in cache.items():
-        quality = data.get("leader_quality", {})
         edge = data.get("edge_summary", {})
-        score = quality.get("score", 0.0)
+        score = _get_effective_score(addr, data)
         n_trades = edge.get("n_trades", 0)
 
         if score < constraints.min_quality:
             excluded.append(addr)
-            logger.debug("excluded %s: quality %.1f < %.1f", addr, score, constraints.min_quality)
+            logger.debug("excluded %s: effective score %.1f < %.1f", addr, score, constraints.min_quality)
         elif n_trades < constraints.min_trades_per_leader:
             excluded.append(addr)
             logger.debug("excluded %s: trades %d < %d", addr, n_trades, constraints.min_trades_per_leader)
