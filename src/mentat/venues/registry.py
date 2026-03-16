@@ -50,8 +50,12 @@ def list_venues() -> list[dict[str, Any]]:
 def _register_builtins() -> None:
     from mentat.venues.polymarket import PolymarketAdapter
     from mentat.venues.kalshi import KalshiAdapter
+    from mentat.venues.manifold import ManifoldAdapter
+    from mentat.venues.metaculus import MetaculusAdapter
     register_venue("polymarket", PolymarketAdapter)
     register_venue("kalshi", KalshiAdapter)
+    register_venue("manifold", ManifoldAdapter)
+    register_venue("metaculus", MetaculusAdapter)
 
 
 _register_builtins()

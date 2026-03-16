@@ -79,6 +79,10 @@ class KalshiAdapter(VenueAdapter):
     def venue_name(self) -> str:
         return "kalshi"
 
+    @property
+    def capabilities(self) -> set[str]:
+        return {"trades", "leader_profiles", "api_live"}
+
     def get_fee_schedule(self) -> FeeSchedule:
         return self.config.fee_schedule
 

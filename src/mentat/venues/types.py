@@ -79,3 +79,33 @@ class NormalizedTrade:
             "market_id": self.market_id,
             "venue": self.venue,
         }
+
+
+@dataclass
+class NormalizedMarket:
+    """Venue-agnostic normalized market record for calibration and resolution studies."""
+    market_id: str
+    venue: str
+    title: str = ""
+    status: str = ""  # "active", "closed", "finalized"
+    result: str = ""  # "yes", "no", "" (unresolved)
+    volume: float = 0.0
+    open_interest: float = 0.0
+    last_price: float | None = None  # 0-1 range
+    created_ts_ms: int | None = None
+    closed_ts_ms: int | None = None
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "market_id": self.market_id,
+            "venue": self.venue,
+            "title": self.title,
+            "status": self.status,
+            "result": self.result,
+            "volume": self.volume,
+            "open_interest": self.open_interest,
+            "last_price": self.last_price,
+            "created_ts_ms": self.created_ts_ms,
+            "closed_ts_ms": self.closed_ts_ms,
+        }

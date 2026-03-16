@@ -35,6 +35,11 @@ class VenueAdapter(abc.ABC):
         """Convert venue-specific trade records to normalized format."""
         ...
 
+    @property
+    def capabilities(self) -> set[str]:
+        """Venue capabilities. Override in subclasses."""
+        return {"trades"}
+
     @abc.abstractmethod
     def get_market_info(self, market_id: str) -> dict[str, Any]:
         """Fetch metadata for a specific market."""
@@ -53,6 +58,7 @@ class VenueAdapter(abc.ABC):
         """Return adapter metadata."""
         return {
             "venue_name": self.venue_name,
+            "capabilities": sorted(self.capabilities),
             "fee_schedule": self.get_fee_schedule().to_dict(),
             "config": {
                 "base_url": self.config.base_url,

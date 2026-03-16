@@ -48,6 +48,15 @@ EVENT_AUDIT_MAP: dict[EventType, tuple[str, str]] = {
     EventType.CRANK_STRATEGY_EVENT: ("strategy", "event"),
     EventType.CRANK_WALLET_INTEL: ("wallet_intel", "received"),
     EventType.CRANK_MARKET_DISCOVERY: ("market", "discovered"),
+    # Copy trading events
+    EventType.LEADER_DISCOVERED: ("leader", "discovered"),
+    EventType.REBALANCE_TRIGGERED: ("rebalance", "triggered"),
+    EventType.REBALANCE_COMPLETED: ("rebalance", "completed"),
+    # Research module events
+    EventType.RESEARCH_INDEXER_COMPLETED: ("research_indexer", "completed"),
+    EventType.RESEARCH_INDEXER_FAILED: ("research_indexer", "failed"),
+    EventType.RESEARCH_ANALYSIS_COMPLETED: ("research_analysis", "completed"),
+    EventType.RESEARCH_ANALYSIS_FAILED: ("research_analysis", "failed"),
 }
 
 

@@ -99,6 +99,54 @@ class TestPolymarketAdapter:
         assert "fee_schedule" in d
 
 
+class TestDefaultCapabilities:
+    def test_default_capabilities(self):
+        """Base VenueAdapter default capabilities is {"trades"}."""
+        from mentat.venues.base import VenueAdapter
+        from mentat.venues.types import FeeSchedule, VenueConfig
+
+        class MinimalAdapter(VenueAdapter):
+            @property
+            def venue_name(self) -> str:
+                return "minimal"
+            def get_fee_schedule(self) -> FeeSchedule:
+                return FeeSchedule()
+            def normalize_trades(self, raw_trades):
+                return []
+            def get_market_info(self, market_id):
+                return {}
+
+        adapter = MinimalAdapter(VenueConfig(venue_name="minimal"))
+        assert adapter.capabilities == {"trades"}
+
+
+class TestCapabilitiesPerVenue:
+    def test_polymarket_capabilities(self):
+        from mentat.venues.polymarket import PolymarketAdapter
+        caps = PolymarketAdapter().capabilities
+        assert caps == {"trades", "leader_profiles", "order_book", "api_live"}
+
+    def test_kalshi_capabilities(self):
+        from mentat.venues.kalshi import KalshiAdapter
+        caps = KalshiAdapter().capabilities
+        assert caps == {"trades", "leader_profiles", "api_live"}
+
+    def test_manifold_capabilities(self):
+        from mentat.venues.manifold import ManifoldAdapter
+        caps = ManifoldAdapter().capabilities
+        assert caps == {"trades", "leader_profiles", "api_live"}
+
+    def test_metaculus_capabilities(self):
+        from mentat.venues.metaculus import MetaculusAdapter
+        caps = MetaculusAdapter().capabilities
+        assert caps == {"predictions", "api_live"}
+
+    def test_metaculus_is_not_trading_venue(self):
+        """Metaculus does not have 'trades' capability."""
+        from mentat.venues.metaculus import MetaculusAdapter
+        assert "trades" not in MetaculusAdapter().capabilities
+
+
 class TestVenueRegistry:
     def test_list_venues(self):
         from mentat.venues.registry import list_venues
@@ -138,3 +186,28 @@ class TestVenueRegistry:
             assert adapter.venue_name == "mock"
         finally:
             VENUE_REGISTRY.pop("mock", None)
+
+    def test_registry_all_four_venues(self):
+        from mentat.venues.registry import VENUE_REGISTRY
+        assert "polymarket" in VENUE_REGISTRY
+        assert "kalshi" in VENUE_REGISTRY
+        assert "manifold" in VENUE_REGISTRY
+        assert "metaculus" in VENUE_REGISTRY
+
+    def test_get_manifold_adapter(self):
+        from mentat.venues.registry import get_adapter
+        adapter = get_adapter("manifold")
+        assert adapter.venue_name == "manifold"
+
+    def test_get_metaculus_adapter(self):
+        from mentat.venues.registry import get_adapter
+        adapter = get_adapter("metaculus")
+        assert adapter.venue_name == "metaculus"
+
+    def test_list_venues_includes_capabilities(self):
+        from mentat.venues.registry import list_venues
+        venues = list_venues()
+        for v in venues:
+            assert "capabilities" in v
+            assert isinstance(v["capabilities"], list)
+            assert len(v["capabilities"]) > 0

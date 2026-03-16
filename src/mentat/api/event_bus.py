@@ -43,6 +43,17 @@ class EventType(str, Enum):
     FEATURE_COMPUTED = "feature.computed"
     FEATURE_SLA_BREACH = "feature.sla_breach"
 
+    # Copy-trading events
+    LEADER_DISCOVERED = "leader.discovered"
+    REBALANCE_TRIGGERED = "rebalance.triggered"
+    REBALANCE_COMPLETED = "rebalance.completed"
+
+    # Research module events
+    RESEARCH_INDEXER_COMPLETED = "research.indexer.completed"
+    RESEARCH_INDEXER_FAILED = "research.indexer.failed"
+    RESEARCH_ANALYSIS_COMPLETED = "research.analysis.completed"
+    RESEARCH_ANALYSIS_FAILED = "research.analysis.failed"
+
     # Crank-sourced events (received via Dragonfly subscription)
     CRANK_ORDER_FILL = "crank.order_fill"
     CRANK_ORDER_REJECT = "crank.order_reject"

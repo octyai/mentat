@@ -106,11 +106,29 @@ class ExecutionDB:
                     data_json TEXT DEFAULT '{}'
                 );
 
+                CREATE TABLE IF NOT EXISTS trade_attributions (
+                    trade_id TEXT PRIMARY KEY,
+                    leader_address TEXT NOT NULL,
+                    venue TEXT NOT NULL,
+                    realized_pnl REAL NOT NULL,
+                    leader_alpha REAL NOT NULL,
+                    timing_slippage REAL NOT NULL,
+                    fee_drag REAL NOT NULL,
+                    regime_mismatch REAL NOT NULL,
+                    correlation_cost REAL NOT NULL,
+                    regime_at_trade TEXT,
+                    regime_at_training TEXT,
+                    attribution_ts TEXT NOT NULL,
+                    FOREIGN KEY (trade_id) REFERENCES execution_results(trade_id)
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_exec_strategy ON execution_results(strategy_id);
                 CREATE INDEX IF NOT EXISTS idx_exec_model ON execution_results(model_id);
                 CREATE INDEX IF NOT EXISTS idx_exec_ts ON execution_results(timestamp_ms);
                 CREATE INDEX IF NOT EXISTS idx_pred_model ON prediction_records(model_id);
                 CREATE INDEX IF NOT EXISTS idx_snap_model ON model_performance_snapshots(model_id);
+                CREATE INDEX IF NOT EXISTS idx_attr_leader ON trade_attributions(leader_address);
+                CREATE INDEX IF NOT EXISTS idx_attr_ts ON trade_attributions(attribution_ts);
             """)
             conn.commit()
         finally:
@@ -348,5 +366,67 @@ class ExecutionDB:
                 del d["data_json"]
                 results.append(d)
             return results
+        finally:
+            self._return_conn(conn)
+
+    # ── Trade Attributions ──
+
+    def insert_attribution(self, attribution: Any) -> None:
+        """Insert or replace a trade attribution."""
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                """INSERT OR REPLACE INTO trade_attributions
+                   (trade_id, leader_address, venue, realized_pnl,
+                    leader_alpha, timing_slippage, fee_drag,
+                    regime_mismatch, correlation_cost,
+                    regime_at_trade, regime_at_training, attribution_ts)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    attribution.trade_id, attribution.leader_address,
+                    attribution.venue, attribution.realized_pnl,
+                    attribution.leader_alpha, attribution.timing_slippage,
+                    attribution.fee_drag, attribution.regime_mismatch,
+                    attribution.correlation_cost, attribution.regime_at_trade,
+                    attribution.regime_at_training, attribution.attribution_ts,
+                ),
+            )
+            conn.commit()
+        finally:
+            self._return_conn(conn)
+
+    def get_attribution(self, trade_id: str) -> dict[str, Any] | None:
+        """Get attribution for a single trade."""
+        conn = self._get_conn()
+        try:
+            row = conn.execute(
+                "SELECT * FROM trade_attributions WHERE trade_id=?",
+                (trade_id,),
+            ).fetchone()
+            return dict(row) if row else None
+        finally:
+            self._return_conn(conn)
+
+    def list_attributions(
+        self,
+        leader_address: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """List attributions, optionally filtered by leader."""
+        conn = self._get_conn()
+        try:
+            if leader_address:
+                rows = conn.execute(
+                    """SELECT * FROM trade_attributions
+                       WHERE leader_address=?
+                       ORDER BY attribution_ts DESC LIMIT ?""",
+                    (leader_address, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM trade_attributions ORDER BY attribution_ts DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [dict(r) for r in rows]
         finally:
             self._return_conn(conn)
