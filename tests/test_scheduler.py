@@ -203,16 +203,17 @@ def test_scheduler_create_default():
 
     sched = create_default_scheduler()
     status = sched.get_status()
-    assert status["total_jobs"] == 4
+    assert status["total_jobs"] == 6
 
     ids = {j["job_id"] for j in status["jobs"]}
-    assert ids == {"leader_check", "execution_check", "retention_purge", "retrain_check"}
+    assert ids == {"leader_check", "execution_check", "retention_purge", "retrain_check", "discovery_scan", "research_backfill"}
 
     names = {j["name"] for j in status["jobs"]}
     assert "Leader Drift Check" in names
     assert "Execution Drift Check" in names
     assert "Data Retention Purge" in names
     assert "Auto-Execute Approved Retraining" in names
+    assert "Leader Discovery Scan" in names
 
 
 def test_scheduler_env_intervals(monkeypatch):

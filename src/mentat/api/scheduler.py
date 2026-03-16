@@ -361,6 +361,56 @@ def create_default_scheduler() -> MentatScheduler:
         "retrain_check", "Auto-Execute Approved Retraining", _check_retraining, retrain_interval
     )
 
+    # Discovery scan job
+    discovery_interval = _env_int("MENTAT_SCHED_DISCOVERY_SCAN_SECONDS", 3600)
+
+    def _run_discovery_scan() -> None:
+        """Run automated leader discovery scan across venues."""
+        try:
+            import mentat.api.app as _app
+            pipeline = _app._get_discovery_pipeline()
+            status = pipeline.run_scan()
+            logger.info(
+                "discovery scan completed: %d candidates found, %d passing",
+                status.candidates_found, status.candidates_passing,
+            )
+        except Exception as e:
+            logger.warning("discovery scan failed: %s", e)
+
+    scheduler.add_job(
+        "discovery_scan", "Leader Discovery Scan", _run_discovery_scan, discovery_interval
+    )
+
+    # Research data backfill job
+    research_backfill_interval = _env_int("MENTAT_SCHED_RESEARCH_BACKFILL_SECONDS", 86400)
+
+    def _run_research_backfill() -> None:
+        """Run research data indexers for incremental backfill."""
+        try:
+            from mentat.research.indexers.registry import INDEXER_REGISTRY
+            if not INDEXER_REGISTRY:
+                return
+            for name, cls in INDEXER_REGISTRY.items():
+                try:
+                    indexer = cls()
+                    indexer.run()
+                    logger.debug("research backfill indexer %s completed", name)
+                except Exception as e:
+                    logger.debug("research backfill indexer %s failed: %s", name, e)
+            logger.info("research backfill completed for %d indexers", len(INDEXER_REGISTRY))
+        except ImportError:
+            pass  # research deps not installed
+        except Exception as e:
+            logger.warning("research backfill failed: %s", e)
+
+    scheduler.add_job(
+        "research_backfill",
+        "Research Data Backfill",
+        _run_research_backfill,
+        research_backfill_interval,
+        enabled=os.environ.get("MENTAT_RESEARCH_BACKFILL_ENABLED", "0") == "1",
+    )
+
     return scheduler
 
 

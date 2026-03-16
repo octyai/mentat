@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import signal
 from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator
@@ -63,6 +64,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             _shutdown_callbacks.append(reset_dragonfly_subscriber)
     except ImportError:
         pass  # redis not installed — subscriber disabled
+
+    # Auto-start scheduler (with discovery job) if enabled
+    if os.environ.get("MENTAT_AUTO_SCHEDULER", "1") == "1":
+        try:
+            from mentat.api.app import _get_scheduler
+            sched = _get_scheduler()
+            if not sched.is_running:
+                sched.start()
+                logger.info("scheduler auto-started")
+        except Exception as e:
+            logger.warning("scheduler auto-start failed: %s", e)
+
+    # Auto-start rebalancing reactor if enabled
+    if os.environ.get("MENTAT_AUTO_REACTOR", "1") == "1":
+        try:
+            from mentat.api.app import _get_rebalancing_reactor
+            reactor = _get_rebalancing_reactor()
+            reactor.start()
+            _shutdown_callbacks.append(reactor.stop)
+            logger.info("rebalancing reactor auto-started")
+        except Exception as e:
+            logger.warning("rebalancing reactor auto-start failed: %s", e)
 
     yield  # App runs here
 
