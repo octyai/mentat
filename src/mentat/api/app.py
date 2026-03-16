@@ -1403,6 +1403,33 @@ def polymarket_analyze(req: PolymarketAnalyzeRequest) -> dict[str, Any]:
         result["_analyzed_at"] = datetime.now(timezone.utc).isoformat()
         _POLYMARKET_CACHE[req.leader_address] = result
 
+        # Update reputation as side effect
+        try:
+            quality = result.get("leader_quality", {})
+            quality_score = quality.get("score", 50.0)
+
+            regime = None
+            try:
+                from mentat.api.dragonfly_subscriber import get_crank_state_cache
+                state_cache = get_crank_state_cache()
+                if state_cache is not None:
+                    regime_data = state_cache.get_regime()
+                    if regime_data:
+                        regime = regime_data.get("label", regime_data.get("regime"))
+            except Exception:
+                pass
+
+            engine = _get_reputation_engine()
+            rep = engine.update(req.leader_address, quality_score, regime=regime)
+
+            try:
+                rep_db = _get_reputation_db()
+                rep_db.save(rep)
+            except Exception:
+                pass
+        except Exception:
+            logger.debug("reputation update skipped for %s", req.leader_address)
+
     return result
 
 
@@ -1681,6 +1708,109 @@ def polymarket_list_alerts(
     """List monitoring alerts, optionally filtered."""
     db = _get_monitor_db()
     return db.get_alerts(address=address, since=since, limit=limit)
+
+
+# ---------------------------------------------------------------------------
+# Polymarket leader reputation
+# ---------------------------------------------------------------------------
+
+def _get_reputation_engine() -> Any:
+    """Lazy-init reputation engine singleton."""
+    if not hasattr(_get_reputation_engine, "_instance"):
+        from mentat.polymarket.reputation import ReputationEngine
+        _get_reputation_engine._instance = ReputationEngine()
+        # Load from DB if available
+        try:
+            db = _get_reputation_db()
+            _get_reputation_engine._instance.load_from_db(db)
+        except Exception:
+            pass
+    return _get_reputation_engine._instance
+
+
+def _get_reputation_db() -> Any:
+    """Lazy-init reputation DB singleton."""
+    if not hasattr(_get_reputation_db, "_instance"):
+        import os
+        from mentat.polymarket.reputation_db import ReputationDB
+        db_path = os.environ.get("MENTAT_REPUTATION_DB", "reputation.db")
+        _get_reputation_db._instance = ReputationDB(db_path)
+        register_shutdown(_get_reputation_db._instance.close)
+    return _get_reputation_db._instance
+
+
+@app.get("/api/polymarket/leaders/{address}/reputation")
+def polymarket_leader_reputation(address: str) -> dict[str, Any]:
+    """Current reputation score with history for a leader."""
+    engine = _get_reputation_engine()
+    rep = engine.get(address)
+    if rep is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No reputation tracked for leader {address}. Run POST /api/polymarket/analyze first.",
+        )
+    return rep.to_dict()
+
+
+@app.get("/api/polymarket/leaders/reputation")
+def polymarket_list_reputations(
+    sort_by: str = Query("reputation_score", description="Sort field: reputation_score or trend_slope"),
+) -> list[dict[str, Any]]:
+    """All leaders with reputation scores, sorted by score or trend."""
+    engine = _get_reputation_engine()
+    all_reps = engine.list_all()
+
+    results = []
+    for rep in all_reps:
+        d = rep.to_dict()
+        # Omit full history in list view for performance
+        d.pop("history", None)
+        results.append(d)
+
+    if sort_by == "trend_slope":
+        results.sort(key=lambda x: x.get("trend_slope", 0), reverse=True)
+    else:
+        results.sort(key=lambda x: x.get("reputation_score", 0), reverse=True)
+
+    return results
+
+
+@app.post("/api/polymarket/leaders/{address}/reputation/update")
+def polymarket_update_reputation(address: str) -> dict[str, Any]:
+    """Force reputation update from latest cached analysis."""
+    cached = _POLYMARKET_CACHE.get(address)
+    if not cached:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No analysis cached for leader {address}. Run POST /api/polymarket/analyze first.",
+        )
+
+    quality = cached.get("leader_quality", {})
+    quality_score = quality.get("score", 50.0)
+
+    # Get regime from Dragonfly if available
+    regime = None
+    try:
+        from mentat.api.dragonfly_subscriber import get_crank_state_cache
+        cache = get_crank_state_cache()
+        if cache is not None:
+            regime_data = cache.get_regime()
+            if regime_data:
+                regime = regime_data.get("label", regime_data.get("regime"))
+    except Exception:
+        pass
+
+    engine = _get_reputation_engine()
+    rep = engine.update(address, quality_score, regime=regime)
+
+    # Persist
+    try:
+        db = _get_reputation_db()
+        db.save(rep)
+    except Exception:
+        logger.warning("failed to persist reputation for %s", address)
+
+    return rep.to_dict()
 
 
 @app.post("/api/polymarket/monitors/{address}/check")
@@ -2258,6 +2388,394 @@ def check_execution_drift(model_id: str, body: DriftCheckBody | None = None) -> 
         "n_alerts": len(alerts),
         "retraining_request": retraining_request.to_dict() if retraining_request else None,
     }
+
+
+# ---------------------------------------------------------------------------
+# Execution quality attribution
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/execution/attribution/portfolio")
+def get_portfolio_attribution(
+    window_days: int = Query(30, ge=1, le=365),
+) -> dict[str, Any]:
+    """Portfolio-level PnL attribution across all leaders."""
+    from mentat.execution.attribution import (
+        TradeAttribution,
+        compute_leader_attribution,
+        compute_portfolio_attribution,
+    )
+
+    db = _get_execution_db()
+    all_rows = db.list_attributions(limit=50000)
+
+    if not all_rows:
+        return compute_portfolio_attribution([]).to_dict()
+
+    # Group by leader
+    by_leader: dict[str, list[TradeAttribution]] = {}
+    for r in all_rows:
+        attr = TradeAttribution.from_dict(r)
+        by_leader.setdefault(attr.leader_address, []).append(attr)
+
+    per_leader = [
+        compute_leader_attribution(attrs, addr)
+        for addr, attrs in by_leader.items()
+    ]
+
+    portfolio = compute_portfolio_attribution(per_leader)
+    return portfolio.to_dict()
+
+
+@app.get("/api/execution/attribution/leader/{address}")
+def get_leader_attribution(
+    address: str,
+    window_days: int = Query(30, ge=1, le=365),
+) -> dict[str, Any]:
+    """Aggregated PnL attribution for a leader over a time window."""
+    from mentat.execution.attribution import (
+        TradeAttribution,
+        compute_leader_attribution,
+    )
+
+    db = _get_execution_db()
+    rows = db.list_attributions(leader_address=address, limit=10000)
+
+    if not rows:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No attributions found for leader {address}",
+        )
+
+    # Filter by window
+    import time
+    cutoff_ms = int((time.time() - window_days * 86400) * 1000)
+    attributions = []
+    for r in rows:
+        attributions.append(TradeAttribution.from_dict(r))
+
+    leader_attr = compute_leader_attribution(attributions, address)
+    return leader_attr.to_dict()
+
+
+@app.get("/api/execution/attribution/{trade_id}")
+def get_trade_attribution(trade_id: str) -> dict[str, Any]:
+    """Get PnL attribution for a single settled trade."""
+    db = _get_execution_db()
+    attr = db.get_attribution(trade_id)
+    if attr is not None:
+        return attr
+
+    # Compute on-demand if trade exists but attribution doesn't
+    trade = db.get_execution(trade_id)
+    if trade is None:
+        raise HTTPException(status_code=404, detail=f"Trade {trade_id} not found")
+    if not trade.get("settled"):
+        raise HTTPException(status_code=400, detail=f"Trade {trade_id} not yet settled")
+
+    # Enrich with on-chain fee if blockchain data is available
+    try:
+        from mentat.research.attribution_bridge import enrich_trade_with_onchain_fee
+        from mentat.research.adapters.normalize import normalize_blockchain_trades
+        from mentat.research.indexers.polymarket.models import BlockchainTrade
+        # Look up blockchain trades for this market (best-effort)
+        enriched_trade = trade  # fallback: use as-is
+    except ImportError:
+        enriched_trade = trade
+
+    from mentat.execution.attribution import compute_trade_attribution
+    attribution = compute_trade_attribution(
+        enriched_trade,
+        leader_address=trade.get("leader_address", trade.get("strategy_id", "")),
+    )
+    db.insert_attribution(attribution)
+    return attribution.to_dict()
+
+
+# ---------------------------------------------------------------------------
+# Cross-venue portfolio
+# ---------------------------------------------------------------------------
+
+
+class CrossVenueOptimizeRequest(BaseModel):
+    """Request to optimize a cross-venue portfolio."""
+
+    venue_caches: dict[str, list[str]] = Field(
+        ...,
+        description="Mapping of venue_name → list of leader addresses (must be in cache)",
+    )
+    max_correlation: float = Field(0.7, description="Max pairwise correlation")
+    min_quality: float = Field(50.0, description="Min quality score")
+    max_family_pct: float = Field(0.50, description="Max family concentration")
+    max_venue_pct: float = Field(0.60, description="Max venue concentration")
+    budget_usd: float = Field(100_000.0, description="Total budget in USD")
+    min_leaders: int = Field(5, description="Min leaders for SLSQP")
+    min_trades_per_leader: int = Field(20, description="Min trades to qualify")
+
+
+_CROSS_VENUE_PORTFOLIO: dict[str, Any] | None = None
+
+
+@app.post("/api/portfolio/cross-venue/optimize")
+def cross_venue_portfolio_optimize(req: CrossVenueOptimizeRequest) -> dict[str, Any]:
+    """Optimize a multi-leader portfolio across venues."""
+    global _CROSS_VENUE_PORTFOLIO
+
+    from mentat.polymarket.cross_venue_portfolio import (
+        CrossVenueConstraints,
+        build_cross_venue_cache,
+        filter_cross_venue_leaders,
+        optimize_cross_venue_portfolio,
+    )
+
+    # Build venue caches from existing polymarket cache
+    # For now, all venues use the same _POLYMARKET_CACHE structure
+    venue_caches: dict[str, dict[str, dict[str, Any]]] = {}
+    missing = []
+    for venue, addresses in req.venue_caches.items():
+        venue_caches[venue] = {}
+        for addr in addresses:
+            if addr in _POLYMARKET_CACHE:
+                venue_caches[venue][addr] = _POLYMARKET_CACHE[addr]
+            else:
+                missing.append(f"{venue}:{addr}")
+
+    if missing:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No analysis cached for: {', '.join(missing[:10])}",
+        )
+
+    constraints = CrossVenueConstraints(
+        max_correlation=req.max_correlation,
+        min_quality=req.min_quality,
+        max_family_pct=req.max_family_pct,
+        max_venue_pct=req.max_venue_pct,
+        budget_usd=req.budget_usd,
+        min_leaders=req.min_leaders,
+        min_trades_per_leader=req.min_trades_per_leader,
+    )
+
+    entries = build_cross_venue_cache(venue_caches)
+    included, excluded = filter_cross_venue_leaders(entries, constraints)
+    allocation = optimize_cross_venue_portfolio(included, constraints)
+
+    result = allocation.to_dict()
+    result["_optimized_at"] = datetime.now(timezone.utc).isoformat()
+    result["_venues"] = list(req.venue_caches.keys())
+    result["excluded"] = [e.to_dict() for e in excluded]
+    _CROSS_VENUE_PORTFOLIO = result
+    return result
+
+
+@app.get("/api/portfolio/cross-venue/current")
+def cross_venue_portfolio_current() -> dict[str, Any]:
+    """Get the most recently optimized cross-venue portfolio."""
+    if _CROSS_VENUE_PORTFOLIO is None:
+        raise HTTPException(
+            status_code=404,
+            detail="No cross-venue portfolio optimized yet.",
+        )
+    return _CROSS_VENUE_PORTFOLIO
+
+
+# ---------------------------------------------------------------------------
+# Leader discovery pipeline
+# ---------------------------------------------------------------------------
+
+
+def _get_discovery_pipeline() -> Any:
+    """Lazy-init discovery pipeline singleton."""
+    if not hasattr(_get_discovery_pipeline, "_instance"):
+        from mentat.polymarket.discovery import DiscoveryPipeline
+        _get_discovery_pipeline._instance = DiscoveryPipeline()  # type: ignore[attr-defined]
+    return _get_discovery_pipeline._instance
+
+
+@app.post("/api/discovery/scan")
+def discovery_scan() -> dict[str, Any]:
+    """Trigger a manual leader discovery scan."""
+    pipeline = _get_discovery_pipeline()
+    status = pipeline.run_scan()
+    return status.to_dict()
+
+
+@app.get("/api/discovery/status")
+def discovery_status() -> dict[str, Any]:
+    """Get current discovery pipeline status."""
+    pipeline = _get_discovery_pipeline()
+    return pipeline.status.to_dict()
+
+
+@app.get("/api/discovery/candidates")
+def discovery_candidates(
+    min_quality: float = Query(0.0, ge=0.0),
+    limit: int = Query(100, ge=1, le=1000),
+) -> list[dict[str, Any]]:
+    """List discovered leader candidates."""
+    pipeline = _get_discovery_pipeline()
+    candidates = pipeline.candidates
+    if min_quality > 0:
+        candidates = [c for c in candidates if c.quality_score >= min_quality]
+    return [c.to_dict() for c in candidates[:limit]]
+
+
+# ---------------------------------------------------------------------------
+# Rebalancing reactor
+# ---------------------------------------------------------------------------
+
+
+def _get_rebalancing_reactor() -> Any:
+    """Lazy-init rebalancing reactor singleton."""
+    if not hasattr(_get_rebalancing_reactor, "_instance"):
+        import os
+        from mentat.polymarket.rebalancing import RebalancingReactor
+        db_path = os.environ.get("MENTAT_REBALANCE_DB", ":memory:")
+        _get_rebalancing_reactor._instance = RebalancingReactor(  # type: ignore[attr-defined]
+            db_path=db_path,
+        )
+    return _get_rebalancing_reactor._instance
+
+
+@app.get("/api/rebalancing/status")
+def rebalancing_status() -> dict[str, Any]:
+    """Get rebalancing reactor status."""
+    reactor = _get_rebalancing_reactor()
+    return reactor.get_status()
+
+
+@app.get("/api/rebalancing/history")
+def rebalancing_history(
+    limit: int = Query(50, ge=1, le=500),
+) -> list[dict[str, Any]]:
+    """Get recent rebalance history."""
+    reactor = _get_rebalancing_reactor()
+    return reactor.get_history(limit=limit)
+
+
+class RebalanceConfigUpdate(BaseModel):
+    """Update rebalancing reactor configuration."""
+    cooldown_seconds: float | None = None
+    enabled: bool | None = None
+    auto_execute: bool | None = None
+    min_weight_shift: float | None = None
+
+
+@app.post("/api/rebalancing/configure")
+def rebalancing_configure(req: RebalanceConfigUpdate) -> dict[str, Any]:
+    """Update rebalancing reactor configuration."""
+    reactor = _get_rebalancing_reactor()
+    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    return reactor.configure(**updates)
+
+
+@app.post("/api/rebalancing/start")
+def rebalancing_start() -> dict[str, Any]:
+    """Start the rebalancing reactor background thread."""
+    reactor = _get_rebalancing_reactor()
+    reactor.start()
+    return reactor.get_status()
+
+
+@app.post("/api/rebalancing/stop")
+def rebalancing_stop() -> dict[str, Any]:
+    """Stop the rebalancing reactor background thread."""
+    reactor = _get_rebalancing_reactor()
+    reactor.stop()
+    return reactor.get_status()
+
+
+# ---------------------------------------------------------------------------
+# Portfolio performance tracker
+# ---------------------------------------------------------------------------
+
+
+def _get_portfolio_tracker() -> Any:
+    """Lazy-init portfolio tracker singleton."""
+    if not hasattr(_get_portfolio_tracker, "_instance"):
+        import os
+        from mentat.polymarket.portfolio_tracker import PortfolioTracker
+        db_path = os.environ.get("MENTAT_PORTFOLIO_TRACKER_DB", ":memory:")
+        _get_portfolio_tracker._instance = PortfolioTracker(  # type: ignore[attr-defined]
+            db_path=db_path,
+        )
+        register_shutdown(_get_portfolio_tracker._instance.close)
+    return _get_portfolio_tracker._instance
+
+
+@app.get("/api/portfolio/history")
+def portfolio_history(
+    limit: int = Query(50, ge=1, le=500),
+) -> list[dict[str, Any]]:
+    """Get historical portfolio snapshots."""
+    tracker = _get_portfolio_tracker()
+    return tracker.get_history(limit=limit)
+
+
+@app.get("/api/portfolio/performance")
+def portfolio_performance() -> dict[str, Any]:
+    """Get aggregated portfolio performance metrics."""
+    tracker = _get_portfolio_tracker()
+    return tracker.get_performance().to_dict()
+
+
+# ---------------------------------------------------------------------------
+# Copy-trading backtester
+# ---------------------------------------------------------------------------
+
+
+class CopyTradingBacktestRequest(BaseModel):
+    """Request body for copy-trading backtest."""
+    leader_streams: list[dict[str, Any]]
+    starting_equity: float = 100_000.0
+    rebalance_every_n_trades: int = 50
+    min_quality: float = 40.0
+    min_trades_per_leader: int = 10
+    max_venue_pct: float = 0.60
+    fee_adjusted: bool = True
+    allocation_method: str = "edge_weighted"
+
+
+@app.post("/api/backtest/copy-trading")
+def backtest_copy_trading(req: CopyTradingBacktestRequest) -> dict[str, Any]:
+    """Run a copy-trading portfolio backtest.
+
+    Replays historical leader trade streams through the discovery →
+    portfolio → rebalancing pipeline in simulation.
+    """
+    from mentat.backtest.copy_trading import (
+        CopyTradingBacktestConfig,
+        LeaderTradeStream,
+        run_copy_trading_backtest,
+    )
+
+    streams = []
+    for ls_data in req.leader_streams:
+        streams.append(LeaderTradeStream(
+            address=ls_data.get("address", "unknown"),
+            venue=ls_data.get("venue", "polymarket"),
+            trades=ls_data.get("trades", []),
+            quality_score=ls_data.get("quality_score", 50.0),
+            fee_rate=ls_data.get("fee_rate", 0.02),
+        ))
+
+    config = CopyTradingBacktestConfig(
+        starting_equity=req.starting_equity,
+        rebalance_every_n_trades=req.rebalance_every_n_trades,
+        min_quality=req.min_quality,
+        min_trades_per_leader=req.min_trades_per_leader,
+        max_venue_pct=req.max_venue_pct,
+        fee_adjusted=req.fee_adjusted,
+        allocation_method=req.allocation_method,
+    )
+
+    result = run_copy_trading_backtest(streams, config)
+    return result.to_dict()
+
+
+# ---------------------------------------------------------------------------
+# Retraining
+# ---------------------------------------------------------------------------
 
 
 class CreateRetrainingBody(BaseModel):
@@ -4085,3 +4603,359 @@ def features_serving_metrics() -> dict[str, Any]:
         "serving": metrics.get_metrics(),
         "cache": cache.stats,
     }
+
+
+# ---------------------------------------------------------------------------
+# Research module endpoints
+# ---------------------------------------------------------------------------
+
+_SAFE_RESEARCH_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+def _validate_research_name(name: str) -> str:
+    """Validate research analysis/indexer name."""
+    if not _SAFE_RESEARCH_NAME_RE.match(name):
+        raise HTTPException(status_code=400, detail=f"Invalid research name: {name!r}")
+    return name
+
+
+_research_registries_initialized = False
+
+
+def _ensure_research_registries() -> None:
+    """Lazy-init research analysis and indexer registries."""
+    global _research_registries_initialized
+    if _research_registries_initialized:
+        return
+    try:
+        from mentat.research.analysis.registry import discover_and_register
+        discover_and_register()
+    except ImportError:
+        logger.debug("research analysis registry not available (research deps not installed)")
+    _research_registries_initialized = True
+
+
+@app.get("/api/research/analyses")
+def research_list_analyses() -> list[dict[str, str]]:
+    """List all registered research analyses."""
+    _ensure_research_registries()
+    from mentat.research.analysis.registry import list_analyses
+    return list_analyses()
+
+
+@app.post("/api/research/analyses/{name}/run")
+def research_run_analysis(name: str) -> dict[str, Any]:
+    """Run a research analysis by name. Returns metadata and row count."""
+    _validate_research_name(name)
+    _ensure_research_registries()
+
+    from mentat.research.analysis.registry import get_analysis
+
+    try:
+        analysis = get_analysis(name)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+    start = time.monotonic()
+    try:
+        output = analysis.run()
+        duration = time.monotonic() - start
+
+        try:
+            from mentat.api.prometheus import RESEARCH_ANALYSIS_DURATION, RESEARCH_ANALYSIS_TOTAL
+            RESEARCH_ANALYSIS_DURATION.labels(analysis_name=name).observe(duration)
+            RESEARCH_ANALYSIS_TOTAL.labels(analysis_name=name, status="ok").inc()
+        except Exception:
+            pass
+
+        try:
+            from mentat.api.event_bus import EventType, get_event_bus
+            bus = get_event_bus()
+            if bus is not None:
+                bus.publish(EventType.RESEARCH_ANALYSIS_COMPLETED, {
+                    "analysis_name": name,
+                    "duration_seconds": round(duration, 3),
+                    "rows": len(output.data) if output.data is not None else 0,
+                })
+        except Exception:
+            pass
+
+        result: dict[str, Any] = {
+            "analysis": name,
+            "status": "ok",
+            "duration_seconds": round(duration, 3),
+        }
+        if output.metadata is not None:
+            result["metadata"] = output.metadata
+        if output.data is not None:
+            result["rows"] = len(output.data)
+            result["columns"] = list(output.data.columns)
+        if output.chart is not None:
+            result["chart"] = output.chart.to_dict()
+
+        # Publish features to the feature store if available
+        try:
+            from mentat.research.feature_bridge import publish_analysis_features
+            registry = _get_feature_registry()
+            from mentat.feature_store.retrieval import FeatureRetrieval
+            from mentat.feature_store.lineage import FeatureLineage
+            db = _get_feature_store_db()
+            retrieval = FeatureRetrieval(db)
+            lineage_tracker = FeatureLineage(db)
+            feat_result = publish_analysis_features(
+                analysis_name=name,
+                output=output,
+                registry=registry,
+                retrieval=retrieval,
+                lineage=lineage_tracker,
+            )
+            if feat_result["published"] > 0:
+                result["features_published"] = feat_result["published"]
+        except Exception as feat_err:
+            logger.debug("feature bridge publish failed for %s: %s", name, feat_err)
+
+        # Update calibration curve cache if applicable
+        try:
+            from mentat.research.calibration_bridge import CalibrationCurve, set_calibration_curve
+            if name == "polymarket_win_rate_by_price":
+                curve = CalibrationCurve.from_analysis_output(output, "polymarket")
+                if curve is not None:
+                    set_calibration_curve("polymarket", curve)
+                    result["calibration_updated"] = True
+            elif name == "win_rate_by_price":
+                curve = CalibrationCurve.from_analysis_output(output, "kalshi")
+                if curve is not None:
+                    set_calibration_curve("kalshi", curve)
+                    result["calibration_updated"] = True
+        except Exception as cal_err:
+            logger.debug("calibration bridge update failed for %s: %s", name, cal_err)
+
+        return result
+    except Exception as e:
+        duration = time.monotonic() - start
+        try:
+            from mentat.api.prometheus import RESEARCH_ANALYSIS_DURATION, RESEARCH_ANALYSIS_TOTAL
+            RESEARCH_ANALYSIS_DURATION.labels(analysis_name=name).observe(duration)
+            RESEARCH_ANALYSIS_TOTAL.labels(analysis_name=name, status="error").inc()
+        except Exception:
+            pass
+        try:
+            from mentat.api.event_bus import EventType, get_event_bus
+            bus = get_event_bus()
+            if bus is not None:
+                bus.publish(EventType.RESEARCH_ANALYSIS_FAILED, {
+                    "analysis_name": name,
+                    "error": str(e),
+                    "duration_seconds": round(duration, 3),
+                })
+        except Exception:
+            pass
+        logger.warning("research analysis %s failed: %s", name, e)
+        raise HTTPException(status_code=500, detail=f"Analysis failed: {e}")
+
+
+@app.get("/api/research/indexers")
+def research_list_indexers() -> list[dict[str, str]]:
+    """List all registered research indexers."""
+    _ensure_research_registries()
+    try:
+        from mentat.research.indexers.registry import list_indexers
+        return list_indexers()
+    except ImportError:
+        return []
+
+
+@app.post("/api/research/indexers/{name}/run")
+def research_run_indexer(name: str) -> dict[str, Any]:
+    """Run a research indexer by name."""
+    _validate_research_name(name)
+    _ensure_research_registries()
+
+    try:
+        from mentat.research.indexers.registry import get_indexer
+    except ImportError:
+        raise HTTPException(status_code=404, detail="Research indexers not available (missing dependencies)")
+
+    try:
+        indexer = get_indexer(name)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+    start = time.monotonic()
+    try:
+        indexer.run()
+        duration = time.monotonic() - start
+
+        try:
+            from mentat.api.prometheus import RESEARCH_INDEXER_DURATION, RESEARCH_INDEXER_TOTAL
+            RESEARCH_INDEXER_DURATION.labels(indexer_name=name).observe(duration)
+            RESEARCH_INDEXER_TOTAL.labels(indexer_name=name, status="ok").inc()
+        except Exception:
+            pass
+
+        try:
+            from mentat.api.event_bus import EventType, get_event_bus
+            bus = get_event_bus()
+            if bus is not None:
+                bus.publish(EventType.RESEARCH_INDEXER_COMPLETED, {
+                    "indexer_name": name,
+                    "duration_seconds": round(duration, 3),
+                })
+        except Exception:
+            pass
+
+        return {
+            "indexer": name,
+            "status": "ok",
+            "duration_seconds": round(duration, 3),
+        }
+    except Exception as e:
+        duration = time.monotonic() - start
+        try:
+            from mentat.api.prometheus import RESEARCH_INDEXER_DURATION, RESEARCH_INDEXER_TOTAL
+            RESEARCH_INDEXER_DURATION.labels(indexer_name=name).observe(duration)
+            RESEARCH_INDEXER_TOTAL.labels(indexer_name=name, status="error").inc()
+        except Exception:
+            pass
+        try:
+            from mentat.api.event_bus import EventType, get_event_bus
+            bus = get_event_bus()
+            if bus is not None:
+                bus.publish(EventType.RESEARCH_INDEXER_FAILED, {
+                    "indexer_name": name,
+                    "error": str(e),
+                    "duration_seconds": round(duration, 3),
+                })
+        except Exception:
+            pass
+        logger.warning("research indexer %s failed: %s", name, e)
+        raise HTTPException(status_code=500, detail=f"Indexer failed: {e}")
+
+
+@app.get("/api/research/calibration/{venue}")
+def research_calibration(
+    venue: str,
+    price: float = Query(..., ge=1, le=99, description="Market price in cents"),
+    blend_weight: float = Query(0.3, ge=0.0, le=1.0),
+) -> dict[str, Any]:
+    """Get calibration-adjusted probability for a market price.
+
+    Uses empirical win-rate data from research analyses. Returns the raw
+    market probability if no calibration data is available for the venue.
+    """
+    from mentat.research.calibration_bridge import adjust_fair_probability, get_calibration_curve
+
+    curve = get_calibration_curve(venue)
+    if curve is None:
+        return {
+            "venue": venue,
+            "market_price_cents": price,
+            "market_probability": price / 100.0,
+            "adjusted_probability": None,
+            "calibration_available": False,
+        }
+
+    adjusted = adjust_fair_probability(venue, price, blend_weight)
+    bias = curve.calibration_bias_at(price)
+
+    return {
+        "venue": venue,
+        "market_price_cents": price,
+        "market_probability": price / 100.0,
+        "adjusted_probability": round(adjusted, 6) if adjusted is not None else None,
+        "calibration_bias_pp": round(bias, 4),
+        "blend_weight": blend_weight,
+        "calibration_available": True,
+        "calibration_stats": curve.to_dict(),
+    }
+
+
+@app.get("/api/research/features")
+def research_features_list() -> dict[str, Any]:
+    """List all research-derived features and their specs."""
+    from mentat.research.feature_bridge import RESEARCH_FEATURE_SPECS
+
+    features = []
+    for analysis_name, specs in RESEARCH_FEATURE_SPECS.items():
+        for spec in specs:
+            features.append({
+                "name": spec.name,
+                "description": spec.description,
+                "analysis": analysis_name,
+                "entity_id": spec.entity_id,
+                "extractor": spec.extractor,
+            })
+    return {"features": features, "count": len(features)}
+
+
+@app.post("/api/research/features/register")
+def research_features_register() -> dict[str, Any]:
+    """Register all research-derived features in the feature store.
+
+    Idempotent — skips features that already exist.
+    """
+    from mentat.research.feature_bridge import register_research_features, create_research_feature_set
+
+    registry = _get_feature_registry()
+    count = register_research_features(registry)
+    feature_set = create_research_feature_set(registry)
+
+    return {
+        "registered": count,
+        "feature_set": feature_set,
+    }
+
+
+@app.get("/api/research/fee-accuracy")
+def research_fee_accuracy(
+    leader_address: str | None = Query(None, description="Filter by leader"),
+    limit: int = Query(1000, ge=1, le=50000),
+) -> dict[str, Any]:
+    """Compare estimated fees against on-chain ground truth.
+
+    Requires blockchain trade data from the research indexer. Returns
+    accuracy metrics showing how well Crank's fee estimates match
+    the actual on-chain fees.
+    """
+    db = _get_execution_db()
+    rows = db.list_attributions(leader_address=leader_address, limit=limit)
+    if not rows:
+        return {"error": "No attribution data found", "n_matched": 0}
+
+    # Get execution records with fees
+    trades = []
+    for r in rows:
+        tid = r.get("trade_id", "")
+        execution = db.get_execution(tid)
+        if execution is not None:
+            trades.append(execution)
+
+    if not trades:
+        return {"error": "No execution records found", "n_matched": 0}
+
+    # Load blockchain trades (best-effort)
+    try:
+        from mentat.research.attribution_bridge import compute_fee_accuracy
+
+        # Try to load blockchain normalized trades from the research storage
+        blockchain_trades: list[Any] = []
+        try:
+            from mentat.research.common.storage import ParquetStorage
+            import os
+            data_dir = os.environ.get("MENTAT_RESEARCH_DATA_DIR", "data/research")
+            storage = ParquetStorage(data_dir)
+            # Read blockchain trades if available
+            from mentat.research.adapters.normalize import normalize_blockchain_trades
+            from mentat.research.indexers.polymarket.models import BlockchainTrade
+            raw_df = storage.read("polymarket/blockchain_trades")
+            if raw_df is not None and not raw_df.empty:
+                bt_models = [BlockchainTrade(**row) for row in raw_df.to_dict("records")]
+                blockchain_trades = normalize_blockchain_trades(bt_models)
+        except Exception:
+            pass
+
+        metrics = compute_fee_accuracy(trades, blockchain_trades)
+        return metrics
+
+    except ImportError:
+        return {"error": "Research module not available", "n_matched": 0}

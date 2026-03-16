@@ -686,6 +686,200 @@ APIs already implemented in Phases 6-7.
 
 ---
 
+## Phase 14: Copy Trading Intelligence — Attribution, Reputation, Multi-Venue (this repo — complete)
+
+PRDs in `docs/prds/`. Rollup: [PRDS-repo-rollup-phase14-260315.md](docs/prds/PRDS-repo-rollup-phase14-260315.md).
+
+Phase 14: 3 PRDs, 3 milestones, 42 tasks, 178 tests — all passing.
+
+### Track A — Execution Quality Attribution (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [Execution quality attribution](docs/prds/PRD-P0-PHASE-14-execution-quality-attribution-260315.md) | M-PRD-122 — Decompose settled PnL into 5 factors: leader alpha, timing slippage, fee drag, regime mismatch, correlation cost. SQLite persistence, 3 API endpoints |
+
+### Track B — Leader Reputation & Decay Model (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [Leader reputation & decay](docs/prds/PRD-P0-PHASE-14-leader-reputation-decay-model-260315.md) | M-PRD-123 — EWMA reputation score with regime-conditional decay (calm/transition/crisis), trend classification, observation blending with attribution data, portfolio optimizer integration, 3 API endpoints |
+
+### Track C — Additional Venue Adapters (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Additional venue adapters](docs/prds/PRD-P1-PHASE-14-additional-venue-adapters-260315.md) | M-PRD-124 — Manifold Markets adapter, Metaculus adapter, VenueAdapter capability flags, adapter scaffolding documentation |
+
+### Dependency graph (Phase 14)
+
+```
+Wave 1 (P0 — parallel):
+  122 Execution Quality Attribution       ✓ COMPLETE
+  124 Additional Venue Adapters           ✓ COMPLETE
+
+Wave 2 (P0 — after Wave 1):
+  123 Leader Reputation & Decay           ✓ COMPLETE
+```
+
+### Deferred to Phase 15
+
+| Feature | Description | Depends on |
+|---------|-------------|------------|
+| Cross-venue portfolio construction | Extend portfolio.py optimization across all registered venues | M-PRD-124 ✓ |
+| Live leader discovery / wallet monitoring | Automated on-chain scanning for new high-quality leaders | M-PRD-123 ✓ |
+| Real-time rebalancing loop | Streaming engine reacting to Dragonfly events | M-PRD-122 ✓, M-PRD-123 ✓ |
+
+All Phase 15 prerequisites are now satisfied.
+
+---
+
+## Phase 15: Copy Trading Intelligence — Cross-Venue Portfolio, Discovery, Rebalancing (this repo — complete)
+
+PRDs in `docs/prds/`. Rollup: [PRDS-repo-rollup-phase15-260315.md](docs/prds/PRDS-repo-rollup-phase15-260315.md).
+
+Phase 15: 3 PRDs, 3 milestones, 33 tasks, 43 tests — all passing.
+
+### Track A — Cross-Venue Portfolio Construction (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [Cross-venue portfolio](docs/prds/PRD-P0-PHASE-15-cross-venue-portfolio-260315.md) | M-PRD-125 — SLSQP optimization across all registered venues with fee-adjusted edges, Ledoit-Wolf shrinkage covariance, venue exposure constraints (max 60%), intra/cross-venue correlation modeling, 2 API endpoints |
+
+### Track B — Leader Discovery Pipeline (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [Leader discovery pipeline](docs/prds/PRD-P0-PHASE-15-leader-discovery-pipeline-260315.md) | M-PRD-126 — Automated crawler integration with scheduler, multi-venue aggregation, quality filtering, LEADER_DISCOVERED event emission, auto-reputation initialization for qualifying candidates, 3 API endpoints |
+
+### Track C — Rebalancing Reactor (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Rebalancing reactor](docs/prds/PRD-P1-PHASE-15-rebalancing-reactor-260315.md) | M-PRD-127 — Event-driven reactor subscribing to 5 event types (regime change, drift alert, leader discovered, trade settled, wallet intel), cooldown enforcement, SQLite audit trail, trigger priority, 3 API endpoints, 2 new event types |
+
+### Dependency graph (Phase 15)
+
+```
+Wave 1 (P0 — parallel):
+  125 Cross-Venue Portfolio Construction   ✓ COMPLETE
+  126 Leader Discovery Pipeline            ✓ COMPLETE
+
+Wave 2 (P1 — after Wave 1):
+  127 Rebalancing Reactor                  ✓ COMPLETE
+```
+
+### New source modules
+
+- `src/mentat/polymarket/cross_venue_portfolio.py` — VenueLeaderEntry, CrossVenueConstraints, build_cross_venue_cache, filter/optimize functions
+- `src/mentat/polymarket/discovery.py` — DiscoveryPipeline, DiscoveryStatus, DiscoveryCandidate
+- `src/mentat/polymarket/rebalancing.py` — RebalancingReactor, RebalanceConfig, RebalanceRecord
+
+### New API endpoints (8 total)
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| POST | `/api/portfolio/cross-venue/optimize` | Optimize cross-venue portfolio allocation |
+| GET | `/api/portfolio/cross-venue/current` | Get current cross-venue allocation |
+| GET | `/api/discovery/status` | Discovery pipeline status |
+| GET | `/api/discovery/candidates` | List discovered candidates |
+| POST | `/api/discovery/scan` | Trigger manual discovery scan |
+| GET | `/api/rebalancing/status` | Reactor status |
+| GET | `/api/rebalancing/history` | Rebalance decision audit trail |
+| POST | `/api/rebalancing/configure` | Update reactor config |
+
+---
+
+## Phase 16: Copy-Trading Backtester, Lifecycle Wiring, Portfolio Tracking (this repo — complete)
+
+PRDs in `docs/prds/`. Rollup: [PRDS-repo-rollup-phase16-260315.md](docs/prds/PRDS-repo-rollup-phase16-260315.md).
+
+Phase 16: 3 PRDs, 3 milestones, 35 tests — all passing.
+
+### Track A — Lifecycle Wiring (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [Lifecycle wiring](docs/prds/PRD-P0-PHASE-16-lifecycle-wiring-260315.md) | M-PRD-128 — Auto-start scheduler (with discovery scan job) and rebalancing reactor on app startup via lifespan.py. Configurable via `MENTAT_AUTO_SCHEDULER` and `MENTAT_AUTO_REACTOR` env vars. Reactor start/stop API endpoints. |
+
+### Track B — Copy-Trading Portfolio Backtester (P0)
+
+| PRD | Description |
+|-----|-------------|
+| [Copy-trading backtester](docs/prds/PRD-P0-PHASE-16-copy-trading-backtester-260315.md) | M-PRD-129 — Replay historical leader trade streams through the full copy-trading pipeline (discovery filter → portfolio optimizer → rebalancing). 3 allocation methods, fee-adjusted returns, 5-factor per-leader attribution, equity curve with Sharpe/Sortino/Calmar/drawdown metrics. |
+
+### Track C — Portfolio Performance Tracker (P1)
+
+| PRD | Description |
+|-----|-------------|
+| [Portfolio performance tracker](docs/prds/PRD-P1-PHASE-16-portfolio-performance-tracker-260315.md) | M-PRD-130 — Historical portfolio state persistence with SQLite. Records snapshots on each optimize/rebalance, computes weight stability and aggregated metrics. 2 API endpoints for history and performance. |
+
+### Dependency graph (Phase 16)
+
+```
+Wave 1 (P0 — parallel):
+  128 Lifecycle Wiring                     ✓ COMPLETE
+  129 Copy-Trading Portfolio Backtester    ✓ COMPLETE
+
+Wave 2 (P1 — after Wave 1):
+  130 Portfolio Performance Tracker        ✓ COMPLETE
+```
+
+### New source modules
+
+- `src/mentat/backtest/copy_trading.py` — LeaderTradeStream, CopyTradingBacktestConfig, run_copy_trading_backtest
+- `src/mentat/polymarket/portfolio_tracker.py` — PortfolioTracker, PortfolioSnapshot, PortfolioPerformance
+
+### New API endpoints (5 total)
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| POST | `/api/backtest/copy-trading` | Run copy-trading portfolio backtest |
+| POST | `/api/rebalancing/start` | Start reactor background thread |
+| POST | `/api/rebalancing/stop` | Stop reactor background thread |
+| GET | `/api/portfolio/history` | Historical portfolio snapshots |
+| GET | `/api/portfolio/performance` | Aggregated portfolio metrics |
+
+---
+
+## Phase 17: Research Data Integration (this repo — complete)
+
+Fork and integration of [Jon-Becker/prediction-market-analysis](https://github.com/Jon-Becker/prediction-market-analysis) (MIT, 2.2k stars) as `mentat.research` module. Fills mentat's primary gap: no bulk data collection capability.
+
+Phase 17: 1 PRD, 7 phases, 221 tests — all passing.
+
+PRD: [PRD-P0-PHASE-17-research-data-integration-260316.md](docs/prds/PRD-P0-PHASE-17-research-data-integration-260316.md)
+
+### P0 — Foundation, Indexers, Analysis, Adapters, Integration Wiring
+
+| Component | Description |
+|-----------|-------------|
+| Module scaffold | `src/mentat/research/` with common/, indexers/, analysis/, adapters/ |
+| `NormalizedMarket` | New venue-agnostic market type in `venues/types.py` |
+| Common ABCs | Analysis ABC, Indexer ABC, ParquetStorage, ChartConfig, HTTP retry |
+| Kalshi indexers | Research client (full enumeration, pagination, auth, rate limiting), trades + markets indexers |
+| Polymarket indexers | Research client (Gamma + Data API), trades (blockchain via Web3), markets indexer |
+| Blockchain decoding | PolygonClient, OrderFilled event decoder, BlockchainTrade model |
+| 22 analyses | AnalysisRegistry with auto-discovery — 15 Kalshi, 3 Polymarket, 1 cross-venue animated, 3 original |
+| Adapter layer | `adapters/normalize.py` — PMA models -> NormalizedTrade/NormalizedMarket (59 tests) |
+| API endpoints | GET/POST `/api/research/analyses/*`, `/api/research/indexers/*` |
+| Event bus | 4 new event types: `research.{indexer,analysis}.{completed,failed}` |
+| Scheduler | `research_backfill` job (disabled by default, `MENTAT_RESEARCH_BACKFILL_ENABLED=1`) |
+| Prometheus | 4 metrics: analysis/indexer duration histograms + execution counters |
+| Governance | 4 new event-to-audit-log mappings in event bridge |
+| Feature bridge | 20+ feature specs with extractor DSL, auto-publish from analysis API, lineage tracking |
+| Calibration bridge | CalibrationCurve from win_rate_by_price, IDW-blended probability adjustment, per-venue cache |
+| Calibration API | GET `/api/research/calibration/{venue}`, GET `/api/research/features`, POST `/api/research/features/register` |
+| Attribution bridge | On-chain fee enrichment: uint256→USDC, tx hash matching, `compute_fee_accuracy()` |
+| Fee accuracy API | GET `/api/research/fee-accuracy` — estimated vs on-chain fee comparison metrics |
+| Block resolver | `BlockTimestampResolver`: 2-level cache (LRU + JSON disk), lazy web3, deduplicating bulk resolution |
+| FPMM indexer | `FPMMTradesIndexer`: FPMMBuy/FPMMSell event decoder, cursor-based backfill, parquet output |
+| FPMM normalization | `normalize_fpmm_trade()`: legacy AMM trades → NormalizedTrade with `legacy_fpmm` flag |
+| Storage read | `ParquetStorage.read()`: generic subdirectory parquet concatenation |
+| Optional deps | `research`, `research-blockchain`, `research-viz`, `research-all` groups in pyproject.toml |
+| Tests | 221 tests: 59 adapter + 31 analysis + 25 integration + 45 feature/calibration bridge + 29 attribution bridge + 32 blocks/FPMM (all passing) |
+
+---
+
 ## Success criteria
 
 ### Phase 1 (Research Foundation)
@@ -694,12 +888,22 @@ APIs already implemented in Phases 6-7.
 - At least one trained model backtested with Sharpe/Sortino/drawdown reported.
 - ONNX model + feature config + short doc delivered for use in Crank.
 
-### Current (Phase 12 complete)
-- 1138 tests passing across all modules.
+### Current (Phase 17 complete, Phase 13 cross-repo items pending)
+- 1788 tests passing across all modules.
 - Strict mypy type checking passes on `mentat.api` package (0 errors, 12 files).
-- Full ML service API: 80+ endpoints covering training, evaluation, backtesting, governance, execution, features, observability.
+- Full ML service API: 103+ endpoints covering training, evaluation, backtesting, governance, execution, features, observability, attribution, reputation, discovery, rebalancing, portfolio tracking.
 - Model governance: audit log, lineage chain, model cards, promotion decisions with event bridge.
 - Production infrastructure: Dockerfile, K8s manifests, Helm chart, Prometheus metrics, alerting pipeline, DragonflyDB bridge.
 - Advanced ML: ensemble methods, temporal attention, online learning with ONNX export.
 - Advanced backtesting: walk-forward optimization, regime-aware sizing, portfolio-level backtesting.
 - Feature store: 10-module system with registry, streaming computation, point-in-time retrieval, serving API.
+- Copy trading intelligence: leader classification (heuristic + ML), quality scoring, temporal arb detection, portfolio optimization, drift monitoring across Polymarket + Kalshi.
+- Execution quality attribution: 5-factor PnL decomposition (leader alpha, timing slippage, fee drag, regime mismatch, correlation cost) per trade, leader, and portfolio.
+- Leader reputation: EWMA-based temporal score with regime-conditional decay (calm/transition/crisis), trend classification, observation blending with attribution data.
+- Multi-venue support: 4 venue adapters (Polymarket, Kalshi, Manifold Markets, Metaculus) with capability flags differentiating trading venues from signal sources.
+- Cross-venue portfolio construction: SLSQP optimization across all venues with fee-adjusted edges, Ledoit-Wolf shrinkage covariance, venue exposure constraints.
+- Automated leader discovery: scheduler-integrated crawler with quality filtering, event bus integration, auto-reputation initialization for new candidates.
+- Event-driven rebalancing: reactor subscribing to 5 event types with cooldown enforcement, SQLite audit trail, trigger priority, Prometheus metrics.
+- Lifecycle automation: scheduler and reactor auto-start on app startup, discovery scan as scheduled job (configurable interval).
+- Copy-trading backtester: replay historical leader trades through the full pipeline with fee-adjusted returns, 3 allocation methods, periodic rebalancing, and 5-factor per-leader attribution.
+- Portfolio performance tracking: SQLite-backed historical state persistence with snapshot recording and aggregated metrics (weight stability, rebalance count).

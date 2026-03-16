@@ -199,6 +199,25 @@ Set **`NEXT_PUBLIC_MENTAT_API_URL`** in Crank Control's `.env` to the Mentat ser
 | GET | `/api/features/latest/{entity_id}` | Get latest features for an entity |
 | GET | `/api/features/historical` | Get historical features (point-in-time or range) |
 | GET | `/api/features/serving/metrics` | Get feature serving performance metrics |
+| GET | `/api/execution/attribution/{trade_id}` | Get PnL attribution for a settled trade |
+| GET | `/api/execution/attribution/leader/{address}` | Aggregated PnL attribution for a leader |
+| GET | `/api/execution/attribution/portfolio` | Portfolio-level PnL attribution |
+| GET | `/api/polymarket/leaders/{address}/reputation` | Get leader reputation score |
+| GET | `/api/polymarket/leaders/reputation` | List all leader reputations |
+| POST | `/api/polymarket/leaders/{address}/reputation/update` | Force reputation update |
+| POST | `/api/portfolio/cross-venue/optimize` | Optimize cross-venue portfolio allocation |
+| GET | `/api/portfolio/cross-venue/current` | Get current cross-venue allocation |
+| GET | `/api/discovery/status` | Get discovery pipeline status |
+| GET | `/api/discovery/candidates` | List discovered leader candidates |
+| POST | `/api/discovery/scan` | Trigger manual discovery scan |
+| GET | `/api/rebalancing/status` | Get rebalancing reactor status |
+| GET | `/api/rebalancing/history` | Get rebalance decision history |
+| POST | `/api/rebalancing/configure` | Update reactor configuration |
+| POST | `/api/rebalancing/start` | Start reactor background thread |
+| POST | `/api/rebalancing/stop` | Stop reactor background thread |
+| POST | `/api/backtest/copy-trading` | Run copy-trading portfolio backtest |
+| GET | `/api/portfolio/history` | Historical portfolio snapshots |
+| GET | `/api/portfolio/performance` | Aggregated portfolio performance metrics |
 
 ---
 
@@ -4375,5 +4394,458 @@ The `POST /api/exec-algos/optimal-split` endpoint returns:
   }
 }
 ```
+
+---
+
+### GET /api/execution/attribution/{trade_id}
+
+**Purpose:** Get PnL attribution for a single settled trade. Decomposes realized PnL into 5 orthogonal factors. Computes on-demand if not cached.
+
+**Path params:** `trade_id` — execution trade ID.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "trade_id": "t1",
+  "leader_address": "0x1234...",
+  "venue": "polymarket",
+  "realized_pnl": 5.0,
+  "leader_alpha": 3.5,
+  "timing_slippage": -0.8,
+  "fee_drag": -0.5,
+  "regime_mismatch": 0.0,
+  "correlation_cost": 2.8,
+  "attribution_ts": "2026-03-15T00:00:00Z"
+}
+```
+
+**Invariant:** `leader_alpha + timing_slippage + fee_drag + regime_mismatch + correlation_cost == realized_pnl` (within 1e-8).
+
+**Errors:**
+- `404` — Trade not found.
+- `400` — Trade exists but is not yet settled.
+
+---
+
+### GET /api/execution/attribution/leader/{address}
+
+**Purpose:** Aggregated PnL attribution for a leader over a time window.
+
+**Path params:** `address` — leader wallet address.
+
+**Query params:**
+- `window_days` (int, default 30, range 1-365) — lookback window.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "leader_address": "0x1234...",
+  "window_start_ms": 1700000000000,
+  "window_end_ms": 1710000000000,
+  "n_trades": 15,
+  "total_pnl": 42.5,
+  "total_alpha": 35.0,
+  "total_slippage": -3.2,
+  "total_fee_drag": -5.0,
+  "total_regime_mismatch": -1.0,
+  "total_correlation_cost": 16.7,
+  "alpha_pct": 82.35,
+  "slippage_pct": -7.53,
+  "fee_drag_pct": -11.76,
+  "per_trade": []
+}
+```
+
+**Errors:**
+- `404` — No attributions found for leader.
+
+---
+
+### GET /api/execution/attribution/portfolio
+
+**Purpose:** Portfolio-level PnL attribution aggregated across all leaders.
+
+**Query params:**
+- `window_days` (int, default 30, range 1-365) — lookback window.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "window_start_ms": 0,
+  "window_end_ms": 0,
+  "n_leaders": 3,
+  "n_trades": 45,
+  "total_pnl": 120.0,
+  "total_alpha": 95.0,
+  "total_slippage": -10.0,
+  "total_fee_drag": -15.0,
+  "total_regime_mismatch": -2.0,
+  "total_correlation_cost": 52.0,
+  "per_leader": [...]
+}
+```
+
+Returns empty portfolio (n_leaders=0, n_trades=0) if no attributions exist.
+
+---
+
+### GET /api/polymarket/leaders/{address}/reputation
+
+**Purpose:** Get the current reputation score and trend for a leader.
+
+**Path params:** `address` — leader wallet address.
+
+**Response:** `200 OK`, JSON:
+
+```json
+{
+  "leader_address": "0x1234...",
+  "reputation_score": 0.72,
+  "grade": "B",
+  "n_observations": 15,
+  "trend": "rising",
+  "trend_slope": 3.5,
+  "last_updated": "2026-03-15T10:30:00Z"
+}
+```
+
+**Grading:** A (≥0.8), B (≥0.6), C (≥0.4), D (≥0.2), F (<0.2).
+
+**Trend:** Classified via OLS slope on recent history: rising (>2.0), stable (-2.0 to 2.0), declining (<-2.0).
+
+**Errors:**
+- `404` — Leader not tracked (no reputation data).
+
+---
+
+### GET /api/polymarket/leaders/reputation
+
+**Purpose:** List all tracked leader reputations.
+
+**Query params:**
+- `sort_by` (str, default "reputation_score") — sort field. Options: "reputation_score", "trend_slope", "n_observations".
+- `limit` (int, default 100) — max results.
+
+**Response:** `200 OK`, JSON array of reputation objects (same shape as single-leader response).
+
+---
+
+### POST /api/polymarket/leaders/{address}/reputation/update
+
+**Purpose:** Force a reputation update for a leader using their latest cached quality score.
+
+**Path params:** `address` — leader wallet address.
+
+**Response:** `200 OK`, JSON reputation object (same shape as GET).
+
+**Side effect:** Also triggered automatically by `POST /api/polymarket/analyze` for each analyzed leader.
+
+**EWMA decay rates (regime-conditional):**
+- Calm: α=0.05 (slow decay, stable markets)
+- Transition: α=0.10 (medium decay)
+- Crisis: α=0.20 (fast decay, rapid adaptation)
+
+**Observation blending:** 50% quality_score + 30% attribution_alpha + 20% execution_win_rate (falls back to quality-only when attribution unavailable).
+
+**Errors:**
+- `404` — No cached analysis exists for leader.
+
+---
+
+## Phase 15 — Cross-Venue Portfolio, Discovery, Rebalancing
+
+### POST /api/portfolio/cross-venue/optimize
+
+**Purpose:** Optimize portfolio allocation across multiple registered venues with fee-adjusted edges, venue exposure constraints, and cross-venue correlation modeling.
+
+**Request body:** JSON:
+```json
+{
+  "venue_caches": {
+    "polymarket": { "0x1": { "edge_summary": { "mean_edge": 0.015, "n_trades": 50 } } },
+    "kalshi": { "0x2": { "edge_summary": { "mean_edge": 0.02, "n_trades": 40 } } }
+  },
+  "min_quality": 40.0,
+  "min_trades": 10,
+  "min_leaders": 3,
+  "max_venue_pct": 0.60
+}
+```
+
+**Response:** `200 OK`, JSON:
+```json
+{
+  "weights": { "polymarket:0x1": 0.55, "kalshi:0x2": 0.45 },
+  "expected_edge": 0.017,
+  "expected_variance": 0.0004,
+  "n_leaders": 2,
+  "family_exposure": { "venue:polymarket": 0.55, "venue:kalshi": 0.45 },
+  "included": [ ... ],
+  "excluded": [ ... ]
+}
+```
+
+**Notes:** Uses SLSQP optimization with Ledoit-Wolf shrinkage covariance. Intra-venue correlation = 0.3, cross-venue correlation = 0.05. Fee rates are venue-specific (Polymarket 2%, Kalshi 7%, Manifold 0%).
+
+---
+
+### GET /api/portfolio/cross-venue/current
+
+**Purpose:** Get the current cross-venue portfolio allocation if one has been computed.
+
+**Response:** `200 OK`, JSON with current allocation or empty weights if none computed.
+
+---
+
+### GET /api/discovery/status
+
+**Purpose:** Get the current status of the leader discovery pipeline.
+
+**Response:** `200 OK`, JSON:
+```json
+{
+  "running": false,
+  "last_scan_at": "2026-03-15T00:00:00Z",
+  "scan_duration_secs": 12.3,
+  "candidates_found": 150,
+  "candidates_passing": 42,
+  "candidates_flagged": 3,
+  "scan_source": "polymarket_leaderboard",
+  "error": null
+}
+```
+
+---
+
+### GET /api/discovery/candidates
+
+**Purpose:** List discovered leader candidates from the most recent scan.
+
+**Query params:**
+- `min_quality` (float, optional) — minimum quality score filter (default: 0)
+
+**Response:** `200 OK`, JSON array:
+```json
+[
+  {
+    "address": "0xabc",
+    "handle": "trader42",
+    "venue": "polymarket",
+    "quality_score": 78.5,
+    "quality_grade": "B",
+    "recommendation": "copy",
+    "pnl_usd": 15234.56,
+    "win_rate": 0.6543,
+    "n_trades": 120,
+    "discovered_at": "2026-03-15T00:00:00Z",
+    "strategy_family": "directional"
+  }
+]
+```
+
+---
+
+### POST /api/discovery/scan
+
+**Purpose:** Trigger a manual discovery scan. Runs the crawler, filters by quality, emits `LEADER_DISCOVERED` events for new candidates, and initializes reputation for qualifying leaders.
+
+**Response:** `200 OK`, JSON with `DiscoveryStatus` (same shape as GET status).
+
+---
+
+### GET /api/rebalancing/status
+
+**Purpose:** Get the current status of the rebalancing reactor.
+
+**Response:** `200 OK`, JSON:
+```json
+{
+  "running": false,
+  "enabled": true,
+  "auto_execute": false,
+  "cooldown_seconds": 300.0,
+  "min_weight_shift": 0.05,
+  "total_triggered": 12,
+  "total_skipped": 3,
+  "last_rebalance_time": 1742012345.6
+}
+```
+
+---
+
+### GET /api/rebalancing/history
+
+**Purpose:** Get recent rebalance decision history from the audit trail.
+
+**Query params:**
+- `limit` (int, optional) — max records to return (default: 50)
+
+**Response:** `200 OK`, JSON array:
+```json
+[
+  {
+    "record_id": "uuid",
+    "trigger": "regime_change",
+    "trigger_event_id": "evt-123",
+    "timestamp": "2026-03-15T00:00:00Z",
+    "executed": false,
+    "skipped_reason": "auto_execute disabled",
+    "old_weights": { "0x1": 0.5, "0x2": 0.5 },
+    "new_weights": { "0x1": 0.6, "0x2": 0.4 },
+    "weight_shift": 0.2
+  }
+]
+```
+
+---
+
+### POST /api/rebalancing/configure
+
+**Purpose:** Update reactor configuration at runtime.
+
+**Request body:** JSON (all fields optional):
+```json
+{
+  "cooldown_seconds": 60.0,
+  "enabled": true,
+  "auto_execute": false,
+  "min_weight_shift": 0.05
+}
+```
+
+**Response:** `200 OK`, JSON with full reactor status (same shape as GET status).
+
+---
+
+## Phase 16 — Backtester, Lifecycle, Portfolio Tracking
+
+### POST /api/rebalancing/start
+
+**Purpose:** Start the rebalancing reactor background thread. Subscribes to EventBus events and begins processing triggers.
+
+**Response:** `200 OK`, JSON with reactor status (same shape as GET status).
+
+---
+
+### POST /api/rebalancing/stop
+
+**Purpose:** Stop the rebalancing reactor background thread.
+
+**Response:** `200 OK`, JSON with reactor status.
+
+---
+
+### POST /api/backtest/copy-trading
+
+**Purpose:** Run a copy-trading portfolio backtest. Replays historical leader trade streams through the discovery → portfolio → rebalancing pipeline in simulation.
+
+**Request body:** JSON:
+```json
+{
+  "leader_streams": [
+    {
+      "address": "0x1",
+      "venue": "polymarket",
+      "trades": [{"pnl": 50.0}, {"pnl": -20.0}],
+      "quality_score": 75.0,
+      "fee_rate": 0.02
+    }
+  ],
+  "starting_equity": 100000.0,
+  "rebalance_every_n_trades": 50,
+  "min_quality": 40.0,
+  "min_trades_per_leader": 10,
+  "max_venue_pct": 0.60,
+  "fee_adjusted": true,
+  "allocation_method": "edge_weighted"
+}
+```
+
+**Allocation methods:** `equal_weight`, `edge_weighted` (quality × log trades), `quality_weighted`.
+
+**Response:** `200 OK`, JSON:
+```json
+{
+  "equity_curve": [100000.0, 100050.0, ...],
+  "metrics": {
+    "total_return_pct": 12.5,
+    "max_drawdown_pct": 3.2,
+    "sharpe_ratio": 1.85,
+    "sortino_ratio": 2.4,
+    "calmar_ratio": 3.9,
+    "win_rate": 0.58,
+    "final_equity": 112500.0,
+    "n_periods": 200
+  },
+  "leader_attribution": [
+    {
+      "address": "0x1",
+      "venue": "polymarket",
+      "weight": 0.45,
+      "pnl_contribution": 0.035,
+      "standalone_sharpe": 1.2,
+      "factors": {
+        "leader_alpha": 0.04,
+        "fee_drag": -0.003,
+        "timing_slippage": 0.0,
+        "correlation_cost": -0.002
+      }
+    }
+  ],
+  "rebalance_log": [...],
+  "config": {...},
+  "n_leaders": 4,
+  "n_trades_total": 400,
+  "venues_used": ["polymarket", "kalshi"]
+}
+```
+
+---
+
+### GET /api/portfolio/history
+
+**Purpose:** Get historical portfolio snapshots recorded on each optimize/rebalance.
+
+**Query params:**
+- `limit` (int, optional) — max snapshots to return (default: 50, max: 500)
+
+**Response:** `200 OK`, JSON array:
+```json
+[
+  {
+    "snapshot_id": "uuid",
+    "timestamp": "2026-03-15T00:00:00Z",
+    "weights": {"0x1": 0.6, "0x2": 0.4},
+    "expected_edge": 0.015,
+    "n_leaders": 2,
+    "source": "rebalance",
+    "rebalance_record_id": "uuid-or-null"
+  }
+]
+```
+
+---
+
+### GET /api/portfolio/performance
+
+**Purpose:** Get aggregated portfolio performance metrics computed from all historical snapshots.
+
+**Response:** `200 OK`, JSON:
+```json
+{
+  "total_snapshots": 25,
+  "first_snapshot_at": "2026-03-01T00:00:00Z",
+  "last_snapshot_at": "2026-03-15T00:00:00Z",
+  "total_rebalances": 8,
+  "avg_leaders": 5.2,
+  "avg_expected_edge": 0.012,
+  "weight_stability": 0.15
+}
+```
+
+**`weight_stability`:** Mean absolute weight change between consecutive snapshots. Lower = more stable portfolio.
 
 ---

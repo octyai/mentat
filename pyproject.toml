@@ -31,6 +31,32 @@ dependencies = [
 dev = ["pytest>=7.0", "pytest-cov", "httpx>=0.27"]
 scripts = ["pyyaml>=6.0"]   # for scripts/download_binance_historical.py --config *.yaml
 dragonfly = ["redis[hiredis]>=5.0"]
+research = [
+    "duckdb>=1.0",
+    "httpx>=0.28",
+    "tenacity>=8.0",
+    "tqdm>=4.60",
+]
+research-kalshi = [
+    "mentat[research]",
+]
+research-polymarket = [
+    "mentat[research]",
+]
+research-blockchain = [
+    "mentat[research]",
+    "web3>=6.0",
+]
+research-viz = [
+    "mentat[research]",
+    "matplotlib>=3.9",
+    "imageio>=2.36",
+]
+research-all = [
+    "mentat[research]",
+    "mentat[research-blockchain]",
+    "mentat[research-viz]",
+]
 
 [project.scripts]
 mentat = "mentat.cli:main"
@@ -72,6 +98,7 @@ module = [
     "mentat.execution.*",
     "mentat.monitor.*",
     "mentat.governance.*",
+    "mentat.research.*",
     "mentat.log_config",
     "mentat.cli",
 ]
@@ -90,6 +117,13 @@ module = [
     "pyarrow.*",
     "pandas.*",
     "redis.*",
+    "duckdb.*",
+    "httpx.*",
+    "tenacity.*",
+    "tqdm.*",
+    "web3.*",
+    "matplotlib.*",
+    "imageio.*",
 ]
 ignore_missing_imports = true
 
