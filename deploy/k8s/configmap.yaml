@@ -27,3 +27,6 @@ data:
   MENTAT_RBAC_DEFAULT_ROLES: "viewer"
   # Dragonfly subscriber: comma-separated channels to subscribe to (default: all 7)
   # MENTAT_DRAGONFLY_SUBSCRIBE_CHANNELS: "crank:orders,crank:regime,crank:risk,crank:strategy_events,crank:wallet_intel,crank:market_discovery,crank:copytrade"
+  # Crawler: Dragonfly URL for publishing scored leader candidates
+  # Must match Crank's [dragonfly].url so both read/write the same keys.
+  DRAGONFLY_URL: "redis://dragonfly:6379"

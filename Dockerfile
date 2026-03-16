@@ -17,7 +17,8 @@ COPY pyproject.toml uv.lock ./
 COPY src/ src/
 
 # Install the package (production only — no dev/test dependencies)
-RUN uv sync --no-dev --frozen
+# Include dragonfly extra for crawler → Dragonfly publishing
+RUN uv sync --no-dev --frozen --extra dragonfly
 
 # Create data directories with correct ownership
 RUN mkdir -p models /data && \

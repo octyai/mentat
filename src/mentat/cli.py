@@ -673,6 +673,11 @@ def main() -> int:
     va_parser = subparsers.add_parser("validate-artifact", help="Validate an artifact bundle directory (bundle.json, report.md, required files).")
     va_parser.add_argument("path", type=Path, help="Path to the bundle directory to validate.")
 
+    cr_parser = subparsers.add_parser("crawl", help="Run Polymarket leader discovery crawler (scan leaderboard, score, publish to Dragonfly).")
+    cr_parser.add_argument("--dry-run", action="store_true", help="Run without publishing results to Dragonfly.")
+    cr_parser.add_argument("--max-candidates", type=int, default=None, help="Override max candidates per cycle.")
+    cr_parser.add_argument("--categories", type=str, default=None, help="Comma-separated leaderboard categories (e.g. CRYPTO,OVERALL).")
+
     args = parser.parse_args()
 
     # Import for evaluation harness
@@ -921,6 +926,32 @@ def main() -> int:
         except Exception as e:
             print(f"Error: {e}", file=sys.stderr)
             return 1
+    if args.command == "crawl":
+        from mentat.polymarket.crawler import publish_result, run_crawler
+        from mentat.polymarket.crawler_config import CrawlerConfig
+        from mentat.log_config import configure_logging
+        configure_logging()
+        cfg = CrawlerConfig.from_env()
+        if args.max_candidates is not None:
+            cfg.max_candidates_per_cycle = args.max_candidates
+        if args.categories is not None:
+            cfg.leaderboard_categories = [c.strip() for c in args.categories.split(",")]
+        result = run_crawler(cfg)
+        for i, c in enumerate(result.candidates[:10]):
+            print(
+                f"  #{i + 1} {c.wallet[:12]} ({c.handle or '—'}) "
+                f"pnl=${c.pnl_usd:.0f} wr={c.win_rate * 100:.0f}% "
+                f"grade={c.quality_grade} rec={c.recommendation}"
+            )
+        if not args.dry_run:
+            ok = publish_result(result, cfg)
+            if ok:
+                print(f"Published {len(result.candidates)} candidates to Dragonfly.")
+            else:
+                print("WARNING: Dragonfly not available — results NOT published.", file=__import__('sys').stderr)
+        else:
+            print(f"Dry run: {len(result.candidates)} candidates (not published).")
+        return 0
     if args.command == "validate-artifact":
         from mentat.export.bundle_validator import BundleValidationError, validate_bundle
         try:

@@ -1,0 +1,227 @@
+# Tests for mentat.polymarket.data_api — dataclass parsing + helpers.
+#
+# These tests validate the from_api() classmethods and type coercion,
+# not actual HTTP calls.
+
+import pytest
+
+from mentat.polymarket.data_api import (
+    ClosedPositionEntry,
+    HolderEntry,
+    LeaderboardEntry,
+    PositionEntry,
+    TradeEntry,
+    WalletProfile,
+)
+
+
+# ── LeaderboardEntry.from_api ─────────────────────────────────────────
+
+
+def test_leaderboard_entry_basic():
+    raw = {
+        "rank": "42",
+        "proxyWallet": "0xAbC123",
+        "userName": "CryptoKing",
+        "pnl": 85000.5,
+        "vol": 1200000,
+        "profileImage": "https://img.example.com/abc.png",
+        "xUsername": "cryptoking",
+        "verifiedBadge": True,
+    }
+    e = LeaderboardEntry.from_api(raw)
+    assert e.rank == "42"
+    assert e.proxy_wallet == "0xabc123"  # lowercased
+    assert e.user_name == "CryptoKing"
+    assert e.pnl == 85000.5
+    assert e.vol == 1200000.0
+    assert e.verified_badge is True
+
+
+def test_leaderboard_entry_string_numbers():
+    raw = {"rank": "1", "proxyWallet": "0xABC", "userName": "", "pnl": "42000.5", "vol": "800000"}
+    e = LeaderboardEntry.from_api(raw)
+    assert e.pnl == 42000.5
+    assert e.vol == 800000.0
+
+
+def test_leaderboard_entry_missing_fields():
+    e = LeaderboardEntry.from_api({})
+    assert e.proxy_wallet == ""
+    assert e.pnl == 0.0
+    assert e.verified_badge is False
+
+
+# ── PositionEntry.from_api ────────────────────────────────────────────
+
+
+def test_position_entry_camelcase():
+    raw = {
+        "conditionId": "cond1",
+        "title": "BTC above 100k",
+        "slug": "btc-100k",
+        "outcome": "Yes",
+        "size": "150",
+        "avgPrice": "0.55",
+        "initialValue": "82.5",
+        "currentValue": "90.0",
+        "cashPnl": "7.5",
+        "percentPnl": "9.09",
+        "realizedPnl": "0",
+        "curPrice": "0.60",
+    }
+    p = PositionEntry.from_api(raw)
+    assert p.condition_id == "cond1"
+    assert p.title == "BTC above 100k"
+    assert p.size == 150.0
+    assert p.avg_price == 0.55
+    assert p.cur_price == 0.60
+
+
+def test_position_entry_snake_case():
+    raw = {
+        "condition_id": "cond2",
+        "title": "ETH merge",
+        "slug": "eth-merge",
+        "outcome": "No",
+        "size": 200,
+        "avg_price": 0.40,
+        "initial_value": 80,
+        "current_value": 60,
+        "cash_pnl": -20,
+        "percent_pnl": -25,
+        "realized_pnl": 0,
+        "cur_price": 0.30,
+    }
+    p = PositionEntry.from_api(raw)
+    assert p.condition_id == "cond2"
+    assert p.cash_pnl == -20.0
+
+
+# ── TradeEntry.from_api ───────────────────────────────────────────────
+
+
+def test_trade_entry_basic():
+    raw = {
+        "conditionId": "cond1",
+        "side": "buy",
+        "price": 0.55,
+        "size": 100,
+        "timestamp": 1700000000,
+        "title": "BTC above 100k",
+        "outcome": "Yes",
+        "transactionHash": "0xhash123",
+    }
+    t = TradeEntry.from_api(raw)
+    assert t.condition_id == "cond1"
+    assert t.side == "BUY"
+    assert t.price == 0.55
+    assert t.timestamp == 1700000000
+    assert t.transaction_hash == "0xhash123"
+
+
+def test_trade_entry_alternative_keys():
+    raw = {
+        "condition_id": "c2",
+        "side": "SELL",
+        "price": "0.40",
+        "usdcSize": "200",
+        "timestamp": "1700000000",
+        "transaction_hash": "0xhash456",
+    }
+    t = TradeEntry.from_api(raw)
+    assert t.condition_id == "c2"
+    assert t.size == 200.0
+    assert t.timestamp == 1700000000
+
+
+def test_trade_entry_market_key():
+    raw = {"market": "m1", "side": "buy", "price": 0.5, "size": 10, "timestamp": 1700000000}
+    t = TradeEntry.from_api(raw)
+    assert t.condition_id == "m1"
+
+
+# ── ClosedPositionEntry.from_api ──────────────────────────────────────
+
+
+def test_closed_position_entry_camelcase():
+    raw = {
+        "conditionId": "cond1",
+        "title": "BTC above 100k",
+        "outcome": "Yes",
+        "realizedPnl": 500.0,
+        "avgPrice": 0.55,
+        "totalBought": 1000.0,
+        "closedAt": 1700100000,
+    }
+    c = ClosedPositionEntry.from_api(raw)
+    assert c.realized_pnl == 500.0
+    assert c.timestamp == 1700100000
+
+
+def test_closed_position_entry_snake_case():
+    raw = {
+        "condition_id": "cond2",
+        "title": "Test",
+        "outcome": "No",
+        "realized_pnl": -200.0,
+        "avg_price": 0.60,
+        "total_bought": 500.0,
+        "timestamp": 1700200000,
+    }
+    c = ClosedPositionEntry.from_api(raw)
+    assert c.realized_pnl == -200.0
+    assert c.timestamp == 1700200000
+
+
+# ── HolderEntry.from_api ─────────────────────────────────────────────
+
+
+def test_holder_entry_proxy_wallet():
+    raw = {"proxyWallet": "0xABC", "amount": 5000.0, "pseudonym": "whale"}
+    h = HolderEntry.from_api(raw)
+    assert h.wallet == "0xabc"
+    assert h.amount == 5000.0
+    assert h.pseudonym == "whale"
+
+
+def test_holder_entry_alternative_keys():
+    raw = {"address": "0xDEF", "size": "3000"}
+    h = HolderEntry.from_api(raw)
+    assert h.wallet == "0xdef"
+    assert h.amount == 3000.0
+
+
+def test_holder_entry_empty():
+    h = HolderEntry.from_api({})
+    assert h.wallet == ""
+    assert h.amount == 0.0
+
+
+# ── WalletProfile ─────────────────────────────────────────────────────
+
+
+def test_wallet_profile_defaults():
+    p = WalletProfile(wallet="0xtest")
+    assert p.positions == []
+    assert p.trades == []
+    assert p.closed_positions == []
+    assert p.active_position_count == 0
+    assert p.total_value_usd == 0.0
+
+
+# ── Type coercion edge cases ─────────────────────────────────────────
+
+
+def test_string_number_coercion():
+    raw = {"rank": "1", "proxyWallet": "0x1", "userName": "", "pnl": "not_a_number", "vol": ""}
+    e = LeaderboardEntry.from_api(raw)
+    assert e.pnl == 0.0
+    assert e.vol == 0.0
+
+
+def test_none_values_coercion():
+    raw = {"rank": "1", "proxyWallet": "0x1", "userName": "", "pnl": None, "vol": None}
+    e = LeaderboardEntry.from_api(raw)
+    assert e.pnl == 0.0
+    assert e.vol == 0.0

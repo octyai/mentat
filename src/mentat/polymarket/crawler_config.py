@@ -1,0 +1,152 @@
+# Crawler configuration: thresholds, categories, intervals, rate limits.
+
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass, field
+
+logger = logging.getLogger(__name__)
+
+# Gate thresholds (must match Crank scoring.rs constants)
+DEFAULT_PNL_MIN_USD = 15_000.0
+DEFAULT_PNL_MAX_USD = 400_000.0
+DEFAULT_WIN_RATE_MIN = 0.70
+DEFAULT_MIN_TRADES = 20
+DEFAULT_MIN_ACTIVE_POSITIONS = 2
+DEFAULT_MIN_TRACK_RECORD_MONTHS = 2
+DEFAULT_NICHE = "crypto"
+DEFAULT_CRYPTO_WEIGHT_MIN = 0.60
+DEFAULT_MEDIAN_LIQUIDITY_MIN_USD = 50_000.0
+DEFAULT_ONE_HIT_WONDER_THRESHOLD = 0.60
+
+# Red flag thresholds
+SPREAD_BOT_WIN_RATE = 0.99
+SPREAD_BOT_TRADES_PER_DAY = 50
+VOLATILE_DRAWDOWN_THRESHOLD = 0.40
+INACTIVE_DAYS = 14
+WASH_TRADE_WINDOW_SECS = 60
+ILLIQUID_MARKET_USD = 25_000.0
+ILLIQUID_OI_SHARE = 0.20
+
+# Scoring weights (must match leader_quality.py composite)
+WEIGHT_CONSISTENCY = 0.25
+WEIGHT_DRAWDOWN = 0.20
+WEIGHT_EDGE = 0.20
+WEIGHT_TEMPORAL = 0.15
+WEIGHT_NICHE = 0.10
+WEIGHT_RISK = 0.10
+
+# Drawdown classification thresholds
+DD_CLEAN_MAX = 0.20
+DD_CLEAN_RECOVERY = 3.0
+DD_CLEAN_VOL = 0.15
+DD_MODERATE_MAX = 0.35
+DD_MODERATE_RECOVERY = 1.5
+
+
+@dataclass
+class CrawlerConfig:
+    """Configuration for the leader discovery crawler."""
+
+    # Data API
+    data_api_base_url: str = "https://data-api.polymarket.com"
+    clob_api_base_url: str = "https://clob.polymarket.com"
+    gamma_api_base_url: str = "https://gamma-api.polymarket.com"
+
+    # Rate limiting (Data API allows ~100 req/sec; we stay conservative)
+    rate_limit_rps: float = 10.0
+    timeout_secs: float = 30.0
+
+    # Crawl scope
+    leaderboard_categories: list[str] = field(
+        default_factory=lambda: ["CRYPTO", "OVERALL"]
+    )
+    leaderboard_time_periods: list[str] = field(
+        default_factory=lambda: ["ALL", "MONTH"]
+    )
+    leaderboard_limit: int = 50
+    leaderboard_max_offset: int = 1000
+    holders_scan_enabled: bool = True
+    holders_top_n: int = 100
+    max_candidates_per_cycle: int = 200
+
+    # Gate thresholds
+    pnl_min_usd: float = DEFAULT_PNL_MIN_USD
+    pnl_max_usd: float = DEFAULT_PNL_MAX_USD
+    win_rate_min: float = DEFAULT_WIN_RATE_MIN
+    min_trades: int = DEFAULT_MIN_TRADES
+    min_active_positions: int = DEFAULT_MIN_ACTIVE_POSITIONS
+    min_track_record_months: float = DEFAULT_MIN_TRACK_RECORD_MONTHS
+    niche: str = DEFAULT_NICHE
+    crypto_weight_min: float = DEFAULT_CRYPTO_WEIGHT_MIN
+    median_liquidity_min_usd: float = DEFAULT_MEDIAN_LIQUIDITY_MIN_USD
+    one_hit_wonder_threshold: float = DEFAULT_ONE_HIT_WONDER_THRESHOLD
+
+    # Dragonfly output
+    dragonfly_candidates_key: str = "crank:crawler:candidates"
+    dragonfly_pipeline_key: str = "crank:crawler:pipeline_status"
+    dragonfly_update_channel: str = "crank:crawler:updated"
+    dragonfly_trigger_channel: str = "crank:crawler:trigger_scan"
+    dragonfly_ttl_secs: int = 7200
+
+    @classmethod
+    def from_env(cls) -> CrawlerConfig:
+        """Load config from environment variables."""
+
+        def _float(key: str, default: float) -> float:
+            val = os.environ.get(key)
+            if val is None:
+                return default
+            try:
+                return float(val)
+            except ValueError:
+                logger.warning("invalid float for %s=%r, using default %s", key, val, default)
+                return default
+
+        def _int(key: str, default: int) -> int:
+            val = os.environ.get(key)
+            if val is None:
+                return default
+            try:
+                return int(val)
+            except ValueError:
+                logger.warning("invalid int for %s=%r, using default %s", key, val, default)
+                return default
+
+        def _csv(key: str, default: list[str]) -> list[str]:
+            val = os.environ.get(key)
+            if not val:
+                return default
+            return [v.strip() for v in val.split(",") if v.strip()]
+
+        return cls(
+            data_api_base_url=os.environ.get(
+                "MENTAT_POLYMARKET_DATA_API_URL", cls.data_api_base_url
+            ),
+            clob_api_base_url=os.environ.get(
+                "MENTAT_POLYMARKET_CLOB_API_URL", cls.clob_api_base_url
+            ),
+            gamma_api_base_url=os.environ.get(
+                "MENTAT_POLYMARKET_GAMMA_API_URL", cls.gamma_api_base_url
+            ),
+            rate_limit_rps=_float("MENTAT_CRAWLER_RATE_LIMIT_RPS", 10.0),
+            timeout_secs=_float("MENTAT_CRAWLER_TIMEOUT_SECS", 30.0),
+            leaderboard_categories=_csv(
+                "MENTAT_CRAWLER_CATEGORIES", ["CRYPTO", "OVERALL"]
+            ),
+            leaderboard_time_periods=_csv(
+                "MENTAT_CRAWLER_TIME_PERIODS", ["ALL", "MONTH"]
+            ),
+            leaderboard_limit=_int("MENTAT_CRAWLER_LEADERBOARD_LIMIT", 50),
+            leaderboard_max_offset=_int("MENTAT_CRAWLER_LEADERBOARD_MAX_OFFSET", 1000),
+            holders_scan_enabled=os.environ.get("MENTAT_CRAWLER_HOLDERS_SCAN", "1") in ("1", "true", "yes"),
+            max_candidates_per_cycle=_int("MENTAT_CRAWLER_MAX_CANDIDATES", 200),
+            pnl_min_usd=_float("MENTAT_CRAWLER_PNL_MIN", DEFAULT_PNL_MIN_USD),
+            pnl_max_usd=_float("MENTAT_CRAWLER_PNL_MAX", DEFAULT_PNL_MAX_USD),
+            win_rate_min=_float("MENTAT_CRAWLER_WIN_RATE_MIN", DEFAULT_WIN_RATE_MIN),
+            min_trades=_int("MENTAT_CRAWLER_MIN_TRADES", DEFAULT_MIN_TRADES),
+            min_active_positions=_int("MENTAT_CRAWLER_MIN_ACTIVE_POS", DEFAULT_MIN_ACTIVE_POSITIONS),
+            min_track_record_months=_float("MENTAT_CRAWLER_MIN_TRACK_MONTHS", DEFAULT_MIN_TRACK_RECORD_MONTHS),
+            dragonfly_ttl_secs=_int("MENTAT_CRAWLER_DRAGONFLY_TTL", 7200),
+        )
