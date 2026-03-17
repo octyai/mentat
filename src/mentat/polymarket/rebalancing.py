@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import logging
-import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
+
+from mentat.db.backend import DatabaseBackend
+from mentat.db.schema import get_schema
+from mentat.db.sqlite_backend import SqliteBackend
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +83,9 @@ class RebalancingReactor:
     def __init__(
         self,
         config: RebalanceConfig | None = None,
-        db_path: str = ":memory:",
+        db_path: str | Path = ":memory:",
+        *,
+        backend: DatabaseBackend | None = None,
     ):
         self.config = config or RebalanceConfig()
         self._lock = threading.Lock()
@@ -88,29 +95,15 @@ class RebalancingReactor:
         self._thread: threading.Thread | None = None
         self._total_triggered = 0
         self._total_skipped = 0
-        self._db = self._init_db(db_path)
 
-    def _init_db(self, db_path: str) -> sqlite3.Connection:
-        conn = sqlite3.connect(db_path, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        if db_path != ":memory:":
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA busy_timeout=5000")
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS rebalance_history (
-                record_id TEXT PRIMARY KEY,
-                trigger TEXT NOT NULL,
-                trigger_event_id TEXT NOT NULL,
-                timestamp TEXT NOT NULL,
-                executed INTEGER NOT NULL,
-                skipped_reason TEXT,
-                old_weights TEXT NOT NULL,
-                new_weights TEXT NOT NULL,
-                weight_shift REAL NOT NULL
-            )
-        """)
-        conn.commit()
-        return conn
+        if backend is not None:
+            self._backend = backend
+            self._owns_backend = False
+        else:
+            self._backend = SqliteBackend(db_path)
+            self._owns_backend = True
+
+        self._backend.execute_script(get_schema("rebalancing", self._backend.dialect))
 
     def get_status(self) -> dict[str, Any]:
         """Get reactor status."""
@@ -128,15 +121,12 @@ class RebalancingReactor:
 
     def get_history(self, limit: int = 50) -> list[dict[str, Any]]:
         """Get recent rebalance history."""
-        import json
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM rebalance_history ORDER BY timestamp DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
+        rows = self._backend.fetch_all(
+            "SELECT * FROM rebalance_history ORDER BY timestamp DESC LIMIT %s",
+            (limit,),
+        )
         result = []
-        for r in rows:
-            d = dict(r)
+        for d in rows:
             d["old_weights"] = json.loads(d["old_weights"])
             d["new_weights"] = json.loads(d["new_weights"])
             d["executed"] = bool(d["executed"])
@@ -223,7 +213,6 @@ class RebalancingReactor:
 
     def _evaluate_rebalance(self, trigger: str, event_id: str) -> None:
         """Evaluate whether to rebalance and record the decision."""
-        import json
         from uuid import uuid4
 
         now = time.monotonic()
@@ -280,19 +269,17 @@ class RebalancingReactor:
             weight_shift=weight_shift,
         )
 
-        # Persist to DB (lock protects shared connection)
-        with self._lock:
-            self._db.execute(
-                """INSERT INTO rebalance_history
-                   (record_id, trigger, trigger_event_id, timestamp, executed,
-                    skipped_reason, old_weights, new_weights, weight_shift)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (record.record_id, record.trigger, record.trigger_event_id,
-                 record.timestamp, int(record.executed), record.skipped_reason,
-                 json.dumps(record.old_weights), json.dumps(record.new_weights),
-                 record.weight_shift),
-            )
-            self._db.commit()
+        # Persist to DB
+        self._backend.execute(
+            """INSERT INTO rebalance_history
+               (record_id, trigger, trigger_event_id, timestamp, executed,
+                skipped_reason, old_weights, new_weights, weight_shift)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+            (record.record_id, record.trigger, record.trigger_event_id,
+             record.timestamp, int(record.executed), record.skipped_reason,
+             json.dumps(record.old_weights), json.dumps(record.new_weights),
+             record.weight_shift),
+        )
 
         with self._lock:
             self._total_triggered += 1
@@ -334,7 +321,6 @@ class RebalancingReactor:
     def _get_current_weights(self) -> dict[str, float]:
         """Get current portfolio weights from the app singleton."""
         try:
-            import mentat.api.app
             import sys
             mod = sys.modules.get("mentat.api.app")
             if mod is not None:
@@ -348,7 +334,6 @@ class RebalancingReactor:
     def _compute_new_weights(self) -> dict[str, float]:
         """Recompute portfolio weights using current cached data."""
         try:
-            import mentat.api.app
             import sys
             mod = sys.modules.get("mentat.api.app")
             if mod is None:
@@ -387,5 +372,5 @@ class RebalancingReactor:
     def close(self) -> None:
         """Stop reactor and close DB."""
         self.stop()
-        if self._db:
-            self._db.close()
+        if self._owns_backend:
+            self._backend.close()

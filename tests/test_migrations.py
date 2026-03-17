@@ -131,7 +131,7 @@ def test_all_runners_apply():
     """All database migration runners apply without error."""
     from mentat.migrations.runner import get_all_runners
     runners = get_all_runners()
-    assert len(runners) == 6  # governance, execution, retraining, monitor, reputation, feature_store
+    assert len(runners) == 8  # governance, execution, retraining, monitor, reputation, feature_store, portfolio_tracker, rebalancing
     for name, runner in runners.items():
         backend = SqliteBackend(":memory:")
         results = runner.run(backend)

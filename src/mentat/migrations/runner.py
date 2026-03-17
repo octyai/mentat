@@ -195,6 +195,22 @@ def _feature_store_migrations() -> MigrationRunner:
     return runner
 
 
+def _portfolio_tracker_migrations() -> MigrationRunner:
+    """Create migration runner for portfolio tracker database."""
+    from mentat.db.schema import PORTFOLIO_TRACKER_SCHEMA_SQLITE
+    runner = MigrationRunner("portfolio_tracker")
+    runner.add_migration(1, "initial_schema", sql=PORTFOLIO_TRACKER_SCHEMA_SQLITE)
+    return runner
+
+
+def _rebalancing_migrations() -> MigrationRunner:
+    """Create migration runner for rebalancing database."""
+    from mentat.db.schema import REBALANCING_SCHEMA_SQLITE
+    runner = MigrationRunner("rebalancing")
+    runner.add_migration(1, "initial_schema", sql=REBALANCING_SCHEMA_SQLITE)
+    return runner
+
+
 def get_all_runners() -> dict[str, MigrationRunner]:
     """Get migration runners for all databases."""
     return {
@@ -204,4 +220,6 @@ def get_all_runners() -> dict[str, MigrationRunner]:
         "monitor": _monitor_migrations(),
         "reputation": _reputation_migrations(),
         "feature_store": _feature_store_migrations(),
+        "portfolio_tracker": _portfolio_tracker_migrations(),
+        "rebalancing": _rebalancing_migrations(),
     }

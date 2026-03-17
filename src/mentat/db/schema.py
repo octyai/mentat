@@ -606,6 +606,84 @@ CREATE INDEX IF NOT EXISTS idx_retrain_status ON mentat.retraining_requests(stat
 
 
 # ---------------------------------------------------------------------------
+# Portfolio tracker tables
+# ---------------------------------------------------------------------------
+
+PORTFOLIO_TRACKER_SCHEMA_SQLITE = """\
+CREATE TABLE IF NOT EXISTS portfolio_snapshots (
+    snapshot_id TEXT PRIMARY KEY,
+    timestamp TEXT NOT NULL,
+    weights TEXT NOT NULL,
+    expected_edge REAL NOT NULL,
+    n_leaders INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    rebalance_record_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_snapshots_timestamp ON portfolio_snapshots(timestamp DESC);
+"""
+
+PORTFOLIO_TRACKER_SCHEMA_PG = """\
+CREATE TABLE IF NOT EXISTS timeseries.portfolio_snapshots (
+    snapshot_id TEXT NOT NULL,
+    timestamp TIMESTAMPTZ NOT NULL,
+    weights JSONB NOT NULL,
+    expected_edge DOUBLE PRECISION NOT NULL,
+    n_leaders INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    rebalance_record_id TEXT,
+    PRIMARY KEY (snapshot_id, timestamp)
+);
+SELECT create_hypertable('timeseries.portfolio_snapshots', 'timestamp',
+    if_not_exists => TRUE
+);
+
+CREATE INDEX IF NOT EXISTS idx_snapshots_source ON timeseries.portfolio_snapshots(source, timestamp DESC);
+"""
+
+
+# ---------------------------------------------------------------------------
+# Rebalancing reactor tables
+# ---------------------------------------------------------------------------
+
+REBALANCING_SCHEMA_SQLITE = """\
+CREATE TABLE IF NOT EXISTS rebalance_history (
+    record_id TEXT PRIMARY KEY,
+    trigger TEXT NOT NULL,
+    trigger_event_id TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    executed INTEGER NOT NULL,
+    skipped_reason TEXT,
+    old_weights TEXT NOT NULL,
+    new_weights TEXT NOT NULL,
+    weight_shift REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_rebalance_ts ON rebalance_history(timestamp DESC);
+"""
+
+REBALANCING_SCHEMA_PG = """\
+CREATE TABLE IF NOT EXISTS timeseries.rebalance_history (
+    record_id TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    trigger_event_id TEXT NOT NULL,
+    timestamp TIMESTAMPTZ NOT NULL,
+    executed BOOLEAN NOT NULL,
+    skipped_reason TEXT,
+    old_weights JSONB NOT NULL,
+    new_weights JSONB NOT NULL,
+    weight_shift DOUBLE PRECISION NOT NULL,
+    PRIMARY KEY (record_id, timestamp)
+);
+SELECT create_hypertable('timeseries.rebalance_history', 'timestamp',
+    if_not_exists => TRUE
+);
+
+CREATE INDEX IF NOT EXISTS idx_rebalance_trigger ON timeseries.rebalance_history(trigger, timestamp DESC);
+"""
+
+
+# ---------------------------------------------------------------------------
 # Schema initialization helpers
 # ---------------------------------------------------------------------------
 
@@ -624,6 +702,10 @@ def get_schema(name: str, dialect: str) -> str:
         ("feature_store", "postgresql"): FEATURE_STORE_SCHEMA_PG,
         ("retraining", "sqlite"): RETRAINING_SCHEMA_SQLITE,
         ("retraining", "postgresql"): RETRAINING_SCHEMA_PG,
+        ("portfolio_tracker", "sqlite"): PORTFOLIO_TRACKER_SCHEMA_SQLITE,
+        ("portfolio_tracker", "postgresql"): PORTFOLIO_TRACKER_SCHEMA_PG,
+        ("rebalancing", "sqlite"): REBALANCING_SCHEMA_SQLITE,
+        ("rebalancing", "postgresql"): REBALANCING_SCHEMA_PG,
     }
     key = (name, dialect)
     if key not in schemas:

@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
-import threading
-import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
+
+from mentat.db.backend import DatabaseBackend
+from mentat.db.schema import get_schema
+from mentat.db.sqlite_backend import SqliteBackend
 
 logger = logging.getLogger(__name__)
 
@@ -64,36 +66,26 @@ class PortfolioPerformance:
 
 
 class PortfolioTracker:
-    """Tracks portfolio state over time with SQLite persistence.
+    """Tracks portfolio state over time with database persistence.
 
-    Records snapshots on each optimize/rebalance and computes
-    historical performance metrics.
+    Accepts a ``DatabaseBackend`` directly (preferred) or just a path
+    (creates ``SqliteBackend`` internally).
     """
 
-    def __init__(self, db_path: str = ":memory:"):
-        self._lock = threading.Lock()
-        self._db = self._init_db(db_path)
+    def __init__(
+        self,
+        db_path: str | Path = ":memory:",
+        *,
+        backend: DatabaseBackend | None = None,
+    ):
+        if backend is not None:
+            self._backend = backend
+            self._owns_backend = False
+        else:
+            self._backend = SqliteBackend(db_path)
+            self._owns_backend = True
 
-    def _init_db(self, db_path: str) -> sqlite3.Connection:
-        conn = sqlite3.connect(db_path, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS portfolio_snapshots (
-                snapshot_id TEXT PRIMARY KEY,
-                timestamp TEXT NOT NULL,
-                weights TEXT NOT NULL,
-                expected_edge REAL NOT NULL,
-                n_leaders INTEGER NOT NULL,
-                source TEXT NOT NULL,
-                rebalance_record_id TEXT
-            )
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_snapshots_timestamp
-            ON portfolio_snapshots(timestamp DESC)
-        """)
-        conn.commit()
-        return conn
+        self._backend.execute_script(get_schema("portfolio_tracker", self._backend.dialect))
 
     def record_snapshot(
         self,
@@ -113,42 +105,36 @@ class PortfolioTracker:
             rebalance_record_id=rebalance_record_id,
         )
 
-        with self._lock:
-            self._db.execute(
-                """INSERT INTO portfolio_snapshots
-                   (snapshot_id, timestamp, weights, expected_edge,
-                    n_leaders, source, rebalance_record_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (snapshot.snapshot_id, snapshot.timestamp,
-                 json.dumps(snapshot.weights), snapshot.expected_edge,
-                 snapshot.n_leaders, snapshot.source,
-                 snapshot.rebalance_record_id),
-            )
-            self._db.commit()
+        self._backend.execute(
+            """INSERT INTO portfolio_snapshots
+               (snapshot_id, timestamp, weights, expected_edge,
+                n_leaders, source, rebalance_record_id)
+               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+            (snapshot.snapshot_id, snapshot.timestamp,
+             json.dumps(snapshot.weights), snapshot.expected_edge,
+             snapshot.n_leaders, snapshot.source,
+             snapshot.rebalance_record_id),
+        )
 
         return snapshot
 
     def get_history(self, limit: int = 50) -> list[dict[str, Any]]:
         """Get recent portfolio snapshots."""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM portfolio_snapshots ORDER BY timestamp DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-
+        rows = self._backend.fetch_all(
+            "SELECT * FROM portfolio_snapshots ORDER BY timestamp DESC LIMIT %s",
+            (limit,),
+        )
         result = []
-        for r in rows:
-            d = dict(r)
+        for d in rows:
             d["weights"] = json.loads(d["weights"])
             result.append(d)
         return result
 
     def get_performance(self) -> PortfolioPerformance:
         """Compute aggregated portfolio performance metrics."""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM portfolio_snapshots ORDER BY timestamp ASC"
-            ).fetchall()
+        rows = self._backend.fetch_all(
+            "SELECT * FROM portfolio_snapshots ORDER BY timestamp ASC"
+        )
 
         if not rows:
             return PortfolioPerformance(
@@ -194,17 +180,15 @@ class PortfolioTracker:
 
     def get_latest(self) -> dict[str, Any] | None:
         """Get the most recent snapshot."""
-        with self._lock:
-            row = self._db.execute(
-                "SELECT * FROM portfolio_snapshots ORDER BY timestamp DESC LIMIT 1"
-            ).fetchone()
+        row = self._backend.fetch_one(
+            "SELECT * FROM portfolio_snapshots ORDER BY timestamp DESC LIMIT 1"
+        )
         if row is None:
             return None
-        d = dict(row)
-        d["weights"] = json.loads(d["weights"])
-        return d
+        row["weights"] = json.loads(row["weights"])
+        return row
 
     def close(self) -> None:
         """Close database connection."""
-        if self._db:
-            self._db.close()
+        if self._owns_backend:
+            self._backend.close()

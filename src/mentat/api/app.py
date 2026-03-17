@@ -4102,23 +4102,26 @@ def governance_promotion_decision_get(decision_id: str) -> dict[str, Any]:
 @app.get("/api/migrations/status")
 def migrations_status() -> dict[str, Any]:
     """Get migration status for all databases."""
+    from mentat.db.sqlite_backend import SqliteBackend
     from mentat.migrations.runner import get_all_runners
-    import sqlite3
     statuses = {}
     db_paths = {
         "governance": os.environ.get("MENTAT_GOVERNANCE_DB_PATH", "governance.db"),
         "execution": os.environ.get("MENTAT_EXECUTION_DB_PATH", "execution.db"),
         "retraining": os.environ.get("MENTAT_RETRAINING_DB_PATH", "retraining.db"),
         "monitor": os.environ.get("MENTAT_MONITOR_DB_PATH", "monitor.db"),
+        "reputation": os.environ.get("MENTAT_REPUTATION_DB_PATH", "reputation.db"),
+        "feature_store": os.environ.get("MENTAT_FEATURE_STORE_DB_PATH", "feature_store.db"),
+        "portfolio_tracker": os.environ.get("MENTAT_PORTFOLIO_TRACKER_DB", "portfolio_tracker.db"),
+        "rebalancing": os.environ.get("MENTAT_REBALANCE_DB", "rebalancing.db"),
     }
     runners = get_all_runners()
     for name, runner in runners.items():
         try:
             db_path = db_paths.get(name, f"{name}.db")
-            conn = sqlite3.connect(db_path)
-            conn.row_factory = sqlite3.Row
-            statuses[name] = runner.get_status(conn)
-            conn.close()
+            backend = SqliteBackend(db_path)
+            statuses[name] = runner.get_status(backend)
+            backend.close()
         except Exception as e:
             statuses[name] = {"error": str(e)}
     return {"databases": statuses}
