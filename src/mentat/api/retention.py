@@ -236,11 +236,15 @@ class RetentionManager:
         try:
             if not policy.enabled:
                 return RetentionResult("alerts", 0, cutoff, 0.0)
-            cursor = db._conn.execute(
-                "DELETE FROM alerts WHERE timestamp < ? AND acknowledged = 1", (cutoff,)
-            )
-            db._conn.commit()
-            count = cursor.rowcount
+            conn = db._get_conn()
+            try:
+                cursor = conn.execute(
+                    "DELETE FROM alerts WHERE timestamp < ? AND acknowledged = 1", (cutoff,)
+                )
+                conn.commit()
+                count = cursor.rowcount
+            finally:
+                db._return_conn(conn)
             duration = (time.monotonic() - start) * 1000
             result = RetentionResult("alerts", count, cutoff, duration)
         except Exception as e:
@@ -260,11 +264,15 @@ class RetentionManager:
         try:
             if not policy.enabled:
                 return RetentionResult("quality_history", 0, cutoff, 0.0)
-            cursor = db._conn.execute(
-                "DELETE FROM quality_history WHERE timestamp < ?", (cutoff,)
-            )
-            db._conn.commit()
-            count = cursor.rowcount
+            conn = db._get_conn()
+            try:
+                cursor = conn.execute(
+                    "DELETE FROM quality_history WHERE timestamp < ?", (cutoff,)
+                )
+                conn.commit()
+                count = cursor.rowcount
+            finally:
+                db._return_conn(conn)
             duration = (time.monotonic() - start) * 1000
             result = RetentionResult("quality_history", count, cutoff, duration)
         except Exception as e:
@@ -285,12 +293,15 @@ class RetentionManager:
             if not policy.enabled:
                 return RetentionResult("retraining", 0, cutoff, 0.0)
             conn = queue._get_conn()
-            cursor = conn.execute(
-                "DELETE FROM retraining_requests WHERE created_at < ? AND status IN ('completed', 'failed', 'rejected')",
-                (cutoff,),
-            )
-            conn.commit()
-            count = cursor.rowcount
+            try:
+                cursor = conn.execute(
+                    "DELETE FROM retraining_requests WHERE created_at < ? AND status IN ('completed', 'failed', 'rejected')",
+                    (cutoff,),
+                )
+                conn.commit()
+                count = cursor.rowcount
+            finally:
+                queue._return_conn(conn)
             duration = (time.monotonic() - start) * 1000
             result = RetentionResult("retraining", count, cutoff, duration)
         except Exception as e:

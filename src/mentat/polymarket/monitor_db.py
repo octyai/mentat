@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from mentat.execution.pool import ConnectionPool
 
 logger = logging.getLogger(__name__)
 
@@ -44,26 +47,51 @@ CREATE TABLE IF NOT EXISTS analysis_meta (
 class MonitorDB:
     """SQLite database for leader monitoring state.
 
-    Uses WAL mode and check_same_thread=False for concurrent access.
+    Uses ConnectionPool for thread-safe concurrent access.
     Supports in-memory databases via ``:memory:``.
     """
 
-    def __init__(self, db_path: str | Path = "monitor.db") -> None:
+    def __init__(self, db_path: str | Path = "monitor.db", *, pool: ConnectionPool | None = None) -> None:
         self._db_path = str(db_path)
-        self._conn = sqlite3.connect(
-            self._db_path,
-            check_same_thread=False,
-        )
-        self._conn.row_factory = sqlite3.Row
-        if self._db_path != ":memory:":
-            self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.executescript(_SCHEMA)
-        self._conn.commit()
+        self._pool = pool
+        self._conn: sqlite3.Connection | None = None
+        self._lock = threading.Lock()
+        self._ensure_tables()
         logger.info("monitor db initialized: %s", self._db_path)
+
+    def _get_conn(self) -> sqlite3.Connection:
+        if self._pool is not None:
+            return self._pool.get_connection()
+        self._lock.acquire()
+        if self._conn is None:
+            self._conn = sqlite3.connect(
+                self._db_path, check_same_thread=False, timeout=5.0,
+            )
+            self._conn.row_factory = sqlite3.Row
+            if self._db_path != ":memory:":
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA busy_timeout=5000")
+        return self._conn
+
+    def _return_conn(self, conn: sqlite3.Connection) -> None:
+        if self._pool is not None:
+            self._pool.return_connection(conn)
+        else:
+            self._lock.release()
+
+    def _ensure_tables(self) -> None:
+        conn = self._get_conn()
+        try:
+            conn.executescript(_SCHEMA)
+            conn.commit()
+        finally:
+            self._return_conn(conn)
 
     def close(self) -> None:
         """Close the database connection."""
-        self._conn.close()
+        if self._conn:
+            self._conn.close()
+            self._conn = None
 
     # ── Quality history ──
 
@@ -77,11 +105,15 @@ class MonitorDB:
     ) -> None:
         """Record a quality score snapshot."""
         ts = timestamp or datetime.now(timezone.utc).isoformat()
-        self._conn.execute(
-            "INSERT INTO quality_history (address, timestamp, score, grade, components_json) VALUES (?, ?, ?, ?, ?)",
-            (address, ts, score, grade, json.dumps(components)),
-        )
-        self._conn.commit()
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                "INSERT INTO quality_history (address, timestamp, score, grade, components_json) VALUES (?, ?, ?, ?, ?)",
+                (address, ts, score, grade, json.dumps(components)),
+            )
+            conn.commit()
+        finally:
+            self._return_conn(conn)
 
     def get_quality_history(
         self,
@@ -89,20 +121,24 @@ class MonitorDB:
         limit: int = 100,
     ) -> list[dict[str, Any]]:
         """Get quality history for a leader, newest first."""
-        rows = self._conn.execute(
-            "SELECT address, timestamp, score, grade, components_json FROM quality_history WHERE address = ? ORDER BY timestamp DESC LIMIT ?",
-            (address, limit),
-        ).fetchall()
-        return [
-            {
-                "address": row["address"],
-                "timestamp": row["timestamp"],
-                "score": row["score"],
-                "grade": row["grade"],
-                "components": json.loads(row["components_json"]),
-            }
-            for row in rows
-        ]
+        conn = self._get_conn()
+        try:
+            rows = conn.execute(
+                "SELECT address, timestamp, score, grade, components_json FROM quality_history WHERE address = ? ORDER BY timestamp DESC LIMIT ?",
+                (address, limit),
+            ).fetchall()
+            return [
+                {
+                    "address": row["address"],
+                    "timestamp": row["timestamp"],
+                    "score": row["score"],
+                    "grade": row["grade"],
+                    "components": json.loads(row["components_json"]),
+                }
+                for row in rows
+            ]
+        finally:
+            self._return_conn(conn)
 
     # ── Alerts ──
 
@@ -116,12 +152,16 @@ class MonitorDB:
     ) -> int:
         """Record an alert. Returns the alert ID."""
         ts = timestamp or datetime.now(timezone.utc).isoformat()
-        cursor = self._conn.execute(
-            "INSERT INTO alerts (address, timestamp, alert_type, severity, message) VALUES (?, ?, ?, ?, ?)",
-            (address, ts, alert_type, severity, message),
-        )
-        self._conn.commit()
-        return cursor.lastrowid  # type: ignore[return-value]
+        conn = self._get_conn()
+        try:
+            cursor = conn.execute(
+                "INSERT INTO alerts (address, timestamp, alert_type, severity, message) VALUES (?, ?, ?, ?, ?)",
+                (address, ts, alert_type, severity, message),
+            )
+            conn.commit()
+            return cursor.lastrowid  # type: ignore[return-value]
+        finally:
+            self._return_conn(conn)
 
     def get_alerts(
         self,
@@ -130,41 +170,49 @@ class MonitorDB:
         limit: int = 100,
     ) -> list[dict[str, Any]]:
         """Get alerts, optionally filtered by address and/or timestamp."""
-        query = "SELECT id, address, timestamp, alert_type, severity, message, acknowledged FROM alerts WHERE 1=1"
-        params: list[Any] = []
+        conn = self._get_conn()
+        try:
+            query = "SELECT id, address, timestamp, alert_type, severity, message, acknowledged FROM alerts WHERE 1=1"
+            params: list[Any] = []
 
-        if address is not None:
-            query += " AND address = ?"
-            params.append(address)
-        if since is not None:
-            query += " AND timestamp >= ?"
-            params.append(since)
+            if address is not None:
+                query += " AND address = ?"
+                params.append(address)
+            if since is not None:
+                query += " AND timestamp >= ?"
+                params.append(since)
 
-        query += " ORDER BY timestamp DESC LIMIT ?"
-        params.append(limit)
+            query += " ORDER BY timestamp DESC LIMIT ?"
+            params.append(limit)
 
-        rows = self._conn.execute(query, params).fetchall()
-        return [
-            {
-                "id": row["id"],
-                "address": row["address"],
-                "timestamp": row["timestamp"],
-                "alert_type": row["alert_type"],
-                "severity": row["severity"],
-                "message": row["message"],
-                "acknowledged": bool(row["acknowledged"]),
-            }
-            for row in rows
-        ]
+            rows = conn.execute(query, params).fetchall()
+            return [
+                {
+                    "id": row["id"],
+                    "address": row["address"],
+                    "timestamp": row["timestamp"],
+                    "alert_type": row["alert_type"],
+                    "severity": row["severity"],
+                    "message": row["message"],
+                    "acknowledged": bool(row["acknowledged"]),
+                }
+                for row in rows
+            ]
+        finally:
+            self._return_conn(conn)
 
     def acknowledge_alert(self, alert_id: int) -> bool:
         """Acknowledge an alert by ID. Returns True if updated."""
-        cursor = self._conn.execute(
-            "UPDATE alerts SET acknowledged = 1 WHERE id = ?",
-            (alert_id,),
-        )
-        self._conn.commit()
-        return cursor.rowcount > 0
+        conn = self._get_conn()
+        try:
+            cursor = conn.execute(
+                "UPDATE alerts SET acknowledged = 1 WHERE id = ?",
+                (alert_id,),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+        finally:
+            self._return_conn(conn)
 
     # ── Analysis metadata ──
 
@@ -178,32 +226,40 @@ class MonitorDB:
         n_trades: int | None = None,
     ) -> None:
         """Upsert analysis metadata for a leader."""
-        self._conn.execute(
-            """INSERT INTO analysis_meta (address, last_analyzed_at, primary_family, primary_confidence, mean_edge, n_trades)
-               VALUES (?, ?, ?, ?, ?, ?)
-               ON CONFLICT(address) DO UPDATE SET
-                   last_analyzed_at = excluded.last_analyzed_at,
-                   primary_family = excluded.primary_family,
-                   primary_confidence = excluded.primary_confidence,
-                   mean_edge = excluded.mean_edge,
-                   n_trades = excluded.n_trades""",
-            (address, last_analyzed_at, primary_family, primary_confidence, mean_edge, n_trades),
-        )
-        self._conn.commit()
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                """INSERT INTO analysis_meta (address, last_analyzed_at, primary_family, primary_confidence, mean_edge, n_trades)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(address) DO UPDATE SET
+                       last_analyzed_at = excluded.last_analyzed_at,
+                       primary_family = excluded.primary_family,
+                       primary_confidence = excluded.primary_confidence,
+                       mean_edge = excluded.mean_edge,
+                       n_trades = excluded.n_trades""",
+                (address, last_analyzed_at, primary_family, primary_confidence, mean_edge, n_trades),
+            )
+            conn.commit()
+        finally:
+            self._return_conn(conn)
 
     def get_analysis_meta(self, address: str) -> dict[str, Any] | None:
         """Get analysis metadata for a leader. Returns None if not found."""
-        row = self._conn.execute(
-            "SELECT address, last_analyzed_at, primary_family, primary_confidence, mean_edge, n_trades FROM analysis_meta WHERE address = ?",
-            (address,),
-        ).fetchone()
-        if row is None:
-            return None
-        return {
-            "address": row["address"],
-            "last_analyzed_at": row["last_analyzed_at"],
-            "primary_family": row["primary_family"],
-            "primary_confidence": row["primary_confidence"],
-            "mean_edge": row["mean_edge"],
-            "n_trades": row["n_trades"],
-        }
+        conn = self._get_conn()
+        try:
+            row = conn.execute(
+                "SELECT address, last_analyzed_at, primary_family, primary_confidence, mean_edge, n_trades FROM analysis_meta WHERE address = ?",
+                (address,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "address": row["address"],
+                "last_analyzed_at": row["last_analyzed_at"],
+                "primary_family": row["primary_family"],
+                "primary_confidence": row["primary_confidence"],
+                "mean_edge": row["mean_edge"],
+                "n_trades": row["n_trades"],
+            }
+        finally:
+            self._return_conn(conn)

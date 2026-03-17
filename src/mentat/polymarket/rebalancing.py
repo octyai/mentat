@@ -93,6 +93,9 @@ class RebalancingReactor:
     def _init_db(self, db_path: str) -> sqlite3.Connection:
         conn = sqlite3.connect(db_path, check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        if db_path != ":memory:":
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=5000")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS rebalance_history (
                 record_id TEXT PRIMARY KEY,
@@ -126,10 +129,11 @@ class RebalancingReactor:
     def get_history(self, limit: int = 50) -> list[dict[str, Any]]:
         """Get recent rebalance history."""
         import json
-        rows = self._db.execute(
-            "SELECT * FROM rebalance_history ORDER BY timestamp DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM rebalance_history ORDER BY timestamp DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
         result = []
         for r in rows:
             d = dict(r)
@@ -276,18 +280,19 @@ class RebalancingReactor:
             weight_shift=weight_shift,
         )
 
-        # Persist to DB
-        self._db.execute(
-            """INSERT INTO rebalance_history
-               (record_id, trigger, trigger_event_id, timestamp, executed,
-                skipped_reason, old_weights, new_weights, weight_shift)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (record.record_id, record.trigger, record.trigger_event_id,
-             record.timestamp, int(record.executed), record.skipped_reason,
-             json.dumps(record.old_weights), json.dumps(record.new_weights),
-             record.weight_shift),
-        )
-        self._db.commit()
+        # Persist to DB (lock protects shared connection)
+        with self._lock:
+            self._db.execute(
+                """INSERT INTO rebalance_history
+                   (record_id, trigger, trigger_event_id, timestamp, executed,
+                    skipped_reason, old_weights, new_weights, weight_shift)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (record.record_id, record.trigger, record.trigger_event_id,
+                 record.timestamp, int(record.executed), record.skipped_reason,
+                 json.dumps(record.old_weights), json.dumps(record.new_weights),
+                 record.weight_shift),
+            )
+            self._db.commit()
 
         with self._lock:
             self._total_triggered += 1

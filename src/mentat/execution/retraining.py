@@ -77,14 +77,19 @@ class RetrainingRequest:
 
 
 class RetrainingQueue:
-    """SQLite-backed retraining request queue with human approval gate."""
+    """SQLite-backed retraining request queue with human approval gate.
+
+    Uses lock-based serialization for thread-safe concurrent access.
+    """
 
     def __init__(self, db_path: str | Path):
         self.db_path = str(db_path)
         self._conn: sqlite3.Connection | None = None
+        self._lock = __import__("threading").Lock()
         self._ensure_tables()
 
     def _get_conn(self) -> sqlite3.Connection:
+        self._lock.acquire()
         if self._conn is None:
             self._conn = sqlite3.connect(
                 self.db_path,
@@ -97,32 +102,38 @@ class RetrainingQueue:
                 self._conn.execute("PRAGMA busy_timeout=5000")
         return self._conn
 
+    def _return_conn(self, conn: sqlite3.Connection) -> None:
+        self._lock.release()
+
     def _ensure_tables(self) -> None:
         conn = self._get_conn()
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS retraining_requests (
-                request_id TEXT PRIMARY KEY,
-                model_id TEXT NOT NULL,
-                strategy_id TEXT DEFAULT '',
-                reason TEXT NOT NULL,
-                status TEXT DEFAULT 'pending_approval',
-                priority TEXT DEFAULT 'normal',
-                created_at TEXT NOT NULL,
-                approved_at TEXT,
-                approved_by TEXT,
-                completed_at TEXT,
-                details_json TEXT DEFAULT '{}'
-            )
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_retrain_status
-            ON retraining_requests(status)
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_retrain_model
-            ON retraining_requests(model_id)
-        """)
-        conn.commit()
+        try:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS retraining_requests (
+                    request_id TEXT PRIMARY KEY,
+                    model_id TEXT NOT NULL,
+                    strategy_id TEXT DEFAULT '',
+                    reason TEXT NOT NULL,
+                    status TEXT DEFAULT 'pending_approval',
+                    priority TEXT DEFAULT 'normal',
+                    created_at TEXT NOT NULL,
+                    approved_at TEXT,
+                    approved_by TEXT,
+                    completed_at TEXT,
+                    details_json TEXT DEFAULT '{}'
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_retrain_status
+                ON retraining_requests(status)
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_retrain_model
+                ON retraining_requests(model_id)
+            """)
+            conn.commit()
+        finally:
+            self._return_conn(conn)
 
     def close(self) -> None:
         if self._conn:
@@ -133,83 +144,101 @@ class RetrainingQueue:
         """Submit a retraining request. Always starts as pending_approval."""
         request.status = "pending_approval"
         conn = self._get_conn()
-        conn.execute(
-            """INSERT OR REPLACE INTO retraining_requests
-               (request_id, model_id, strategy_id, reason, status, priority,
-                created_at, approved_at, approved_by, completed_at, details_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (request.request_id, request.model_id, request.strategy_id,
-             request.reason, request.status, request.priority,
-             request.created_at, request.approved_at, request.approved_by,
-             request.completed_at, json.dumps(request.details, default=str)),
-        )
-        conn.commit()
-        logger.info("retraining request submitted id=%s model=%s reason=%s",
-                     request.request_id, request.model_id, request.reason)
-        return request.request_id
+        try:
+            conn.execute(
+                """INSERT OR REPLACE INTO retraining_requests
+                   (request_id, model_id, strategy_id, reason, status, priority,
+                    created_at, approved_at, approved_by, completed_at, details_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (request.request_id, request.model_id, request.strategy_id,
+                 request.reason, request.status, request.priority,
+                 request.created_at, request.approved_at, request.approved_by,
+                 request.completed_at, json.dumps(request.details, default=str)),
+            )
+            conn.commit()
+            logger.info("retraining request submitted id=%s model=%s reason=%s",
+                         request.request_id, request.model_id, request.reason)
+            return request.request_id
+        finally:
+            self._return_conn(conn)
 
     def approve(self, request_id: str, approved_by: str = "human") -> bool:
         """Approve a retraining request. Only pending_approval can be approved."""
         conn = self._get_conn()
-        now = _now_iso()
-        cursor = conn.execute(
-            """UPDATE retraining_requests SET status='approved', approved_at=?, approved_by=?
-               WHERE request_id=? AND status='pending_approval'""",
-            (now, approved_by, request_id),
-        )
-        conn.commit()
-        approved = cursor.rowcount > 0
-        if approved:
-            _try_emit("retrain.approved", {"request_id": request_id, "approved_by": approved_by})
-            logger.info("retraining request approved id=%s by=%s", request_id, approved_by)
-        return approved
+        try:
+            now = _now_iso()
+            cursor = conn.execute(
+                """UPDATE retraining_requests SET status='approved', approved_at=?, approved_by=?
+                   WHERE request_id=? AND status='pending_approval'""",
+                (now, approved_by, request_id),
+            )
+            conn.commit()
+            approved = cursor.rowcount > 0
+            if approved:
+                _try_emit("retrain.approved", {"request_id": request_id, "approved_by": approved_by})
+                logger.info("retraining request approved id=%s by=%s", request_id, approved_by)
+            return approved
+        finally:
+            self._return_conn(conn)
 
     def reject(self, request_id: str, rejected_by: str = "human") -> bool:
         """Reject a retraining request."""
         conn = self._get_conn()
-        cursor = conn.execute(
-            """UPDATE retraining_requests SET status='rejected', approved_by=?
-               WHERE request_id=? AND status='pending_approval'""",
-            (rejected_by, request_id),
-        )
-        conn.commit()
-        return cursor.rowcount > 0
+        try:
+            cursor = conn.execute(
+                """UPDATE retraining_requests SET status='rejected', approved_by=?
+                   WHERE request_id=? AND status='pending_approval'""",
+                (rejected_by, request_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+        finally:
+            self._return_conn(conn)
 
     def complete(self, request_id: str) -> bool:
         """Mark an approved request as completed."""
         conn = self._get_conn()
-        now = _now_iso()
-        cursor = conn.execute(
-            """UPDATE retraining_requests SET status='completed', completed_at=?
-               WHERE request_id=? AND status='approved'""",
-            (now, request_id),
-        )
-        conn.commit()
-        return cursor.rowcount > 0
+        try:
+            now = _now_iso()
+            cursor = conn.execute(
+                """UPDATE retraining_requests SET status='completed', completed_at=?
+                   WHERE request_id=? AND status='approved'""",
+                (now, request_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+        finally:
+            self._return_conn(conn)
 
     def fail(self, request_id: str) -> bool:
         """Mark a request as failed."""
         conn = self._get_conn()
-        cursor = conn.execute(
-            """UPDATE retraining_requests SET status='failed'
-               WHERE request_id=? AND status IN ('approved', 'pending_approval')""",
-            (request_id,),
-        )
-        conn.commit()
-        return cursor.rowcount > 0
+        try:
+            cursor = conn.execute(
+                """UPDATE retraining_requests SET status='failed'
+                   WHERE request_id=? AND status IN ('approved', 'pending_approval')""",
+                (request_id,),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+        finally:
+            self._return_conn(conn)
 
     def get(self, request_id: str) -> dict[str, Any] | None:
         """Get a retraining request by ID."""
         conn = self._get_conn()
-        row = conn.execute(
-            "SELECT * FROM retraining_requests WHERE request_id=?",
-            (request_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        d = dict(row)
-        d["details"] = json.loads(d.pop("details_json", "{}"))
-        return d
+        try:
+            row = conn.execute(
+                "SELECT * FROM retraining_requests WHERE request_id=?",
+                (request_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            d = dict(row)
+            d["details"] = json.loads(d.pop("details_json", "{}"))
+            return d
+        finally:
+            self._return_conn(conn)
 
     def list_requests(
         self,
@@ -219,23 +248,26 @@ class RetrainingQueue:
     ) -> list[dict[str, Any]]:
         """List retraining requests with optional filters."""
         conn = self._get_conn()
-        query = "SELECT * FROM retraining_requests WHERE 1=1"
-        params: list[Any] = []
-        if status:
-            query += " AND status=?"
-            params.append(status)
-        if model_id:
-            query += " AND model_id=?"
-            params.append(model_id)
-        query += " ORDER BY created_at DESC LIMIT ?"
-        params.append(limit)
-        rows = conn.execute(query, params).fetchall()
-        results = []
-        for r in rows:
-            d = dict(r)
-            d["details"] = json.loads(d.pop("details_json", "{}"))
-            results.append(d)
-        return results
+        try:
+            query = "SELECT * FROM retraining_requests WHERE 1=1"
+            params: list[Any] = []
+            if status:
+                query += " AND status=?"
+                params.append(status)
+            if model_id:
+                query += " AND model_id=?"
+                params.append(model_id)
+            query += " ORDER BY created_at DESC LIMIT ?"
+            params.append(limit)
+            rows = conn.execute(query, params).fetchall()
+            results = []
+            for r in rows:
+                d = dict(r)
+                d["details"] = json.loads(d.pop("details_json", "{}"))
+                results.append(d)
+            return results
+        finally:
+            self._return_conn(conn)
 
 
 def maybe_trigger_retraining(

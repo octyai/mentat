@@ -57,7 +57,20 @@ def get_research_context(
         return None
 
     try:
-        db = FeatureStoreDB(db_path)
+        # Reuse the app-level singleton when available to avoid connection leaks.
+        db = None
+        if db_path is None:
+            try:
+                import sys
+                mod = sys.modules.get("mentat.api.app")
+                if mod is not None:
+                    getter = getattr(mod, "_get_feature_store_db", None)
+                    if getter is not None:
+                        db = getter()
+            except Exception:
+                pass
+        if db is None:
+            db = FeatureStoreDB(db_path)
         retrieval = FeatureRetrieval(db)
 
         feature_names = [f"research.{venue}.{k}" for k in keys]

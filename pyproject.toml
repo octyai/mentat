@@ -57,6 +57,9 @@ research-all = [
     "mentat[research-blockchain]",
     "mentat[research-viz]",
 ]
+postgres = [
+    "psycopg[binary,pool]>=3.1",
+]
 
 [project.scripts]
 mentat = "mentat.cli:main"

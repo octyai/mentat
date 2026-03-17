@@ -1652,12 +1652,16 @@ _MONITOR_CONFIGS: dict[str, dict[str, Any]] = {}  # per-leader overrides
 
 
 def _get_monitor_db() -> Any:
-    """Lazy-init monitor DB singleton."""
+    """Lazy-init monitor DB singleton with connection pool for thread safety."""
     if not hasattr(_get_monitor_db, "_instance"):
         import os
         from mentat.polymarket.monitor_db import MonitorDB
+        from mentat.execution.pool import ConnectionPool
         db_path = os.environ.get("MENTAT_MONITOR_DB", "monitor.db")
-        _get_monitor_db._instance = MonitorDB(db_path)  # type: ignore[attr-defined]
+        pool = ConnectionPool(db_path, max_connections=3)
+        _get_monitor_db._pool = pool  # type: ignore[attr-defined]
+        _get_monitor_db._instance = MonitorDB(db_path, pool=pool)  # type: ignore[attr-defined]
+        register_shutdown(pool.close)
         register_shutdown(_get_monitor_db._instance.close)  # type: ignore[attr-defined]
     return _get_monitor_db._instance  # type: ignore[attr-defined]
 
@@ -1729,14 +1733,18 @@ def _get_reputation_engine() -> Any:
 
 
 def _get_reputation_db() -> Any:
-    """Lazy-init reputation DB singleton."""
+    """Lazy-init reputation DB singleton with connection pool for thread safety."""
     if not hasattr(_get_reputation_db, "_instance"):
         import os
         from mentat.polymarket.reputation_db import ReputationDB
+        from mentat.execution.pool import ConnectionPool
         db_path = os.environ.get("MENTAT_REPUTATION_DB", "reputation.db")
-        _get_reputation_db._instance = ReputationDB(db_path)
-        register_shutdown(_get_reputation_db._instance.close)
-    return _get_reputation_db._instance
+        pool = ConnectionPool(db_path, max_connections=3)
+        _get_reputation_db._pool = pool  # type: ignore[attr-defined]
+        _get_reputation_db._instance = ReputationDB(db_path, pool=pool)  # type: ignore[attr-defined]
+        register_shutdown(pool.close)
+        register_shutdown(_get_reputation_db._instance.close)  # type: ignore[attr-defined]
+    return _get_reputation_db._instance  # type: ignore[attr-defined]
 
 
 @app.get("/api/polymarket/leaders/{address}/reputation")
