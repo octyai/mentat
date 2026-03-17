@@ -22,8 +22,8 @@ from mentat.api.middleware import request_id_var
 # ---------------------------------------------------------------------------
 
 
-def test_event_type_has_38_members() -> None:
-    assert len(EventType) == 38
+def test_event_type_has_39_members() -> None:
+    assert len(EventType) == 39
 
 
 def test_event_type_values_are_dotted() -> None:

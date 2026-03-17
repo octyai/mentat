@@ -58,6 +58,8 @@ EVENT_AUDIT_MAP: dict[EventType, tuple[str, str]] = {
     EventType.RESEARCH_INDEXER_FAILED: ("research_indexer", "failed"),
     EventType.RESEARCH_ANALYSIS_COMPLETED: ("research_analysis", "completed"),
     EventType.RESEARCH_ANALYSIS_FAILED: ("research_analysis", "failed"),
+    # System
+    EventType.HEARTBEAT: ("system", "heartbeat"),
 }
 
 

@@ -203,10 +203,10 @@ def test_scheduler_create_default():
 
     sched = create_default_scheduler()
     status = sched.get_status()
-    assert status["total_jobs"] == 6
+    assert status["total_jobs"] == 7
 
     ids = {j["job_id"] for j in status["jobs"]}
-    assert ids == {"leader_check", "execution_check", "retention_purge", "retrain_check", "discovery_scan", "research_backfill"}
+    assert ids == {"heartbeat", "leader_check", "execution_check", "retention_purge", "retrain_check", "discovery_scan", "research_backfill"}
 
     names = {j["name"] for j in status["jobs"]}
     assert "Leader Drift Check" in names

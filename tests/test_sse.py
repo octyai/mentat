@@ -98,7 +98,7 @@ def test_events_types_endpoint() -> None:
     resp = client.get("/api/events/types")
     assert resp.status_code == 200
     data = resp.json()
-    assert len(data["event_types"]) == 38
+    assert len(data["event_types"]) == 39
     assert "drift.alert" in data["event_types"]
     reset_event_bus()
 

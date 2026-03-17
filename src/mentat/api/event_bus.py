@@ -54,6 +54,9 @@ class EventType(str, Enum):
     RESEARCH_ANALYSIS_COMPLETED = "research.analysis.completed"
     RESEARCH_ANALYSIS_FAILED = "research.analysis.failed"
 
+    # Heartbeat (keeps SSE subscribers aware the connection is alive)
+    HEARTBEAT = "system.heartbeat"
+
     # Crank-sourced events (received via Dragonfly subscription)
     CRANK_ORDER_FILL = "crank.order_fill"
     CRANK_ORDER_REJECT = "crank.order_reject"

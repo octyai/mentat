@@ -95,7 +95,8 @@ class TestResearchAPIEndpoints:
     @pytest.fixture(autouse=True)
     def _reset_registries(self):
         """Reset research registries between tests."""
-        import mentat.api.app as app_mod
+        import importlib
+        app_mod = importlib.import_module("mentat.api.app")
         app_mod._research_registries_initialized = False
         yield
         app_mod._research_registries_initialized = False

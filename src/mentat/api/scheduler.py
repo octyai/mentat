@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
 import threading
@@ -241,7 +242,7 @@ def create_default_scheduler() -> MentatScheduler:
     def _check_leaders() -> None:
         """Check all monitored leaders for quality drift."""
         try:
-            import mentat.api.app as _app
+            _app = importlib.import_module("mentat.api.app")
             from mentat.polymarket.monitor import MonitorConfig, run_monitor_check
 
             db = _app._get_monitor_db()
@@ -263,7 +264,7 @@ def create_default_scheduler() -> MentatScheduler:
     def _check_executions() -> None:
         """Run execution drift detection for all models with recent trades."""
         try:
-            import mentat.api.app as _app
+            _app = importlib.import_module("mentat.api.app")
             from mentat.execution.drift_detector import run_execution_monitor_check
             from mentat.execution.retraining import maybe_trigger_retraining
             from mentat.polymarket.monitor import MonitorConfig
@@ -295,7 +296,7 @@ def create_default_scheduler() -> MentatScheduler:
     def _run_retention() -> None:
         """Run data retention purge across all stores."""
         try:
-            import mentat.api.app as _app
+            _app = importlib.import_module("mentat.api.app")
             mgr = _app._get_retention_manager()
             execution_db = monitor_db = retraining_queue = None
             try:
@@ -323,6 +324,20 @@ def create_default_scheduler() -> MentatScheduler:
         except Exception as e:
             logger.warning("retention purge failed: %s", e)
 
+    def _heartbeat() -> None:
+        """Publish a heartbeat event so SSE subscribers know the bus is alive."""
+        try:
+            from mentat.api.event_bus import EventType, get_event_bus
+            bus = get_event_bus()
+            if bus is not None:
+                bus.publish(EventType.HEARTBEAT, {"source": "scheduler"})
+        except Exception:
+            pass
+
+    scheduler.add_job(
+        "heartbeat", "SSE Heartbeat", _heartbeat, 30, enabled=True
+    )
+
     scheduler.add_job(
         "leader_check", "Leader Drift Check", _check_leaders, leader_interval
     )
@@ -344,7 +359,7 @@ def create_default_scheduler() -> MentatScheduler:
             from mentat.execution.retrain_executor import poll_and_execute
 
             # Import app singletons lazily to avoid circular imports
-            import mentat.api.app as _app
+            _app = importlib.import_module("mentat.api.app")
             queue = _app._get_retraining_queue()
             executor = _app._get_retrain_executor()
             result = poll_and_execute(queue, executor)
@@ -367,7 +382,7 @@ def create_default_scheduler() -> MentatScheduler:
     def _run_discovery_scan() -> None:
         """Run automated leader discovery scan across venues."""
         try:
-            import mentat.api.app as _app
+            _app = importlib.import_module("mentat.api.app")
             pipeline = _app._get_discovery_pipeline()
             status = pipeline.run_scan()
             logger.info(
