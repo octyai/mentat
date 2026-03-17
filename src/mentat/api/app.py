@@ -2229,7 +2229,17 @@ def build_kalshi_bundle_endpoint(req: KalshiBundleRequest) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 class ExecutionTradeRequest(BaseModel):
-    """Request to ingest a single execution result from Crank."""
+    """Request to ingest a single execution result from Crank.
+
+    Accepts both Mentat-native field names and Crank's naming conventions:
+      Crank ``quantity`` → ``size``, Crank ``fill_price`` → used as ``price``
+      when ``price`` is 0, Crank ``slippage`` → ``slippage_bps``,
+      Crank ``timestamp`` (ISO string) → parsed to ``timestamp_ms``.
+    Extra Crank fields (``leader_address``, ``condition_id``, ``is_shadow``)
+    are preserved in ``extra_fields`` for audit but not stored in ExecutionDB.
+    """
+
+    model_config = {"extra": "allow"}
 
     trade_id: str
     strategy_id: str = ""
@@ -2248,6 +2258,36 @@ class ExecutionTradeRequest(BaseModel):
     realized_pnl: float | None = None
     model_predicted_score: float | None = None
     signal_ts_ms: int | None = None
+    # Crank-native fields (optional)
+    quantity: float | None = None
+    fill_price: float | None = None
+    slippage: float | None = None
+    timestamp: str | None = None
+    leader_address: str | None = None
+    condition_id: str | None = None
+    is_shadow: bool | None = None
+
+    def model_post_init(self, __context: Any) -> None:
+        """Reconcile Crank field names into Mentat-native fields."""
+        from datetime import datetime, timezone
+
+        # quantity → size (if size wasn't explicitly provided)
+        if self.size == 0.0 and self.quantity is not None and self.quantity != 0.0:
+            self.size = self.quantity
+        # fill_price → price (if price wasn't explicitly provided)
+        if self.price == 0.0 and self.fill_price is not None and self.fill_price != 0.0:
+            self.price = self.fill_price
+        # slippage → slippage_bps
+        if self.slippage_bps == 0.0 and self.slippage is not None and self.slippage != 0.0:
+            self.slippage_bps = self.slippage
+        # timestamp (ISO string) → timestamp_ms
+        if self.timestamp_ms == 0 and self.timestamp:
+            try:
+                ts = self.timestamp.rstrip("Z") + "+00:00" if self.timestamp.endswith("Z") else self.timestamp
+                dt = datetime.fromisoformat(ts)
+                self.timestamp_ms = int(dt.timestamp() * 1000)
+            except (ValueError, OSError):
+                pass  # leave timestamp_ms as 0 if unparseable
 
 
 class SettleRequest(BaseModel):

@@ -384,16 +384,6 @@ def _evaluate_candidate(
 
     trades_per_day = len(profile.trades) / max(track_record_months * 30, 1)
     max_single_win = max((p.realized_pnl for p in profile.closed_positions if p.realized_pnl > 0), default=0.0)
-    # Median position value as liquidity proxy. This is imprecise — it reflects
-    # the trader's own position size, not market-wide depth. Proper market
-    # liquidity requires CLOB book depth queries (Phase 2).
-    position_values = sorted([p.current_value for p in profile.positions if p.current_value > 0])
-    median_liquidity = position_values[len(position_values) // 2] if position_values else 0.0
-
-    trades_dicts = [
-        {"conditionId": t.condition_id, "timestamp": t.timestamp, "side": t.side}
-        for t in profile.trades
-    ]
     red_flags = detect_red_flags(
         win_rate=win_rate,
         trades_per_day=trades_per_day,
@@ -402,9 +392,6 @@ def _evaluate_candidate(
         last_trade_ts_secs=last_ts,
         now_ts_secs=now_secs,
         max_drawdown_pct=drawdown.max_drawdown_pct,
-        median_market_liquidity_usd=median_liquidity,
-        max_position_oi_share=0.0,  # TODO: compute from holders data
-        trades=trades_dicts,
     )
 
     # ── Scoring ───────────────────────────────────────────────────────
@@ -453,7 +440,7 @@ def _evaluate_candidate(
         red_flags=red_flags,
         first_trade_ts_ms=first_ts * 1000,
         last_trade_ts_ms=last_ts * 1000,
-        median_market_liquidity_usd=median_liquidity,
+        median_market_liquidity_usd=0.0,  # placeholder — proper market depth in Phase 2
         spread_bot_suspect=spread_bot,
     )
 
