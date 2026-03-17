@@ -130,11 +130,28 @@ def test_orders_handler_fill() -> None:
 def test_orders_handler_settlement() -> None:
     reset_event_bus()
     bus = init_event_bus()
-    sub = bus.subscribe(filter_types={EventType.CRANK_ORDER_FILL})
+    sub = bus.subscribe(filter_types={EventType.CRANK_ORDER_SETTLEMENT})
     handler = OrdersHandler()
     handler.handle({"type": "settlement", "trade_id": "t2"})
     e = sub.get(timeout=1)
     assert e is not None
+    assert e.event_type == EventType.CRANK_ORDER_SETTLEMENT
+    assert e.payload["trade_id"] == "t2"
+    bus.unsubscribe(sub)
+    reset_event_bus()
+
+
+def test_orders_handler_reject() -> None:
+    reset_event_bus()
+    bus = init_event_bus()
+    sub = bus.subscribe(filter_types={EventType.CRANK_ORDER_REJECT})
+    handler = OrdersHandler()
+    handler.handle({"type": "reject", "order_id": "o1", "reason": "insufficient_funds"})
+    e = sub.get(timeout=1)
+    assert e is not None
+    assert e.event_type == EventType.CRANK_ORDER_REJECT
+    assert e.payload["order_id"] == "o1"
+    assert e.payload["reason"] == "insufficient_funds"
     bus.unsubscribe(sub)
     reset_event_bus()
 

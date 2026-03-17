@@ -57,6 +57,7 @@ class EventType(str, Enum):
     # Crank-sourced events (received via Dragonfly subscription)
     CRANK_ORDER_FILL = "crank.order_fill"
     CRANK_ORDER_REJECT = "crank.order_reject"
+    CRANK_ORDER_SETTLEMENT = "crank.order_settlement"
     CRANK_REGIME_CHANGED = "crank.regime_changed"
     CRANK_RISK_CHANGED = "crank.risk_changed"
     CRANK_STRATEGY_EVENT = "crank.strategy_event"

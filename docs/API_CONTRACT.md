@@ -218,6 +218,14 @@ Set **`NEXT_PUBLIC_MENTAT_API_URL`** in Crank Control's `.env` to the Mentat ser
 | POST | `/api/backtest/copy-trading` | Run copy-trading portfolio backtest |
 | GET | `/api/portfolio/history` | Historical portfolio snapshots |
 | GET | `/api/portfolio/performance` | Aggregated portfolio performance metrics |
+| GET | `/api/research/analyses` | List registered research analyses |
+| POST | `/api/research/analyses/{name}/run` | Run a research analysis by name |
+| GET | `/api/research/indexers` | List registered research indexers |
+| POST | `/api/research/indexers/{name}/run` | Run a research indexer by name |
+| GET | `/api/research/calibration/{venue}` | Get calibration curve for a venue |
+| GET | `/api/research/features` | List research-derived feature specs |
+| POST | `/api/research/features/register` | Register research features in feature store |
+| GET | `/api/research/fee-accuracy` | On-chain fee estimation accuracy metrics |
 
 ---
 
@@ -4847,5 +4855,143 @@ Returns empty portfolio (n_leaders=0, n_trades=0) if no attributions exist.
 ```
 
 **`weight_stability`:** Mean absolute weight change between consecutive snapshots. Lower = more stable portfolio.
+
+---
+
+### GET /api/research/analyses
+
+**Purpose:** List all registered research analyses from the AnalysisRegistry.
+
+**Response:** `200 OK`, JSON array:
+```json
+[
+  { "name": "win_rate_by_price", "description": "Market calibration: actual win rate vs market price" },
+  { "name": "maker_vs_taker_returns", "description": "Maker vs taker excess returns by price" }
+]
+```
+
+---
+
+### POST /api/research/analyses/{name}/run
+
+**Purpose:** Run a research analysis by name. Returns metadata and row count from the analysis output.
+
+**Response:** `200 OK`, JSON:
+```json
+{
+  "analysis": "win_rate_by_price",
+  "status": "completed",
+  "rows": 95,
+  "metadata": { "brier_score": 0.245, "ece": 0.031 },
+  "features_published": { "published": 2, "analysis": "win_rate_by_price" }
+}
+```
+
+**Error:** `404` if analysis name is not registered. `500` if analysis fails.
+
+---
+
+### GET /api/research/indexers
+
+**Purpose:** List all registered research indexers from the IndexerRegistry.
+
+**Response:** `200 OK`, JSON array:
+```json
+[
+  { "name": "kalshi_trades", "description": "Backfills Kalshi trade history" },
+  { "name": "polymarket_fpmm_trades", "description": "Backfills legacy Polymarket FPMM trades" }
+]
+```
+
+---
+
+### POST /api/research/indexers/{name}/run
+
+**Purpose:** Run a research indexer by name. Long-running; blocks until complete.
+
+**Response:** `200 OK`, JSON:
+```json
+{ "indexer": "kalshi_trades", "status": "completed" }
+```
+
+**Error:** `404` if indexer name is not registered. `500` if indexer fails.
+
+---
+
+### GET /api/research/calibration/{venue}
+
+**Purpose:** Get the calibration curve for a venue. Returns the empirical calibration adjustment at a given price level.
+
+**Query parameters:**
+- `price` (float, required): Market price in cents (1-99).
+- `blend_weight` (float, optional, default 0.3): Weight for empirical adjustment (0=pure market, 1=pure empirical).
+
+**Response:** `200 OK`, JSON:
+```json
+{
+  "venue": "polymarket",
+  "market_price_cents": 50.0,
+  "market_probability": 0.5,
+  "calibration_available": true,
+  "adjusted_probability": 0.525,
+  "calibration_bias_pp": 5.0,
+  "calibration_stats": { "brier_score": 0.245, "ece": 0.031, "n_price_levels": 19 }
+}
+```
+
+When no calibration curve is cached: `calibration_available: false`, `adjusted_probability: null`.
+
+**Validation:** `422` if price is not in (0, 100) exclusive.
+
+---
+
+### GET /api/research/features
+
+**Purpose:** List all research-derived feature specs (the mapping from analysis outputs to feature store values).
+
+**Response:** `200 OK`, JSON:
+```json
+{
+  "count": 22,
+  "features": [
+    { "name": "research.polymarket.brier_score", "description": "...", "analysis": "polymarket_win_rate_by_price", "entity_id": "polymarket", "extractor": "metadata.brier_score" }
+  ]
+}
+```
+
+---
+
+### POST /api/research/features/register
+
+**Purpose:** Register all research-derived features in the feature store. Idempotent.
+
+**Response:** `200 OK`, JSON:
+```json
+{ "registered": 22, "feature_set": { "name": "research_analysis_v1", "set_id": "..." } }
+```
+
+---
+
+### GET /api/research/fee-accuracy
+
+**Purpose:** Compare estimated fees from execution trades with ground-truth on-chain fees decoded from blockchain trades.
+
+**Query parameters:**
+- `leader_address` (string, optional): Filter by leader address.
+
+**Response:** `200 OK`, JSON:
+```json
+{
+  "total_trades": 150,
+  "matched_trades": 42,
+  "match_rate": 0.28,
+  "mae_usdc": 0.003,
+  "mre_pct": 1.2,
+  "total_estimated_fees": 12.45,
+  "total_onchain_fees": 12.61
+}
+```
+
+Returns `{ "error": "no data" }` if no execution trades are available.
 
 ---

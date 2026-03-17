@@ -17,6 +17,7 @@ def estimate_kalshi_fair_prob(
     expiry_proximity: float = 0.5,
     trade_count: int = 100,
     category: str = "",
+    calibration_blend_weight: float = 0.0,
 ) -> float:
     """Estimate fair probability for a Kalshi market.
 
@@ -24,12 +25,15 @@ def estimate_kalshi_fair_prob(
     1. Thin-market bias: low trade count -> shrink toward 0.5
     2. Late-expiry mean-reversion: near expiry, extreme prices revert
     3. Category-specific adjustments (minimal for now)
+    4. Empirical calibration blending (when calibration_blend_weight > 0)
 
     Args:
         market_price: Market price (0-1 scale).
         expiry_proximity: How close to expiry (0=start, 1=expiry).
         trade_count: Number of trades seen (liquidity proxy).
         category: Market category string.
+        calibration_blend_weight: Weight for empirical calibration (0-1).
+            0 = pure heuristic model, 1 = pure empirical. Default 0 (off).
 
     Returns:
         Fair probability estimate in [0, 1].
@@ -57,16 +61,44 @@ def estimate_kalshi_fair_prob(
     fair_prob = shrunk * (1 - reversion_strength) + 0.5 * reversion_strength
     fair_prob = float(np.clip(fair_prob, 0.01, 0.99))
 
+    # 3. Empirical calibration blend
+    if calibration_blend_weight > 0:
+        try:
+            from mentat.research.calibration_bridge import get_calibration_curve
+
+            curve = get_calibration_curve("kalshi")
+            if curve is not None:
+                empirical = curve.adjust_probability(
+                    float(price) * 100, blend_weight=1.0,
+                )
+                fair_prob = (
+                    (1.0 - calibration_blend_weight) * fair_prob
+                    + calibration_blend_weight * empirical
+                )
+                fair_prob = float(np.clip(fair_prob, 0.01, 0.99))
+        except ImportError:
+            pass
+
     return fair_prob
 
 
 def compute_kalshi_fair_probabilities(
     df: pd.DataFrame,
     market_meta: Any | None = None,
+    calibration_blend_weight: float = 0.0,
 ) -> pd.DataFrame:
     """Add fair_prob column to Kalshi trades DataFrame.
 
     Uses estimate_kalshi_fair_prob for each trade with contextual features.
+    When ``calibration_blend_weight`` > 0 and a calibration curve is cached
+    for Kalshi, the heuristic fair probability is blended with the empirical
+    win-rate probability.
+
+    Args:
+        df: Trades DataFrame with ``price`` column (0-1 scale).
+        market_meta: Optional market metadata (category used for adjustments).
+        calibration_blend_weight: Weight for empirical calibration (0-1).
+            0 = pure heuristic model, 1 = pure empirical. Default 0 (off).
     """
     out = df.copy()
     if len(out) == 0:
@@ -90,9 +122,15 @@ def compute_kalshi_fair_probabilities(
         category = getattr(market_meta, "category", "")
 
     fair_probs = np.array([
-        estimate_kalshi_fair_prob(p, ep, tc, category)
+        estimate_kalshi_fair_prob(p, ep, tc, category, calibration_blend_weight)
         for p, ep, tc in zip(prices, proximity, trade_counts)
     ])
+
+    if calibration_blend_weight > 0:
+        out["fair_prob_model"] = np.array([
+            estimate_kalshi_fair_prob(p, ep, tc, category, 0.0)
+            for p, ep, tc in zip(prices, proximity, trade_counts)
+        ])
 
     out["fair_prob"] = fair_probs
     out["implied_prob"] = prices  # market price IS implied prob for binary

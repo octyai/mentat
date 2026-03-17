@@ -43,6 +43,7 @@ EVENT_AUDIT_MAP: dict[EventType, tuple[str, str]] = {
     # Crank-sourced events
     EventType.CRANK_ORDER_FILL: ("order", "fill"),
     EventType.CRANK_ORDER_REJECT: ("order", "reject"),
+    EventType.CRANK_ORDER_SETTLEMENT: ("order", "settlement"),
     EventType.CRANK_REGIME_CHANGED: ("regime", "changed"),
     EventType.CRANK_RISK_CHANGED: ("risk", "changed"),
     EventType.CRANK_STRATEGY_EVENT: ("strategy", "event"),

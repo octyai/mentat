@@ -880,6 +880,38 @@ PRD: [PRD-P0-PHASE-17-research-data-integration-260316.md](docs/prds/PRD-P0-PHAS
 
 ---
 
+## Phase 18: Research-to-Trading Integration (this repo — in progress)
+
+Closes the data loop: research module's empirical calibration data flows into live fair value estimation. Documented 8 missing research API endpoints.
+
+Phase 18: 1 PRD, 2 phases complete (A, B), 1 planned (C). 18 new tests.
+
+PRD: [PRD-P0-PHASE-18-research-trading-integration-260316.md](docs/prds/PRD-P0-PHASE-18-research-trading-integration-260316.md)
+
+### Phase A: Calibration-Aware Fair Value (complete)
+
+| Component | Description |
+|-----------|-------------|
+| Polymarket calibration | `compute_fair_probabilities()` blends lognormal model with empirical CalibrationCurve |
+| Kalshi calibration | `estimate_kalshi_fair_prob()` and batch function blend heuristic with empirical curve |
+| Opt-in design | `calibration_blend_weight=0.0` default — zero behavior change unless explicitly enabled |
+| Lazy import | `mentat.research.calibration_bridge` imported inside blend block, graceful ImportError handling |
+| Model transparency | `fair_prob_model` column preserved when calibration is active |
+| Tests | 18 tests: 7 Polymarket, 8 Kalshi, 3 cross-venue isolation |
+
+### Phase B: API Contract Documentation (complete)
+
+| Component | Description |
+|-----------|-------------|
+| Quick reference | 8 research endpoints added to API_CONTRACT.md summary table |
+| Detailed docs | Full request/response documentation for all 8 endpoints |
+
+### Phase C: Research Features in Training Pipeline (planned, requires Crank PRD)
+
+Will extend `PipelineConfig` with `research_features` to include venue-level aggregates (calibration bias, maker-taker gap, etc.) in the ONNX feature vector. Requires Crank contract change.
+
+---
+
 ## Success criteria
 
 ### Phase 1 (Research Foundation)
@@ -888,8 +920,8 @@ PRD: [PRD-P0-PHASE-17-research-data-integration-260316.md](docs/prds/PRD-P0-PHAS
 - At least one trained model backtested with Sharpe/Sortino/drawdown reported.
 - ONNX model + feature config + short doc delivered for use in Crank.
 
-### Current (Phase 17 complete, Phase 13 cross-repo items pending)
-- 1788 tests passing across all modules.
+### Current (Phase 18 in progress, Phase 13 cross-repo items pending)
+- 1807 tests passing across all modules.
 - Strict mypy type checking passes on `mentat.api` package (0 errors, 12 files).
 - Full ML service API: 103+ endpoints covering training, evaluation, backtesting, governance, execution, features, observability, attribution, reputation, discovery, rebalancing, portfolio tracking.
 - Model governance: audit log, lineage chain, model cards, promotion decisions with event bridge.

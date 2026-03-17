@@ -124,6 +124,8 @@ class OrdersHandler:
             self._handle_fill(data)
         elif msg_type == "settlement":
             self._handle_settlement(data)
+        elif msg_type == "reject":
+            self._handle_reject(data)
         else:
             logger.debug("[dragonfly-sub] orders: unknown type=%s", msg_type)
 
@@ -141,9 +143,18 @@ class OrdersHandler:
             from mentat.api.event_bus import EventType, get_event_bus
             bus = get_event_bus()
             if bus is not None:
-                bus.publish(EventType.CRANK_ORDER_FILL, data)
+                bus.publish(EventType.CRANK_ORDER_SETTLEMENT, data)
         except Exception as exc:
             logger.warning("[dragonfly-sub] orders settlement event emit failed: %s", exc)
+
+    def _handle_reject(self, data: dict[str, Any]) -> None:
+        try:
+            from mentat.api.event_bus import EventType, get_event_bus
+            bus = get_event_bus()
+            if bus is not None:
+                bus.publish(EventType.CRANK_ORDER_REJECT, data)
+        except Exception as exc:
+            logger.warning("[dragonfly-sub] orders reject event emit failed: %s", exc)
 
 
 class RegimeHandler:

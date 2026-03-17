@@ -126,12 +126,17 @@ def compute_fair_probabilities(
     spot_timestamps: np.ndarray,
     vol_window: int = 20,
     annualization_factor: float = 365.25 * 24,
+    calibration_blend_weight: float = 0.0,
 ) -> pd.DataFrame:
     """Add fair_prob column to trades DataFrame.
 
     For each trade, computes the fair probability of the market settling YES
     based on the lognormal model using the nearest spot price and realized vol
     at the time of the trade.
+
+    When ``calibration_blend_weight`` > 0 and a calibration curve is available
+    for Polymarket, the model-based fair probability is blended with the
+    empirical win-rate probability from the research calibration module.
 
     Args:
         trades_df: DataFrame with event_ts_ms column.
@@ -140,9 +145,12 @@ def compute_fair_probabilities(
         spot_timestamps: Timestamps (ms) aligned with spot_prices.
         vol_window: Window for realized vol estimation.
         annualization_factor: Annualization factor for vol.
+        calibration_blend_weight: Weight for empirical calibration (0-1).
+            0 = pure model, 1 = pure empirical. Default 0 (off).
 
     Returns:
-        DataFrame with added fair_prob column.
+        DataFrame with added fair_prob column (and fair_prob_model when
+        calibration is active).
     """
     out = trades_df.copy()
 
@@ -178,6 +186,30 @@ def compute_fair_probabilities(
     # If settlement rule is "below", flip
     if market_meta.settlement_rule == "below":
         fair_probs = 1.0 - fair_probs
+
+    # Blend with empirical calibration when requested and available
+    if calibration_blend_weight > 0 and "price" in out.columns:
+        out["fair_prob_model"] = fair_probs
+        try:
+            from mentat.research.calibration_bridge import get_calibration_curve
+
+            curve = get_calibration_curve("polymarket")
+            if curve is not None:
+                market_prices = out["price"].values.astype(np.float64)
+                empirical = np.array([
+                    curve.adjust_probability(p * 100, blend_weight=1.0)
+                    for p in market_prices
+                ])
+                fair_probs = (
+                    (1.0 - calibration_blend_weight) * fair_probs
+                    + calibration_blend_weight * empirical
+                )
+                logger.info(
+                    "applied polymarket calibration blend (weight=%.2f, mean_empirical=%.3f)",
+                    calibration_blend_weight, empirical.mean(),
+                )
+        except ImportError:
+            logger.debug("research module not available, skipping calibration blend")
 
     out["fair_prob"] = fair_probs
 
