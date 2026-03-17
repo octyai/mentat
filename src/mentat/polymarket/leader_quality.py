@@ -32,6 +32,7 @@ def compute_leader_quality(
     classification: dict[str, Any],
     temporal_arb: dict[str, Any],
     edge_summary: dict[str, Any],
+    research_context: dict[str, float | None] | None = None,
 ) -> LeaderQualityScore:
     """Compute composite leader quality score.
 
@@ -42,11 +43,17 @@ def compute_leader_quality(
     - Win rate quality (15%): adjusted win rate
     - Risk profile (15%): payoff ratio, PnL skew
 
+    When research_context is provided, a venue intelligence modifier (±5 pts)
+    adjusts the final composite based on venue calibration quality and
+    market microstructure signals.
+
     Args:
         leader_features: From compute_leader_features().
         classification: From classify_leader().
         temporal_arb: From temporal_arb_score().
         edge_summary: From edge_summary().
+        research_context: Optional venue-level research features from
+            get_research_context(). None means no adjustment.
 
     Returns:
         LeaderQualityScore with composite score and components.
@@ -103,6 +110,15 @@ def compute_leader_quality(
         "risk_profile": 0.15,
     }
     composite = sum(components[k] * weights[k] for k in weights)
+
+    # ── Venue intelligence modifier (±5 pts, from research features) ──
+    if research_context:
+        from mentat.polymarket.research_context import venue_intelligence_modifier
+        venue_mod = venue_intelligence_modifier(research_context)
+        if venue_mod != 0.0:
+            components["venue_intelligence"] = venue_mod
+            composite += venue_mod
+
     composite = round(max(0.0, min(100.0, composite)), 1)
 
     # Grade

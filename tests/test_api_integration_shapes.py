@@ -232,3 +232,28 @@ def test_metrics_response_shape(client: TestClient) -> None:
     assert isinstance(data["requests_total"], int)
     assert data["uptime_seconds"] >= 0
     assert data["requests_total"] >= 0
+
+
+# ---------------------------------------------------------------------------
+# Phase 18C: Features latest endpoint
+# ---------------------------------------------------------------------------
+
+
+def test_features_latest_response_shape(client: TestClient) -> None:
+    """GET /api/features/latest/{entity_id} returns entity_id, features, and source."""
+    resp = client.get("/api/features/latest/polymarket")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "entity_id" in data
+    assert data["entity_id"] == "polymarket"
+    assert "features" in data
+    assert "source" in data
+    assert isinstance(data["source"], str)
+
+
+def test_features_latest_unknown_entity(client: TestClient) -> None:
+    """Unknown entity returns valid response with null/empty features."""
+    resp = client.get("/api/features/latest/nonexistent_venue")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["entity_id"] == "nonexistent_venue"

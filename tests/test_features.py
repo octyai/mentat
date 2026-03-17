@@ -8,6 +8,7 @@ from mentat.features import (
     compute_features,
     export_feature_config,
     feature_names,
+    get_research_feature_names,
     load_feature_config,
 )
 from mentat.features.pipeline import resolve_feature_names
@@ -144,3 +145,63 @@ def test_compute_feature_importance() -> None:
     class NoCoef:
         pass
     assert compute_feature_importance(NoCoef(), names) is None
+
+
+# ── Phase 18C: Research features in feature config ─────────────────────────
+
+
+def test_get_research_feature_names_polymarket() -> None:
+    names = get_research_feature_names("polymarket")
+    assert len(names) > 0
+    assert all(n.startswith("research.polymarket.") for n in names)
+    assert "research.polymarket.brier_score" in names
+
+
+def test_get_research_feature_names_kalshi() -> None:
+    names = get_research_feature_names("kalshi")
+    assert len(names) > 0
+    assert all(n.startswith("research.kalshi.") for n in names)
+
+
+def test_get_research_feature_names_unknown_venue() -> None:
+    names = get_research_feature_names("unknown_venue")
+    assert names == []
+
+
+def test_export_feature_config_with_research(tmp_path: pytest.TempPathFactory) -> None:
+    path = tmp_path / "feature_config_research.json"
+    research_names = get_research_feature_names("polymarket")
+    export_feature_config(
+        path,
+        research_entity_id="polymarket",
+        research_feature_names=research_names,
+    )
+    cfg = load_feature_config(path)
+    assert "research_features" in cfg
+    rf = cfg["research_features"]
+    assert rf["entity_id"] == "polymarket"
+    assert rf["feature_names"] == research_names
+    assert len(rf["feature_names"]) > 0
+
+
+def test_export_feature_config_without_research(tmp_path: pytest.TempPathFactory) -> None:
+    path = tmp_path / "feature_config_no_research.json"
+    export_feature_config(path)
+    cfg = load_feature_config(path)
+    assert "research_features" not in cfg
+
+
+def test_export_feature_config_research_preserves_base(tmp_path: pytest.TempPathFactory) -> None:
+    """Research features section doesn't affect base feature config."""
+    path = tmp_path / "feature_config_both.json"
+    research_names = get_research_feature_names("polymarket")
+    export_feature_config(
+        path,
+        normalization={"imbalance": {"mean": 0.0, "std": 0.5}},
+        research_entity_id="polymarket",
+        research_feature_names=research_names,
+    )
+    cfg = load_feature_config(path)
+    assert cfg["feature_names"] == feature_names()
+    assert cfg["normalization"]["imbalance"] == {"mean": 0.0, "std": 0.5}
+    assert cfg["research_features"]["entity_id"] == "polymarket"

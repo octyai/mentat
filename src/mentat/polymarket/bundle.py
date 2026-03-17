@@ -226,9 +226,17 @@ def build_polymarket_bundle(
         edge_stats, classification.to_dict(), tarb.to_dict(), account_stats,
     )
 
+    # Research context (venue-level signals from feature store)
+    try:
+        from mentat.polymarket.research_context import get_research_context
+        research_ctx = get_research_context("polymarket")
+    except ImportError:
+        research_ctx = None
+
     # Leader quality score
     quality = compute_leader_quality(
         leader_feats, classification.to_dict(), tarb.to_dict(), edge_stats,
+        research_context=research_ctx,
     )
 
     # Hypothesis suite

@@ -49,26 +49,48 @@ component:
       GET/POST analyses, GET/POST indexers, GET calibration, GET/POST features,
       GET fee-accuracy.
 
-### Phase C: Research Features in Training Pipeline (PLANNED)
+### Phase D: Venue Intelligence in Leader Quality (DONE)
 
-**Status: Requires Crank contract PRD.**
+- [x] `polymarket/research_context.py`: `get_research_context(venue)` queries the
+      feature store for venue-level research features (Brier score, ECE, calibration
+      bias, maker-taker dynamics, mispricing).
+- [x] `polymarket/research_context.py`: `venue_intelligence_modifier()` computes a
+      ±5 point modifier from venue calibration quality and microstructure signals.
+- [x] `polymarket/leader_quality.py`: `compute_leader_quality()` accepts optional
+      `research_context` parameter. When provided, applies venue intelligence modifier
+      to the composite score. Backward-compatible (default None = no change).
+- [x] `polymarket/bundle.py`: Wired — fetches research context for "polymarket"
+      and passes it to the quality scorer. ImportError guard for optional deps.
+- [x] 24 tests in `tests/test_research_context.py`:
+      12 modifier unit tests, 7 quality integration tests, 5 retrieval/config tests.
+- [x] Zero regressions: 69 existing polymarket/bundle tests pass unchanged.
 
-Adding research-derived features (calibration bias, maker-taker gap, etc.)
-to the ML training pipeline changes the ONNX feature vector contract with Crank.
-Per CLAUDE.md rules, this requires:
+### Phase C: Research Features in ONNX Feature Vector (COMPLETE)
 
-1. A PRD in Crank documenting required ingestion changes.
-2. Parity tests for the new feature vector.
-3. Crank's `FeaturePipe` to supply research features at inference time.
+**Status: Complete (cross-repo implementation).**
 
-**Design sketch:**
-- `PipelineConfig.research_features: list[str]` — optional list of feature store
-  feature names to include as constant columns (venue-level aggregates).
-- `run_pipeline()` queries feature store for latest values, appends to X matrix.
-- Feature config and ONNX model include the extended feature vector.
-- Crank queries `/api/features/latest/{entity_id}` at startup and caches.
+Extends the ONNX feature vector from `[1,5]` (order-book only) to `[1,5+N]`
+(order-book + research features). Research features are venue-level signals
+(Brier score, ECE, calibration bias, maker-taker dynamics, mispricing) fetched
+from Mentat's feature store and cached by Crank.
 
-This phase will be implemented when the Crank-side PRD is complete.
+**Mentat side:**
+- `features/config.py`: `export_feature_config()` extended with `research_features`
+  section in feature config JSON. `get_research_feature_names()` helper.
+- `pipeline/run.py`: `PipelineConfig.research_features_entity_id` includes research
+  feature names in feature config export.
+- `api/app.py`: `/api/features/latest/{entity_id}` merges research features from
+  the feature store into the streaming engine response.
+- 6 feature config tests, 2 API endpoint tests.
+
+**Crank side** (separate commit: `PRD-P0-PHASE-18C-research-features-ingestion-260316.md`):
+- `research_features.rs`: `ResearchFeaturesCache` with `Arc<Mutex>` wrapper,
+  `refresh_cache()` async fetch, `append_research_features()` hot-path append,
+  `spawn_refresh_task()` background periodic refresh. 10 unit tests.
+- `config.rs`: `MlConfig.research_features_{enabled,entity_id,refresh_s}`.
+- `mentat_client.rs`: `get_latest_features()` + `LatestFeaturesResponse`.
+- `backtest_engine.rs`: `strategy_signal()` extends feature vector before inference.
+- Full backward compatibility: inference proceeds with base features when cache unavailable.
 
 ## Contracts
 
@@ -80,6 +102,10 @@ This phase will be implemented when the Crank-side PRD is complete.
 - `estimate_kalshi_fair_prob()` signature: Backwards-compatible.
 - `compute_kalshi_fair_probabilities()` signature: Backwards-compatible.
 - No Crank contract changes in Phase A/B.
+- **Phase C Crank contract change**: Feature config JSON extended with
+  `research_features: { entity_id, feature_names }` section. Crank reads
+  this at startup to know which features to cache from Mentat API.
+  Crank PRD: `PRD-P0-PHASE-18C-research-features-ingestion-260316.md`.
 
 ## Verification
 

@@ -4545,7 +4545,7 @@ def features_latest(
         return {"entity_id": entity_id, "features": cached, "source": "cache"}
 
     # Try streaming engine
-    features = None
+    features: dict[str, float | None] | None = None
     try:
         engine = _get_streaming_engine()
         eng = engine.get_engine(entity_id)
@@ -4555,6 +4555,21 @@ def features_latest(
         pass
 
     source = "streaming" if features else "none"
+
+    # Merge research features from feature store (Phase 18C).
+    try:
+        from mentat.polymarket.research_context import get_research_context
+        research = get_research_context(entity_id)
+        if research:
+            merged = {f"research.{entity_id}.{k}": v for k, v in research.items()}
+            if features is None:
+                features = merged
+                source = "research"
+            else:
+                features.update(merged)
+                source = f"{source}+research"
+    except Exception:
+        pass
 
     if features:
         cache.put(cache_key, features)

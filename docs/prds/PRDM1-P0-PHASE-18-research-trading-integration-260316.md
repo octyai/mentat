@@ -25,13 +25,39 @@
 - [ ] dataset contract changes: N/A
 - [ ] feature contract changes: N/A
 
-## Phase C: Research Features in Training Pipeline (PLANNED)
+## Phase D: Venue Intelligence in Leader Quality
 
-- [ ] `PipelineConfig.research_features` field
-- [ ] Feature store query and constant-column augmentation in `run_pipeline()`
-- [ ] Feature config export with extended feature vector
-- [ ] Crank contract PRD for extended feature vector ingestion
-- [ ] Parity tests for new feature vector
+- [x] `polymarket/research_context.py`: `get_research_context()` queries feature store
+- [x] `polymarket/research_context.py`: `venue_intelligence_modifier()` computes ±5 pt modifier
+- [x] `polymarket/leader_quality.py`: optional `research_context` parameter (backward-compatible)
+- [x] `polymarket/bundle.py`: wired with ImportError guard
+- [x] 24 tests in `tests/test_research_context.py`
+- [x] 69 existing polymarket/bundle tests: zero regressions
+- [ ] dataset contract changes: N/A
+- [ ] feature contract changes: N/A (quality score semantics unchanged when no research data)
+- [ ] training + evaluation outputs: N/A
+- [ ] export + ingestion validation: N/A
+- [ ] parity test pass/fail: N/A
+
+## Phase C: Research Features in ONNX Feature Vector
+
+- [x] `PipelineConfig.research_features_entity_id` field added
+- [x] `features/config.py`: `export_feature_config()` extended with `research_features` JSON section
+- [x] `features/config.py`: `get_research_feature_names()` helper for fully qualified feature names
+- [x] `pipeline/run.py`: wired research feature names into feature config export
+- [x] `api/app.py`: `/api/features/latest/{entity_id}` merges research features from feature store
+- [x] Crank PRD: `PRD-P0-PHASE-18C-research-features-ingestion-260316.md`
+- [x] Crank: `research_features.rs` — cache, refresh, append, background task (10 tests)
+- [x] Crank: `MlConfig` extended with `research_features_{enabled,entity_id,refresh_s}`
+- [x] Crank: `mentat_client.rs` — `get_latest_features()` + `LatestFeaturesResponse`
+- [x] Crank: `backtest_engine.rs` — feature vector extension in `strategy_signal()`
+- [x] 6 feature config tests in `tests/test_features.py`
+- [x] 2 API endpoint tests in `tests/test_api_integration_shapes.py`
+- [ ] dataset contract changes: N/A
+- [x] feature contract changes: feature config JSON extended with `research_features` section
+- [ ] training + evaluation outputs: N/A (constant features don't change model selection)
+- [x] export + ingestion validation: Crank reads `research_features.feature_names` from config JSON
+- [ ] parity test pass/fail: pending (requires trained model with extended vector)
 
 ## Bug Fix: OrdersHandler Settlement/Reject
 

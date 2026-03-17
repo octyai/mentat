@@ -102,6 +102,9 @@ class PipelineConfig:
     write_data_manifest: bool = False  # If True, write data_manifest.json (paths, timestamp range, row count) for reproducibility.
     include_data_checksums: bool = False  # If True and write_data_manifest, add file checksums (slower).
 
+    # Phase 18C: Research features appended to feature vector before ONNX inference.
+    research_features_entity_id: Optional[str] = None  # e.g. "polymarket"; when set, include research_features section in feature config.
+
 
 @dataclass
 class PipelineResult:
@@ -503,11 +506,17 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             }
             for i in range(len(names))
         }
+    research_fnames: list[str] | None = None
+    if config.research_features_entity_id:
+        from mentat.features.config import get_research_feature_names
+        research_fnames = get_research_feature_names(config.research_features_entity_id)
     export_feature_config(
         feature_config_path,
         feature_names_list=names,
         normalization=normalization,
         window_length=config.window_length,
+        research_entity_id=config.research_features_entity_id,
+        research_feature_names=research_fnames or None,
     )
     # Train-set feature stats for drift monitoring (mean, std, quantiles per feature).
     from mentat.export.feature_stats import export_feature_stats as write_feature_stats

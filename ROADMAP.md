@@ -880,11 +880,11 @@ PRD: [PRD-P0-PHASE-17-research-data-integration-260316.md](docs/prds/PRD-P0-PHAS
 
 ---
 
-## Phase 18: Research-to-Trading Integration (this repo — in progress)
+## Phase 18: Research-to-Trading Integration (complete)
 
-Closes the data loop: research module's empirical calibration data flows into live fair value estimation. Documented 8 missing research API endpoints.
+Closes the data loop: research module's empirical calibration flows into fair value estimation, and venue-level research features (Brier score, mispricing, maker-taker dynamics) modulate leader quality scoring. Documented 8 missing research API endpoints.
 
-Phase 18: 1 PRD, 2 phases complete (A, B), 1 planned (C). 18 new tests.
+Phase 18: 1 PRD, 5 phases complete (A, B, C, D, bug fix). 51 new tests.
 
 PRD: [PRD-P0-PHASE-18-research-trading-integration-260316.md](docs/prds/PRD-P0-PHASE-18-research-trading-integration-260316.md)
 
@@ -906,9 +906,26 @@ PRD: [PRD-P0-PHASE-18-research-trading-integration-260316.md](docs/prds/PRD-P0-P
 | Quick reference | 8 research endpoints added to API_CONTRACT.md summary table |
 | Detailed docs | Full request/response documentation for all 8 endpoints |
 
-### Phase C: Research Features in Training Pipeline (planned, requires Crank PRD)
+### Phase D: Venue Intelligence in Leader Quality (complete)
 
-Will extend `PipelineConfig` with `research_features` to include venue-level aggregates (calibration bias, maker-taker gap, etc.) in the ONNX feature vector. Requires Crank contract change.
+| Component | Description |
+|-----------|-------------|
+| Research context | `get_research_context(venue)` queries feature store for venue-level research features |
+| Venue modifier | `venue_intelligence_modifier()` computes ±5 pt additive modifier from calibration quality, mispricing, maker-taker dynamics |
+| Quality integration | `compute_leader_quality()` accepts optional `research_context`; backward-compatible |
+| Bundle wiring | Polymarket bundle fetches context and passes to quality scorer |
+| Tests | 24 tests: 12 modifier unit, 7 quality integration, 5 retrieval/config |
+
+### Phase C: Research Features in ONNX Feature Vector (complete)
+
+| Component | Description |
+|-----------|-------------|
+| Feature config export | `export_feature_config()` extended with `research_features` JSON section |
+| Feature name helper | `get_research_feature_names(entity_id)` returns fully qualified names |
+| Pipeline wiring | `PipelineConfig.research_features_entity_id` includes names in export |
+| API endpoint | `/api/features/latest/{entity_id}` merges research features from feature store |
+| Crank ingestion | `research_features.rs` cache + refresh + append; `backtest_engine.rs` wired |
+| Tests | 6 feature config tests + 2 API endpoint tests |
 
 ---
 
@@ -921,7 +938,7 @@ Will extend `PipelineConfig` with `research_features` to include venue-level agg
 - ONNX model + feature config + short doc delivered for use in Crank.
 
 ### Current (Phase 18 in progress, Phase 13 cross-repo items pending)
-- 1807 tests passing across all modules.
+- 1839 tests passing across all modules.
 - Strict mypy type checking passes on `mentat.api` package (0 errors, 12 files).
 - Full ML service API: 103+ endpoints covering training, evaluation, backtesting, governance, execution, features, observability, attribution, reputation, discovery, rebalancing, portfolio tracking.
 - Model governance: audit log, lineage chain, model cards, promotion decisions with event bridge.
