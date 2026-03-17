@@ -21,7 +21,7 @@ Mentat runs as a production HTTP service alongside Crank. Crank-Control consumes
 | Integration Surface | Details |
 |---------------------|---------|
 | REST API | 185 endpoints — models, backtesting, analytics, governance, features, copy trading, research |
-| SSE | 38 event types — real-time streaming to Crank and Crank-Control |
+| SSE | 39 event types — real-time streaming to Crank and Crank-Control |
 | DragonflyDB | 7 inbound channels from Crank (orders, regime, risk, strategy events, wallet intel, market discovery, copytrade) + 1 outbound |
 | Artifacts | ONNX models + feature config JSON + Parquet schemas — consumed by Crank's inference layer |
 
@@ -69,7 +69,7 @@ Mentat runs as a production HTTP service alongside Crank. Crank-Control consumes
 
 ### Production Serving & Observability
 
-- FastAPI with 185 endpoints, SSE streaming (38 event types), OpenAPI + Swagger UI
+- FastAPI with 185 endpoints, SSE streaming (39 event types), OpenAPI + Swagger UI
 - Prometheus metrics (counters, histograms, gauges across API, ML, drift, governance)
 - Structured alerting pipeline with rules engine and notification dispatch
 - DragonflyDB bridge: dual-write events to 7 Crank channels, snapshot state cache
@@ -237,6 +237,8 @@ User: "What happened during the last regime change?"
 
 ## Quick Start
 
+For a complete walkthrough, see **[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)**.
+
 ```bash
 # Install
 uv sync
@@ -332,7 +334,7 @@ tests/              1839 tests
 
 - **Artifacts:** ONNX models + feature config JSON (names, order, normalization)
 - **REST API:** Kelly sizing, CVaR limits, execution posting, drift detection, promotion, portfolio weights
-- **SSE:** 38 event types streaming from Mentat to Crank
+- **SSE:** 39 event types streaming from Mentat to Crank
 - **DragonflyDB:** 7 inbound channels (orders, regime, risk, strategy events, wallet intel, market discovery, copytrade) + 1 outbound (mentat_events)
 - **Contracts:** [CRANK_INTEGRATION.md](docs/CRANK_INTEGRATION.md), [DATA_CONTRACTS.md](docs/DATA_CONTRACTS.md)
 
@@ -348,6 +350,7 @@ tests/              1839 tests
 
 | Document | Contents |
 |----------|----------|
+| [GETTING_STARTED.md](docs/GETTING_STARTED.md) | Step-by-step guide: install, train, serve, connect to Crank |
 | [API_CONTRACT.md](docs/API_CONTRACT.md) | All 185 endpoints with request/response schemas |
 | [DATA_CONTRACTS.md](docs/DATA_CONTRACTS.md) | Parquet snapshot schema, feature vector contract |
 | [CRANK_INTEGRATION.md](docs/CRANK_INTEGRATION.md) | ONNX contract, feature config, backtest parity |
