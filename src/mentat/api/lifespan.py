@@ -43,6 +43,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except (OSError, ValueError):
         pass  # Not main thread or unsupported
 
+    # Initialize in-process event bus (required for SSE and all subsystem publishers)
+    from mentat.api.event_bus import init_event_bus, reset_event_bus
+    init_event_bus()
+    _shutdown_callbacks.append(reset_event_bus)
+
     # Initialize Dragonfly bridge for event bus dual-write (optional)
     try:
         from mentat.api.dragonfly import init_dragonfly_bridge, reset_dragonfly_bridge
