@@ -37,6 +37,10 @@ class SqliteBackend:
         busy_timeout_ms: int = 5000,
     ) -> None:
         self._db_path = str(db_path)
+        # :memory: databases are connection-scoped; pooling multiple connections
+        # would create independent databases. Cap at 1 for correctness.
+        if self._db_path == ":memory:":
+            max_connections = 1
         self._max_connections = max_connections
         self._busy_timeout_ms = busy_timeout_ms
         self._pool: queue.Queue[sqlite3.Connection] = queue.Queue(maxsize=max_connections)

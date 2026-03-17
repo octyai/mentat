@@ -101,65 +101,40 @@ def test_safe_name_regex_boundary():
 # ---------------------------------------------------------------------------
 
 
-def test_feature_store_db_lock_released_on_connect_error():
-    """FeatureStoreDB releases lock if sqlite3.connect fails in _get_conn."""
-    from unittest.mock import patch
+def test_feature_store_db_backend_attribute():
+    """FeatureStoreDB exposes _backend and it is a DatabaseBackend."""
     from mentat.feature_store.db import FeatureStoreDB
-    import sqlite3
+    from mentat.db.backend import DatabaseBackend
 
-    # Create a working DB first
     db = FeatureStoreDB(":memory:")
-
-    # Now simulate a failed reconnection
-    db._conn = None  # Force reconnect
-    with patch("sqlite3.connect", side_effect=sqlite3.OperationalError("disk full")):
-        with pytest.raises(sqlite3.OperationalError, match="disk full"):
-            db._get_conn()
-
-    # Lock should be released — we can acquire it again without deadlock
-    acquired = db._lock.acquire(timeout=1.0)
-    assert acquired is True
-    db._lock.release()
+    assert isinstance(db._backend, DatabaseBackend)
 
 
-def test_feature_store_db_lock_normal_flow():
-    """Normal _get_conn / _return_conn flow works correctly."""
+def test_feature_store_db_injected_backend_not_closed_on_close():
+    """When a backend is injected, close() on FeatureStoreDB does not close it."""
+    from mentat.db.sqlite_backend import SqliteBackend
     from mentat.feature_store.db import FeatureStoreDB
-    db = FeatureStoreDB(":memory:")
 
-    conn = db._get_conn()
-    assert conn is not None
-    db._return_conn(conn)
-
-    # Lock should be free after return
-    acquired = db._lock.acquire(timeout=1.0)
-    assert acquired is True
-    db._lock.release()
+    shared = SqliteBackend(db_path=":memory:")
+    db = FeatureStoreDB(backend=shared)
+    db.close()
+    # The shared backend must still be usable
+    assert not shared.is_closed
 
 
-def test_feature_store_db_execute_releases_lock_on_error():
-    """execute() releases the lock even if query fails."""
+def test_feature_store_db_execute_raises_on_bad_table():
+    """execute() propagates errors from the backend on unknown tables."""
     from mentat.feature_store.db import FeatureStoreDB
-    db = FeatureStoreDB(":memory:")
 
+    db = FeatureStoreDB(":memory:")
     with pytest.raises(Exception):
         db.execute("SELECT * FROM nonexistent_table_xyz")
 
-    # Lock should be released
-    acquired = db._lock.acquire(timeout=1.0)
-    assert acquired is True
-    db._lock.release()
 
-
-def test_feature_store_db_execute_write_releases_lock_on_error():
-    """execute_write() releases the lock even if query fails."""
+def test_feature_store_db_execute_write_raises_on_bad_table():
+    """execute_write() propagates errors from the backend on unknown tables."""
     from mentat.feature_store.db import FeatureStoreDB
-    db = FeatureStoreDB(":memory:")
 
+    db = FeatureStoreDB(":memory:")
     with pytest.raises(Exception):
         db.execute_write("INSERT INTO nonexistent_table_xyz VALUES (1)")
-
-    # Lock should be released
-    acquired = db._lock.acquire(timeout=1.0)
-    assert acquired is True
-    db._lock.release()

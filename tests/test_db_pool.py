@@ -147,9 +147,10 @@ def test_execution_db_wal_mode(tmp_path: Path):
     from mentat.execution.db import ExecutionDB
 
     db = ExecutionDB(tmp_path / "test.db")
-    conn = db._get_conn()
+    conn = db._backend._get_conn()
     row = conn.execute("PRAGMA journal_mode").fetchone()
     assert row[0] == "wal"
+    db._backend._return_conn(conn)
     db.close()
 
 
@@ -199,12 +200,14 @@ def test_execution_db_with_pool(tmp_path: Path):
 
 
 def test_execution_db_backward_compat(tmp_path: Path):
-    """ExecutionDB works without pool (default behavior, backward compatible)."""
+    """ExecutionDB creates its own SqliteBackend when no backend is provided."""
+    from mentat.db.sqlite_backend import SqliteBackend
     from mentat.execution.db import ExecutionDB
     from mentat.execution.schema import ExecutionResult
 
     db = ExecutionDB(tmp_path / "test.db")
-    assert db._pool is None
+    assert isinstance(db._backend, SqliteBackend)
+    assert db._owns_backend is True
 
     er = ExecutionResult(
         trade_id="t1", strategy_id="s1", model_id="m1",
@@ -218,14 +221,12 @@ def test_execution_db_backward_compat(tmp_path: Path):
     db.close()
 
 
-def test_execution_db_pool_return(tmp_path: Path):
-    """Connections are returned to the pool after ExecutionDB operations."""
+def test_execution_db_backend_operations(tmp_path: Path):
+    """Backend remains functional after multiple ExecutionDB operations."""
     from mentat.execution.db import ExecutionDB
-    from mentat.execution.pool import ConnectionPool
     from mentat.execution.schema import ExecutionResult
 
-    pool = ConnectionPool(tmp_path / "test.db", max_connections=2)
-    db = ExecutionDB(tmp_path / "test.db", pool=pool)
+    db = ExecutionDB(tmp_path / "test.db")
 
     er = ExecutionResult(
         trade_id="t1", strategy_id="s1", model_id="m1",
@@ -233,17 +234,11 @@ def test_execution_db_pool_return(tmp_path: Path):
         fee=0.01, timestamp_ms=1000,
     )
     db.insert_execution(er)
-    # After insert, the connection should be returned to the pool
-    assert pool.available >= 1
-
-    db.get_execution("t1")
-    assert pool.available >= 1
-
-    db.list_executions()
-    assert pool.available >= 1
-
+    assert db.get_execution("t1") is not None
+    assert len(db.list_executions()) >= 1
+    # Backend still usable after multiple operations
+    assert not db._backend.is_closed
     db.close()
-    pool.close()
 
 
 # ---------------------------------------------------------------------------
@@ -256,9 +251,10 @@ def test_retraining_queue_wal(tmp_path: Path):
     from mentat.execution.retraining import RetrainingQueue
 
     queue = RetrainingQueue(tmp_path / "retrain.db")
-    conn = queue._get_conn()
+    conn = queue._backend._get_conn()
     row = conn.execute("PRAGMA journal_mode").fetchone()
     assert row[0] == "wal"
+    queue._backend._return_conn(conn)
     queue.close()
 
 

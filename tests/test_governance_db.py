@@ -24,10 +24,12 @@ def _make_db() -> GovernanceDB:
 
 def test_tables_created() -> None:
     db = _make_db()
-    conn = db._get_conn()
-    tables = {r["name"] for r in conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table'"
-    ).fetchall()}
+    tables = {
+        r["name"]
+        for r in db._backend.fetch_all(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
     assert "audit_log" in tables
     assert "model_lineage" in tables
     assert "promotion_decisions" in tables
@@ -36,8 +38,8 @@ def test_tables_created() -> None:
 
 def test_idempotent_schema() -> None:
     db = _make_db()
-    # Calling _ensure_tables again should not fail
-    db._ensure_tables()
+    # Calling _init_schema again should not fail (CREATE IF NOT EXISTS is idempotent)
+    db._init_schema()
 
 
 # ---------------------------------------------------------------------------

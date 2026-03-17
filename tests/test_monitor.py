@@ -23,9 +23,9 @@ from mentat.polymarket.monitor_db import MonitorDB
 def test_db_creates_tables():
     db = MonitorDB(":memory:")
     # Check tables exist by querying sqlite_master
-    rows = db._conn.execute(
+    rows = db._backend.fetch_all(
         "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-    ).fetchall()
+    )
     names = [r["name"] for r in rows]
     assert "quality_history" in names
     assert "alerts" in names

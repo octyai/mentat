@@ -143,21 +143,16 @@ def _make_execution_db(tmp_path: Path) -> Any:
 def test_retention_purge_executions(tmp_path: Path) -> None:
     """Purge removes old execution_results but keeps recent ones."""
     db = _make_execution_db(tmp_path)
-    conn = db._get_conn()
-    try:
-        # Insert old record
-        conn.execute(
-            "INSERT INTO execution_results (trade_id, strategy_id, model_id, venue, side, price, size, fee, timestamp_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ("t_old", "s1", "m1", "poly", "buy", 0.5, 10, 0.01, 1000, "2020-01-01T00:00:00"),
-        )
-        # Insert recent record
-        conn.execute(
-            "INSERT INTO execution_results (trade_id, strategy_id, model_id, venue, side, price, size, fee, timestamp_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ("t_new", "s1", "m1", "poly", "buy", 0.5, 10, 0.01, 2000, datetime.now(timezone.utc).isoformat()),
-        )
-        conn.commit()
-    finally:
-        db._return_conn(conn)
+    # Insert old record
+    db._backend.execute(
+        "INSERT INTO execution_results (trade_id, strategy_id, model_id, venue, side, price, size, fee, timestamp_ms, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        ("t_old", "s1", "m1", "poly", "buy", 0.5, 10, 0.01, 1000, "2020-01-01T00:00:00"),
+    )
+    # Insert recent record
+    db._backend.execute(
+        "INSERT INTO execution_results (trade_id, strategy_id, model_id, venue, side, price, size, fee, timestamp_ms, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        ("t_new", "s1", "m1", "poly", "buy", 0.5, 10, 0.01, 2000, datetime.now(timezone.utc).isoformat()),
+    )
 
     mgr = RetentionManager()
     result = mgr.purge_executions(db)
@@ -174,19 +169,14 @@ def test_retention_purge_executions(tmp_path: Path) -> None:
 def test_retention_purge_predictions(tmp_path: Path) -> None:
     """Purge removes old prediction_records but keeps recent ones."""
     db = _make_execution_db(tmp_path)
-    conn = db._get_conn()
-    try:
-        conn.execute(
-            "INSERT INTO prediction_records (prediction_id, trade_id, strategy_id, model_id, predicted_score, predicted_direction, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            ("p_old", "t1", "s1", "m1", 0.8, "buy", "2020-01-01T00:00:00"),
-        )
-        conn.execute(
-            "INSERT INTO prediction_records (prediction_id, trade_id, strategy_id, model_id, predicted_score, predicted_direction, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            ("p_new", "t2", "s1", "m1", 0.9, "sell", datetime.now(timezone.utc).isoformat()),
-        )
-        conn.commit()
-    finally:
-        db._return_conn(conn)
+    db._backend.execute(
+        "INSERT INTO prediction_records (prediction_id, trade_id, strategy_id, model_id, predicted_score, predicted_direction, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        ("p_old", "t1", "s1", "m1", 0.8, "buy", "2020-01-01T00:00:00"),
+    )
+    db._backend.execute(
+        "INSERT INTO prediction_records (prediction_id, trade_id, strategy_id, model_id, predicted_score, predicted_direction, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        ("p_new", "t2", "s1", "m1", 0.9, "sell", datetime.now(timezone.utc).isoformat()),
+    )
 
     mgr = RetentionManager()
     result = mgr.purge_predictions(db)
@@ -195,33 +185,24 @@ def test_retention_purge_predictions(tmp_path: Path) -> None:
     assert result.records_purged == 1
     assert result.error is None
     # Verify
-    conn = db._get_conn()
-    try:
-        row = conn.execute("SELECT COUNT(*) as cnt FROM prediction_records").fetchone()
-        assert row["cnt"] == 1
-        remaining = conn.execute("SELECT prediction_id FROM prediction_records").fetchone()
-        assert remaining["prediction_id"] == "p_new"
-    finally:
-        db._return_conn(conn)
+    row = db._backend.fetch_one("SELECT COUNT(*) as cnt FROM prediction_records")
+    assert row["cnt"] == 1
+    remaining = db._backend.fetch_one("SELECT prediction_id FROM prediction_records")
+    assert remaining["prediction_id"] == "p_new"
     db.close()
 
 
 def test_retention_purge_snapshots(tmp_path: Path) -> None:
     """Purge removes old model_performance_snapshots but keeps recent ones."""
     db = _make_execution_db(tmp_path)
-    conn = db._get_conn()
-    try:
-        conn.execute(
-            "INSERT INTO model_performance_snapshots (snapshot_id, model_id, strategy_id, snapshot_at) VALUES (?, ?, ?, ?)",
-            ("snap_old", "m1", "s1", "2020-01-01T00:00:00"),
-        )
-        conn.execute(
-            "INSERT INTO model_performance_snapshots (snapshot_id, model_id, strategy_id, snapshot_at) VALUES (?, ?, ?, ?)",
-            ("snap_new", "m1", "s1", datetime.now(timezone.utc).isoformat()),
-        )
-        conn.commit()
-    finally:
-        db._return_conn(conn)
+    db._backend.execute(
+        "INSERT INTO model_performance_snapshots (snapshot_id, model_id, strategy_id, snapshot_at) VALUES (%s, %s, %s, %s)",
+        ("snap_old", "m1", "s1", "2020-01-01T00:00:00"),
+    )
+    db._backend.execute(
+        "INSERT INTO model_performance_snapshots (snapshot_id, model_id, strategy_id, snapshot_at) VALUES (%s, %s, %s, %s)",
+        ("snap_new", "m1", "s1", datetime.now(timezone.utc).isoformat()),
+    )
 
     mgr = RetentionManager()
     result = mgr.purge_snapshots(db)
@@ -230,14 +211,10 @@ def test_retention_purge_snapshots(tmp_path: Path) -> None:
     assert result.records_purged == 1
     assert result.error is None
     # Verify
-    conn = db._get_conn()
-    try:
-        row = conn.execute("SELECT COUNT(*) as cnt FROM model_performance_snapshots").fetchone()
-        assert row["cnt"] == 1
-        remaining = conn.execute("SELECT snapshot_id FROM model_performance_snapshots").fetchone()
-        assert remaining["snapshot_id"] == "snap_new"
-    finally:
-        db._return_conn(conn)
+    row = db._backend.fetch_one("SELECT COUNT(*) as cnt FROM model_performance_snapshots")
+    assert row["cnt"] == 1
+    remaining = db._backend.fetch_one("SELECT snapshot_id FROM model_performance_snapshots")
+    assert remaining["snapshot_id"] == "snap_new"
     db.close()
 
 
@@ -407,23 +384,18 @@ def test_retention_purge_all(
 
     # -- ExecutionDB --
     exec_db = ExecutionDB(str(tmp_path / "purge_all_exec.db"))
-    conn = exec_db._get_conn()
-    try:
-        conn.execute(
-            "INSERT INTO execution_results (trade_id, strategy_id, model_id, venue, side, price, size, fee, timestamp_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ("t_old", "s1", "m1", "poly", "buy", 0.5, 10, 0.01, 1000, "2020-01-01T00:00:00"),
-        )
-        conn.execute(
-            "INSERT INTO prediction_records (prediction_id, trade_id, strategy_id, model_id, predicted_score, predicted_direction, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            ("p_old", "t1", "s1", "m1", 0.8, "buy", "2020-01-01T00:00:00"),
-        )
-        conn.execute(
-            "INSERT INTO model_performance_snapshots (snapshot_id, model_id, strategy_id, snapshot_at) VALUES (?, ?, ?, ?)",
-            ("snap_old", "m1", "s1", "2020-01-01T00:00:00"),
-        )
-        conn.commit()
-    finally:
-        exec_db._return_conn(conn)
+    exec_db._backend.execute(
+        "INSERT INTO execution_results (trade_id, strategy_id, model_id, venue, side, price, size, fee, timestamp_ms, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        ("t_old", "s1", "m1", "poly", "buy", 0.5, 10, 0.01, 1000, "2020-01-01T00:00:00"),
+    )
+    exec_db._backend.execute(
+        "INSERT INTO prediction_records (prediction_id, trade_id, strategy_id, model_id, predicted_score, predicted_direction, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        ("p_old", "t1", "s1", "m1", 0.8, "buy", "2020-01-01T00:00:00"),
+    )
+    exec_db._backend.execute(
+        "INSERT INTO model_performance_snapshots (snapshot_id, model_id, strategy_id, snapshot_at) VALUES (%s, %s, %s, %s)",
+        ("snap_old", "m1", "s1", "2020-01-01T00:00:00"),
+    )
 
     # -- MonitorDB --
     mon_db = MonitorDB(str(tmp_path / "purge_all_monitor.db"))

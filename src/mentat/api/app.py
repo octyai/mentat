@@ -1652,16 +1652,12 @@ _MONITOR_CONFIGS: dict[str, dict[str, Any]] = {}  # per-leader overrides
 
 
 def _get_monitor_db() -> Any:
-    """Lazy-init monitor DB singleton with connection pool for thread safety."""
+    """Lazy-init monitor DB singleton (backend handles thread safety)."""
     if not hasattr(_get_monitor_db, "_instance"):
         import os
         from mentat.polymarket.monitor_db import MonitorDB
-        from mentat.execution.pool import ConnectionPool
         db_path = os.environ.get("MENTAT_MONITOR_DB", "monitor.db")
-        pool = ConnectionPool(db_path, max_connections=3)
-        _get_monitor_db._pool = pool  # type: ignore[attr-defined]
-        _get_monitor_db._instance = MonitorDB(db_path, pool=pool)  # type: ignore[attr-defined]
-        register_shutdown(pool.close)
+        _get_monitor_db._instance = MonitorDB(db_path)  # type: ignore[attr-defined]
         register_shutdown(_get_monitor_db._instance.close)  # type: ignore[attr-defined]
     return _get_monitor_db._instance  # type: ignore[attr-defined]
 
@@ -1733,16 +1729,12 @@ def _get_reputation_engine() -> Any:
 
 
 def _get_reputation_db() -> Any:
-    """Lazy-init reputation DB singleton with connection pool for thread safety."""
+    """Lazy-init reputation DB singleton (backend handles thread safety)."""
     if not hasattr(_get_reputation_db, "_instance"):
         import os
         from mentat.polymarket.reputation_db import ReputationDB
-        from mentat.execution.pool import ConnectionPool
         db_path = os.environ.get("MENTAT_REPUTATION_DB", "reputation.db")
-        pool = ConnectionPool(db_path, max_connections=3)
-        _get_reputation_db._pool = pool  # type: ignore[attr-defined]
-        _get_reputation_db._instance = ReputationDB(db_path, pool=pool)  # type: ignore[attr-defined]
-        register_shutdown(pool.close)
+        _get_reputation_db._instance = ReputationDB(db_path)  # type: ignore[attr-defined]
         register_shutdown(_get_reputation_db._instance.close)  # type: ignore[attr-defined]
     return _get_reputation_db._instance  # type: ignore[attr-defined]
 
@@ -1964,20 +1956,11 @@ def list_venues_endpoint() -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 def _get_execution_db() -> "Any":
-    """Lazy-init ExecutionDB singleton with connection pool.
-
-    Crank fires concurrent POST /api/execution/trades requests.  Without a
-    pool, all threads share a single sqlite3.Connection which corrupts the
-    heap (sqlite3 connections are NOT thread-safe for concurrent writes).
-    """
+    """Lazy-init ExecutionDB singleton (backend handles thread safety)."""
     if not hasattr(_get_execution_db, "_instance"):
         db_path = os.environ.get("MENTAT_EXECUTION_DB", "execution.db")
         from mentat.execution.db import ExecutionDB
-        from mentat.execution.pool import ConnectionPool
-        pool = ConnectionPool(db_path, max_connections=5)
-        _get_execution_db._pool = pool  # type: ignore[attr-defined]
-        _get_execution_db._instance = ExecutionDB(db_path, pool=pool)  # type: ignore[attr-defined]
-        register_shutdown(pool.close)
+        _get_execution_db._instance = ExecutionDB(db_path)  # type: ignore[attr-defined]
         register_shutdown(_get_execution_db._instance.close)  # type: ignore[attr-defined]
     return _get_execution_db._instance  # type: ignore[attr-defined]
 

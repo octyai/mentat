@@ -123,6 +123,14 @@ class RetentionManager:
                 policy.enabled = enabled
             return policy.to_dict()
 
+    @staticmethod
+    def _get_backend(db: Any) -> Any:
+        """Get the DatabaseBackend from a DB module instance.
+
+        Supports both new-style (has _backend) and legacy (has _get_conn/_return_conn).
+        """
+        return getattr(db, "_backend", None)
+
     def purge_job_store(self, store: Any) -> RetentionResult:
         """Purge old records from a JobStore instance."""
         import time
@@ -152,15 +160,21 @@ class RetentionManager:
         try:
             if not policy.enabled:
                 return RetentionResult("executions", 0, cutoff, 0.0)
-            conn = db._get_conn()
-            try:
-                cursor = conn.execute(
-                    "DELETE FROM execution_results WHERE created_at < ?", (cutoff,)
+            backend = self._get_backend(db)
+            if backend is not None:
+                count = backend.execute(
+                    "DELETE FROM execution_results WHERE created_at < %s", (cutoff,)
                 )
-                conn.commit()
-                count = cursor.rowcount
-            finally:
-                db._return_conn(conn)
+            else:
+                conn = db._get_conn()
+                try:
+                    cursor = conn.execute(
+                        "DELETE FROM execution_results WHERE created_at < ?", (cutoff,)
+                    )
+                    conn.commit()
+                    count = cursor.rowcount
+                finally:
+                    db._return_conn(conn)
             duration = (time.monotonic() - start) * 1000
             result = RetentionResult("executions", count, cutoff, duration)
         except Exception as e:
@@ -180,15 +194,21 @@ class RetentionManager:
         try:
             if not policy.enabled:
                 return RetentionResult("predictions", 0, cutoff, 0.0)
-            conn = db._get_conn()
-            try:
-                cursor = conn.execute(
-                    "DELETE FROM prediction_records WHERE created_at < ?", (cutoff,)
+            backend = self._get_backend(db)
+            if backend is not None:
+                count = backend.execute(
+                    "DELETE FROM prediction_records WHERE created_at < %s", (cutoff,)
                 )
-                conn.commit()
-                count = cursor.rowcount
-            finally:
-                db._return_conn(conn)
+            else:
+                conn = db._get_conn()
+                try:
+                    cursor = conn.execute(
+                        "DELETE FROM prediction_records WHERE created_at < ?", (cutoff,)
+                    )
+                    conn.commit()
+                    count = cursor.rowcount
+                finally:
+                    db._return_conn(conn)
             duration = (time.monotonic() - start) * 1000
             result = RetentionResult("predictions", count, cutoff, duration)
         except Exception as e:
@@ -208,15 +228,21 @@ class RetentionManager:
         try:
             if not policy.enabled:
                 return RetentionResult("snapshots", 0, cutoff, 0.0)
-            conn = db._get_conn()
-            try:
-                cursor = conn.execute(
-                    "DELETE FROM model_performance_snapshots WHERE snapshot_at < ?", (cutoff,)
+            backend = self._get_backend(db)
+            if backend is not None:
+                count = backend.execute(
+                    "DELETE FROM model_performance_snapshots WHERE snapshot_at < %s", (cutoff,)
                 )
-                conn.commit()
-                count = cursor.rowcount
-            finally:
-                db._return_conn(conn)
+            else:
+                conn = db._get_conn()
+                try:
+                    cursor = conn.execute(
+                        "DELETE FROM model_performance_snapshots WHERE snapshot_at < ?", (cutoff,)
+                    )
+                    conn.commit()
+                    count = cursor.rowcount
+                finally:
+                    db._return_conn(conn)
             duration = (time.monotonic() - start) * 1000
             result = RetentionResult("snapshots", count, cutoff, duration)
         except Exception as e:
@@ -236,15 +262,21 @@ class RetentionManager:
         try:
             if not policy.enabled:
                 return RetentionResult("alerts", 0, cutoff, 0.0)
-            conn = db._get_conn()
-            try:
-                cursor = conn.execute(
-                    "DELETE FROM alerts WHERE timestamp < ? AND acknowledged = 1", (cutoff,)
+            backend = self._get_backend(db)
+            if backend is not None:
+                count = backend.execute(
+                    "DELETE FROM alerts WHERE timestamp < %s AND acknowledged = 1", (cutoff,)
                 )
-                conn.commit()
-                count = cursor.rowcount
-            finally:
-                db._return_conn(conn)
+            else:
+                conn = db._get_conn()
+                try:
+                    cursor = conn.execute(
+                        "DELETE FROM alerts WHERE timestamp < ? AND acknowledged = 1", (cutoff,)
+                    )
+                    conn.commit()
+                    count = cursor.rowcount
+                finally:
+                    db._return_conn(conn)
             duration = (time.monotonic() - start) * 1000
             result = RetentionResult("alerts", count, cutoff, duration)
         except Exception as e:
@@ -264,15 +296,21 @@ class RetentionManager:
         try:
             if not policy.enabled:
                 return RetentionResult("quality_history", 0, cutoff, 0.0)
-            conn = db._get_conn()
-            try:
-                cursor = conn.execute(
-                    "DELETE FROM quality_history WHERE timestamp < ?", (cutoff,)
+            backend = self._get_backend(db)
+            if backend is not None:
+                count = backend.execute(
+                    "DELETE FROM quality_history WHERE timestamp < %s", (cutoff,)
                 )
-                conn.commit()
-                count = cursor.rowcount
-            finally:
-                db._return_conn(conn)
+            else:
+                conn = db._get_conn()
+                try:
+                    cursor = conn.execute(
+                        "DELETE FROM quality_history WHERE timestamp < ?", (cutoff,)
+                    )
+                    conn.commit()
+                    count = cursor.rowcount
+                finally:
+                    db._return_conn(conn)
             duration = (time.monotonic() - start) * 1000
             result = RetentionResult("quality_history", count, cutoff, duration)
         except Exception as e:
@@ -292,16 +330,23 @@ class RetentionManager:
         try:
             if not policy.enabled:
                 return RetentionResult("retraining", 0, cutoff, 0.0)
-            conn = queue._get_conn()
-            try:
-                cursor = conn.execute(
-                    "DELETE FROM retraining_requests WHERE created_at < ? AND status IN ('completed', 'failed', 'rejected')",
+            backend = self._get_backend(queue)
+            if backend is not None:
+                count = backend.execute(
+                    "DELETE FROM retraining_requests WHERE created_at < %s AND status IN ('completed', 'failed', 'rejected')",
                     (cutoff,),
                 )
-                conn.commit()
-                count = cursor.rowcount
-            finally:
-                queue._return_conn(conn)
+            else:
+                conn = queue._get_conn()
+                try:
+                    cursor = conn.execute(
+                        "DELETE FROM retraining_requests WHERE created_at < ? AND status IN ('completed', 'failed', 'rejected')",
+                        (cutoff,),
+                    )
+                    conn.commit()
+                    count = cursor.rowcount
+                finally:
+                    queue._return_conn(conn)
             duration = (time.monotonic() - start) * 1000
             result = RetentionResult("retraining", count, cutoff, duration)
         except Exception as e:
