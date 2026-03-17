@@ -273,13 +273,9 @@ def create_default_scheduler() -> MentatScheduler:
             queue = _app._get_retraining_queue()
             config = MonitorConfig()
             # Get distinct model_ids from recent executions
-            conn = db._get_conn()
-            try:
-                rows = conn.execute(
-                    "SELECT DISTINCT model_id FROM execution_results ORDER BY timestamp_ms DESC LIMIT 50"
-                ).fetchall()
-            finally:
-                db._return_conn(conn)
+            rows = db._backend.fetch_all(
+                "SELECT DISTINCT model_id FROM execution_results ORDER BY timestamp_ms DESC LIMIT 50"
+            )
             model_ids = [r["model_id"] for r in rows]
             for mid in model_ids:
                 try:
