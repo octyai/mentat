@@ -685,6 +685,173 @@ CREATE INDEX IF NOT EXISTS idx_rebalance_trigger ON timeseries.rebalance_history
 
 
 # ---------------------------------------------------------------------------
+# Continuous aggregates (PostgreSQL + TimescaleDB only)
+# ---------------------------------------------------------------------------
+
+CONTINUOUS_AGGREGATES_PG = """\
+-- Rolling PnL by model (1-hour buckets)
+CREATE MATERIALIZED VIEW IF NOT EXISTS timeseries.execution_pnl_hourly
+WITH (timescaledb.continuous) AS
+SELECT
+    model_id,
+    time_bucket('1 hour', to_timestamp(timestamp_ms / 1000.0)) AS bucket,
+    COUNT(*) AS n_trades,
+    COUNT(*) FILTER (WHERE settled = TRUE) AS n_settled,
+    SUM(realized_pnl) FILTER (WHERE settled = TRUE) AS total_pnl,
+    AVG(realized_pnl) FILTER (WHERE settled = TRUE) AS avg_pnl,
+    SUM(fee) AS total_fees,
+    AVG(latency_ms) AS avg_latency_ms
+FROM timeseries.execution_results
+GROUP BY model_id, bucket
+WITH NO DATA;
+
+SELECT add_continuous_aggregate_policy('timeseries.execution_pnl_hourly',
+    start_offset => INTERVAL '3 hours',
+    end_offset => INTERVAL '1 hour',
+    schedule_interval => INTERVAL '1 hour',
+    if_not_exists => TRUE
+);
+
+-- Feature drift monitoring (1-hour buckets)
+CREATE MATERIALIZED VIEW IF NOT EXISTS timeseries.feature_drift_hourly
+WITH (timescaledb.continuous) AS
+SELECT
+    feature_id,
+    entity_id,
+    time_bucket('1 hour', to_timestamp(timestamp_ms / 1000.0)) AS bucket,
+    COUNT(*) AS n_values,
+    AVG(value) AS mean_value,
+    STDDEV(value) AS stddev_value,
+    MIN(value) AS min_value,
+    MAX(value) AS max_value
+FROM timeseries.feature_values
+GROUP BY feature_id, entity_id, bucket
+WITH NO DATA;
+
+SELECT add_continuous_aggregate_policy('timeseries.feature_drift_hourly',
+    start_offset => INTERVAL '3 hours',
+    end_offset => INTERVAL '1 hour',
+    schedule_interval => INTERVAL '1 hour',
+    if_not_exists => TRUE
+);
+
+-- Leader quality daily stats
+CREATE MATERIALIZED VIEW IF NOT EXISTS timeseries.leader_quality_daily
+WITH (timescaledb.continuous) AS
+SELECT
+    address,
+    time_bucket('1 day', timestamp) AS bucket,
+    COUNT(*) AS n_observations,
+    AVG(score) AS avg_score,
+    MIN(score) AS min_score,
+    MAX(score) AS max_score,
+    MAX(grade) AS latest_grade
+FROM timeseries.quality_history
+GROUP BY address, bucket
+WITH NO DATA;
+
+SELECT add_continuous_aggregate_policy('timeseries.leader_quality_daily',
+    start_offset => INTERVAL '3 days',
+    end_offset => INTERVAL '1 day',
+    schedule_interval => INTERVAL '1 day',
+    if_not_exists => TRUE
+);
+
+-- Audit log daily summary
+CREATE MATERIALIZED VIEW IF NOT EXISTS timeseries.audit_summary_daily
+WITH (timescaledb.continuous) AS
+SELECT
+    event_type,
+    severity,
+    time_bucket('1 day', timestamp) AS bucket,
+    COUNT(*) AS n_events
+FROM timeseries.audit_log
+GROUP BY event_type, severity, bucket
+WITH NO DATA;
+
+SELECT add_continuous_aggregate_policy('timeseries.audit_summary_daily',
+    start_offset => INTERVAL '3 days',
+    end_offset => INTERVAL '1 day',
+    schedule_interval => INTERVAL '1 day',
+    if_not_exists => TRUE
+);
+
+-- Reputation trend daily
+CREATE MATERIALIZED VIEW IF NOT EXISTS timeseries.reputation_trend_daily
+WITH (timescaledb.continuous) AS
+SELECT
+    leader_address,
+    time_bucket('1 day', recorded_at) AS bucket,
+    COUNT(*) AS n_updates,
+    AVG(reputation_score) AS avg_reputation,
+    AVG(quality_score) AS avg_quality,
+    AVG(observation) AS avg_observation
+FROM timeseries.reputation_history
+GROUP BY leader_address, bucket
+WITH NO DATA;
+
+SELECT add_continuous_aggregate_policy('timeseries.reputation_trend_daily',
+    start_offset => INTERVAL '3 days',
+    end_offset => INTERVAL '1 day',
+    schedule_interval => INTERVAL '1 day',
+    if_not_exists => TRUE
+);
+"""
+
+# Compression and retention policies
+COMPRESSION_RETENTION_PG = """\
+-- Compression policies (compress old chunks to save storage)
+SELECT alter_job(
+    (SELECT job_id FROM timescaledb_information.jobs
+     WHERE hypertable_name = ht AND proc_name = 'policy_compression' LIMIT 1),
+    scheduled => TRUE
+)
+FROM (VALUES
+    ('execution_results'),
+    ('prediction_records'),
+    ('audit_log'),
+    ('quality_history'),
+    ('feature_values'),
+    ('reputation_history'),
+    ('portfolio_snapshots'),
+    ('rebalance_history')
+) AS t(ht)
+WHERE EXISTS (
+    SELECT 1 FROM timescaledb_information.jobs
+    WHERE hypertable_name = ht AND proc_name = 'policy_compression'
+);
+
+-- Add compression if not already set
+SELECT add_compression_policy('timeseries.execution_results',
+    compress_after => INTERVAL '7 days', if_not_exists => TRUE);
+SELECT add_compression_policy('timeseries.prediction_records',
+    compress_after => INTERVAL '7 days', if_not_exists => TRUE);
+SELECT add_compression_policy('timeseries.audit_log',
+    compress_after => INTERVAL '30 days', if_not_exists => TRUE);
+SELECT add_compression_policy('timeseries.quality_history',
+    compress_after => INTERVAL '7 days', if_not_exists => TRUE);
+SELECT add_compression_policy('timeseries.feature_values',
+    compress_after => INTERVAL '7 days', if_not_exists => TRUE);
+SELECT add_compression_policy('timeseries.reputation_history',
+    compress_after => INTERVAL '7 days', if_not_exists => TRUE);
+SELECT add_compression_policy('timeseries.portfolio_snapshots',
+    compress_after => INTERVAL '7 days', if_not_exists => TRUE);
+SELECT add_compression_policy('timeseries.rebalance_history',
+    compress_after => INTERVAL '7 days', if_not_exists => TRUE);
+
+-- Retention policies (drop old data)
+SELECT add_retention_policy('timeseries.execution_results',
+    drop_after => INTERVAL '2 years', if_not_exists => TRUE);
+SELECT add_retention_policy('timeseries.feature_values',
+    drop_after => INTERVAL '1 year', if_not_exists => TRUE);
+SELECT add_retention_policy('timeseries.quality_history',
+    drop_after => INTERVAL '1 year', if_not_exists => TRUE);
+SELECT add_retention_policy('timeseries.reputation_history',
+    drop_after => INTERVAL '1 year', if_not_exists => TRUE);
+"""
+
+
+# ---------------------------------------------------------------------------
 # Schema initialization helpers
 # ---------------------------------------------------------------------------
 
@@ -707,6 +874,8 @@ def get_schema(name: str, dialect: str) -> str:
         ("portfolio_tracker", "postgresql"): PORTFOLIO_TRACKER_SCHEMA_PG,
         ("rebalancing", "sqlite"): REBALANCING_SCHEMA_SQLITE,
         ("rebalancing", "postgresql"): REBALANCING_SCHEMA_PG,
+        ("continuous_aggregates", "postgresql"): CONTINUOUS_AGGREGATES_PG,
+        ("compression_retention", "postgresql"): COMPRESSION_RETENTION_PG,
     }
     key = (name, dialect)
     if key not in schemas:

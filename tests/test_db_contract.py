@@ -200,6 +200,40 @@ class TestSchemaBootstrap:
         assert "AUTOINCREMENT" not in ddl, f"PG schema for {module_name} uses SQLite AUTOINCREMENT"
         assert "datetime('now')" not in ddl, f"PG schema for {module_name} uses SQLite datetime()"
 
+    def test_continuous_aggregates_ddl_exists(self):
+        """Continuous aggregates DDL is defined and contains expected views."""
+        from mentat.db.schema import get_schema
+        ddl = get_schema("continuous_aggregates", "postgresql")
+        assert "CREATE MATERIALIZED VIEW" in ddl
+        assert "execution_pnl_hourly" in ddl
+        assert "feature_drift_hourly" in ddl
+        assert "leader_quality_daily" in ddl
+        assert "audit_summary_daily" in ddl
+        assert "reputation_trend_daily" in ddl
+        assert "timescaledb.continuous" in ddl
+        assert "add_continuous_aggregate_policy" in ddl
+
+    def test_compression_retention_ddl_exists(self):
+        """Compression and retention DDL is defined."""
+        from mentat.db.schema import get_schema
+        ddl = get_schema("compression_retention", "postgresql")
+        assert "add_compression_policy" in ddl
+        assert "add_retention_policy" in ddl
+        assert "execution_results" in ddl
+        assert "feature_values" in ddl
+
+    def test_continuous_aggregates_not_in_sqlite(self):
+        """Continuous aggregates are PG-only; requesting sqlite should raise."""
+        from mentat.db.schema import get_schema
+        with pytest.raises(ValueError, match="Unknown schema"):
+            get_schema("continuous_aggregates", "sqlite")
+
+    def test_compression_retention_not_in_sqlite(self):
+        """Compression/retention are PG-only; requesting sqlite should raise."""
+        from mentat.db.schema import get_schema
+        with pytest.raises(ValueError, match="Unknown schema"):
+            get_schema("compression_retention", "sqlite")
+
 
 # ---------------------------------------------------------------------------
 # 5. Backend lifecycle

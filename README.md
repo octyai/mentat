@@ -145,7 +145,7 @@ Mentat runs as a production HTTP service alongside Crank. Crank-Control consumes
 
 - No authentication layer (wire-ready placeholder at `/api/auth/me`)
 - No rate limiting on API endpoints
-- No CI/CD pipeline for Mentat (Crank-Control has GitHub Actions)
+- CI pipeline exists (3 Python versions, mypy, pipeline-export) but no CD (auto-deploy)
 - No live integration tests between Mentat and Crank (Mentat-side PG integration tests exist but cross-repo is manual)
 - PostgreSQL mode requires `psycopg[binary,pool]>=3.1` extra and a TimescaleDB instance
 
@@ -256,7 +256,7 @@ mentat serve --host 0.0.0.0 --port 9000
 mentat --data path/to/snapshots.parquet --output models --model-name my_model
 
 # Test
-pytest tests/ -x -q                    # 1959 tests
+pytest tests/ -x -q                    # 1966 tests
 
 # Explore API
 open http://localhost:8000/docs        # Swagger UI
@@ -267,7 +267,7 @@ open http://localhost:8000/docs        # Swagger UI
 ```bash
 docker compose -f deploy/docker-compose.test.yml up -d
 export DATABASE_URL=postgresql://mentat:mentat@localhost:5433/mentat_test
-pytest tests/test_db_integration.py -v  # 29 live PG tests
+pytest tests/test_db_integration.py -v  # 32 live PG tests
 ```
 
 ### Kubernetes / Helm
@@ -337,7 +337,7 @@ deploy/
   k8s/              Raw Kubernetes manifests
   helm/mentat/      Helm chart (Deployment, Service, HPA, PDB, ServiceMonitor)
 docs/               Data contracts, API contract, integration guides
-tests/              1959 tests
+tests/              1966 tests
 ```
 
 ---

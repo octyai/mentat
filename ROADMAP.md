@@ -984,6 +984,16 @@ Phase 19: 5 sub-phases (A–E). 104 new hardening tests + 29 integration tests.
 | `ConnectionPool` deprecated | `pool.py` emits DeprecationWarning; superseded by `SqliteBackend` |
 | Docker Compose | `deploy/docker-compose.test.yml` — TimescaleDB PG16 on port 5433 |
 
+### Phase F: Continuous Aggregates, Policies & Migration (complete)
+
+| Component | Description |
+|-----------|-------------|
+| `CONTINUOUS_AGGREGATES_PG` | 5 materialized views: execution_pnl_hourly, feature_drift_hourly, leader_quality_daily, audit_summary_daily, reputation_trend_daily |
+| `COMPRESSION_RETENTION_PG` | Compression (7d–30d) and retention (1y–2y) policies for all 8 hypertables |
+| `migrate_sqlite_to_pg.py` | Batch migration script with row-count verification and financial checksum validation |
+| 4 new unit tests | Continuous aggregate DDL exists, compression/retention DDL exists, PG-only (sqlite raises) |
+| 3 new integration tests | Live PG: aggregate creation, compression policies, retention policies |
+
 ---
 
 ## Success criteria
@@ -995,7 +1005,7 @@ Phase 19: 5 sub-phases (A–E). 104 new hardening tests + 29 integration tests.
 - ONNX model + feature config + short doc delivered for use in Crank.
 
 ### Current (Phase 19 complete, Phase 13 cross-repo items pending)
-- 1959 tests (1930 passing + 29 PG integration, skipped without DATABASE_URL).
+- 1966 tests (1934 passing + 32 PG integration, skipped without DATABASE_URL).
 - Strict mypy type checking passes on `mentat.api` package (0 errors, 12 files).
 - Full ML service API: 103+ endpoints covering training, evaluation, backtesting, governance, execution, features, observability, attribution, reputation, discovery, rebalancing, portfolio tracking.
 - Model governance: audit log, lineage chain, model cards, promotion decisions with event bridge.

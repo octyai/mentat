@@ -410,3 +410,78 @@ class TestModuleWiringPg:
             assert rows[0]["feature_id"] == fid
         finally:
             backend.close()
+
+
+# ---------------------------------------------------------------------------
+# 7. Continuous aggregates
+# ---------------------------------------------------------------------------
+
+
+class TestContinuousAggregates:
+    """Verify continuous aggregates and policies are created successfully."""
+
+    def setup_method(self):
+        self.backend = _get_pg_backend()
+        # Bootstrap all base tables first (aggregates depend on hypertables)
+        from mentat.db.schema import get_schema
+        for module in [
+            "execution", "governance", "monitor", "reputation",
+            "feature_store", "retraining", "portfolio_tracker", "rebalancing",
+        ]:
+            self.backend.execute_script(get_schema(module, "postgresql"))
+
+    def teardown_method(self):
+        self.backend.close()
+
+    def test_continuous_aggregates_create(self):
+        from mentat.db.schema import get_schema
+
+        ddl = get_schema("continuous_aggregates", "postgresql")
+        self.backend.execute_script(ddl)
+
+        # Verify materialized views exist
+        rows = self.backend.fetch_all(
+            "SELECT view_name FROM timescaledb_information.continuous_aggregates "
+            "WHERE view_schema = 'timeseries'"
+        )
+        view_names = {r["view_name"] for r in rows}
+        expected = {
+            "execution_pnl_hourly",
+            "feature_drift_hourly",
+            "leader_quality_daily",
+            "audit_summary_daily",
+            "reputation_trend_daily",
+        }
+        assert expected.issubset(view_names), (
+            f"Missing aggregates: {expected - view_names}"
+        )
+
+    def test_compression_policies_apply(self):
+        from mentat.db.schema import get_schema
+
+        ddl = get_schema("compression_retention", "postgresql")
+        self.backend.execute_script(ddl)
+
+        # Verify at least some compression policies exist
+        rows = self.backend.fetch_all(
+            "SELECT hypertable_name FROM timescaledb_information.jobs "
+            "WHERE proc_name = 'policy_compression' "
+            "AND hypertable_schema = 'timeseries'"
+        )
+        compressed = {r["hypertable_name"] for r in rows}
+        assert len(compressed) > 0, "No compression policies found"
+
+    def test_retention_policies_apply(self):
+        from mentat.db.schema import get_schema
+
+        ddl = get_schema("compression_retention", "postgresql")
+        self.backend.execute_script(ddl)
+
+        # Verify at least some retention policies exist
+        rows = self.backend.fetch_all(
+            "SELECT hypertable_name FROM timescaledb_information.jobs "
+            "WHERE proc_name = 'policy_retention' "
+            "AND hypertable_schema = 'timeseries'"
+        )
+        retained = {r["hypertable_name"] for r in rows}
+        assert len(retained) > 0, "No retention policies found"
