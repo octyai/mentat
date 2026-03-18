@@ -1,0 +1,29 @@
+# PostgreSQL + TimescaleDB for integration testing.
+#
+# Usage:
+#   docker compose -f deploy/docker-compose.test.yml up -d
+#   export DATABASE_URL=postgresql://mentat:mentat@localhost:5433/mentat_test
+#   pytest tests/test_db_integration.py -v
+#   docker compose -f deploy/docker-compose.test.yml down -v
+
+services:
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: mentat
+      POSTGRES_PASSWORD: mentat
+      POSTGRES_DB: mentat_test
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mentat -d mentat_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+    tmpfs:
+      - /var/lib/postgresql/data  # RAM-backed for speed in CI
+
+volumes:
+  pgdata:

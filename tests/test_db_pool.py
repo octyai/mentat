@@ -1,4 +1,4 @@
-# Tests for ConnectionPool, ExecutionDB hardening, RetrainingQueue WAL, and lifespan.
+# Tests for ExecutionDB hardening, RetrainingQueue WAL, and lifespan.
 
 from __future__ import annotations
 
@@ -7,134 +7,6 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-
-
-# ---------------------------------------------------------------------------
-# ConnectionPool tests
-# ---------------------------------------------------------------------------
-
-
-def test_pool_create_connection(tmp_path: Path):
-    """Pool creates connections with WAL mode enabled."""
-    from mentat.execution.pool import ConnectionPool
-
-    pool = ConnectionPool(tmp_path / "test.db", max_connections=2)
-    conn = pool.get_connection()
-    row = conn.execute("PRAGMA journal_mode").fetchone()
-    assert row[0] == "wal"
-    pool.return_connection(conn)
-    pool.close()
-
-
-def test_pool_get_return(tmp_path: Path):
-    """Get and return cycle works without error."""
-    from mentat.execution.pool import ConnectionPool
-
-    pool = ConnectionPool(tmp_path / "test.db", max_connections=3)
-    conn = pool.get_connection()
-    assert conn is not None
-    pool.return_connection(conn)
-    # Same connection should be reusable
-    conn2 = pool.get_connection()
-    assert conn2 is conn
-    pool.return_connection(conn2)
-    pool.close()
-
-
-def test_pool_max_connections(tmp_path: Path):
-    """Pool respects max_connections limit."""
-    import queue as queue_mod
-
-    from mentat.execution.pool import ConnectionPool
-
-    pool = ConnectionPool(tmp_path / "test.db", max_connections=2, busy_timeout_ms=200)
-    c1 = pool.get_connection()
-    c2 = pool.get_connection()
-    assert pool.size == 2
-    # Third request should block and timeout since both are checked out
-    with pytest.raises(queue_mod.Empty):
-        pool.get_connection()
-    pool.return_connection(c1)
-    pool.return_connection(c2)
-    pool.close()
-
-
-def test_pool_close(tmp_path: Path):
-    """Close drains and closes all connections."""
-    from mentat.execution.pool import ConnectionPool
-
-    pool = ConnectionPool(tmp_path / "test.db", max_connections=3)
-    c1 = pool.get_connection()
-    c2 = pool.get_connection()
-    pool.return_connection(c1)
-    pool.return_connection(c2)
-    pool.close()
-    assert pool.is_closed is True
-    assert pool.size == 0
-
-
-def test_pool_closed_raises(tmp_path: Path):
-    """Getting a connection after close raises RuntimeError."""
-    from mentat.execution.pool import ConnectionPool
-
-    pool = ConnectionPool(tmp_path / "test.db")
-    pool.close()
-    with pytest.raises(RuntimeError, match="Pool is closed"):
-        pool.get_connection()
-
-
-def test_pool_concurrent_access(tmp_path: Path):
-    """10 threads get/return connections simultaneously without error."""
-    from mentat.execution.pool import ConnectionPool
-
-    pool = ConnectionPool(tmp_path / "test.db", max_connections=5)
-    errors: list[Exception] = []
-    barrier = threading.Barrier(10)
-
-    def worker():
-        try:
-            barrier.wait(timeout=5)
-            conn = pool.get_connection()
-            conn.execute("SELECT 1")
-            pool.return_connection(conn)
-        except Exception as e:
-            errors.append(e)
-
-    threads = [threading.Thread(target=worker) for _ in range(10)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=10)
-
-    assert len(errors) == 0, f"Errors in threads: {errors}"
-    pool.close()
-
-
-def test_pool_size_and_available(tmp_path: Path):
-    """Size and available properties track correctly."""
-    from mentat.execution.pool import ConnectionPool
-
-    pool = ConnectionPool(tmp_path / "test.db", max_connections=3)
-    assert pool.size == 0
-    assert pool.available == 0
-
-    c1 = pool.get_connection()
-    assert pool.size == 1
-    assert pool.available == 0
-
-    pool.return_connection(c1)
-    assert pool.size == 1
-    assert pool.available == 1
-
-    c2 = pool.get_connection()
-    c3 = pool.get_connection()
-    assert pool.size == 2
-    assert pool.available == 0
-
-    pool.return_connection(c2)
-    pool.return_connection(c3)
-    assert pool.available == 2
-    pool.close()
 
 
 # ---------------------------------------------------------------------------
@@ -175,14 +47,21 @@ def test_execution_db_check_same_thread(tmp_path: Path):
     db.close()
 
 
-def test_execution_db_with_pool(tmp_path: Path):
-    """ExecutionDB works correctly when backed by ConnectionPool."""
+def test_execution_db_with_pool_deprecated(tmp_path: Path):
+    """ExecutionDB emits deprecation warning when pool= is passed, creates own backend."""
+    import warnings
+
     from mentat.execution.db import ExecutionDB
     from mentat.execution.pool import ConnectionPool
     from mentat.execution.schema import ExecutionResult
 
-    pool = ConnectionPool(tmp_path / "test.db", max_connections=3)
-    db = ExecutionDB(tmp_path / "test.db", pool=pool)
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        pool = ConnectionPool(tmp_path / "test.db", max_connections=3)
+        db = ExecutionDB(tmp_path / "test.db", pool=pool)
+
+    # pool is ignored — db creates its own backend
+    assert db._owns_backend is True
 
     er = ExecutionResult(
         trade_id="t1", strategy_id="s1", model_id="m1",

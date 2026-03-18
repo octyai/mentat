@@ -44,7 +44,7 @@ class FeatureRegistry:
         now = _now_iso()
         self._db.execute_write(
             """INSERT INTO feature_definitions (feature_id, name, version, description, data_type, source, status, created_at, updated_at, metadata_json)
-               VALUES (?, ?, 1, ?, ?, ?, 'active', ?, ?, ?)""",
+               VALUES (%s, %s, 1, %s, %s, %s, 'active', %s, %s, %s)""",
             (feature_id, name, description, data_type, source, now, now, json.dumps(metadata or {})),
         )
         _try_emit("feature.registered", {"feature_id": feature_id, "name": name})
@@ -53,7 +53,7 @@ class FeatureRegistry:
     def get_feature(self, name: str) -> dict[str, Any] | None:
         """Get feature definition by name."""
         rows = self._db.execute(
-            "SELECT * FROM feature_definitions WHERE name=?", (name,)
+            "SELECT * FROM feature_definitions WHERE name=%s", (name,)
         )
         if not rows:
             return None
@@ -68,12 +68,12 @@ class FeatureRegistry:
         """List feature definitions."""
         if status:
             rows = self._db.execute(
-                "SELECT * FROM feature_definitions WHERE status=? ORDER BY name LIMIT ?",
+                "SELECT * FROM feature_definitions WHERE status=%s ORDER BY name LIMIT %s",
                 (status, limit),
             )
         else:
             rows = self._db.execute(
-                "SELECT * FROM feature_definitions ORDER BY name LIMIT ?",
+                "SELECT * FROM feature_definitions ORDER BY name LIMIT %s",
                 (limit,),
             )
         for r in rows:
@@ -92,17 +92,17 @@ class FeatureRegistry:
         params: list[Any] = []
         for key in ("description", "data_type", "source", "status"):
             if key in kwargs:
-                updates.append(f"{key}=?")
+                updates.append(f"{key}=%s")
                 params.append(kwargs[key])
         if "metadata" in kwargs:
-            updates.append("metadata_json=?")
+            updates.append("metadata_json=%s")
             params.append(json.dumps(kwargs["metadata"]))
         updates.append("version=version+1")
-        updates.append("updated_at=?")
+        updates.append("updated_at=%s")
         params.append(_now_iso())
         params.append(name)
         self._db.execute_write(
-            f"UPDATE feature_definitions SET {', '.join(updates)} WHERE name=?",
+            f"UPDATE feature_definitions SET {', '.join(updates)} WHERE name=%s",
             tuple(params),
         )
         _try_emit("feature.updated", {"name": name})
@@ -134,14 +134,14 @@ class FeatureRegistry:
                 feature_ids.append(feat["feature_id"])
         self._db.execute_write(
             """INSERT INTO feature_sets (set_id, name, description, feature_ids_json, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+               VALUES (%s, %s, %s, %s, %s, %s)""",
             (set_id, name, description, json.dumps(feature_ids), now, now),
         )
         return {"set_id": set_id, "name": name, "feature_count": len(feature_ids)}
 
     def get_feature_set(self, name: str) -> dict[str, Any] | None:
         """Get a feature set by name."""
-        rows = self._db.execute("SELECT * FROM feature_sets WHERE name=?", (name,))
+        rows = self._db.execute("SELECT * FROM feature_sets WHERE name=%s", (name,))
         if not rows:
             return None
         row = rows[0]

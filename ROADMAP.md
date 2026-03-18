@@ -929,6 +929,63 @@ PRD: [PRD-P0-PHASE-18-research-trading-integration-260316.md](docs/prds/PRD-P0-P
 
 ---
 
+## Phase 19: PostgreSQL + TimescaleDB Migration (complete)
+
+Database abstraction layer enabling Mentat to run on either SQLite (default, zero-config) or PostgreSQL + TimescaleDB (production, multi-instance). All 8 DB modules share a single connection pool when `DATABASE_URL` is set.
+
+Phase 19: 5 sub-phases (A–E). 104 new hardening tests + 29 integration tests.
+
+### Phase A: Database Abstraction Layer (complete)
+
+| Component | Description |
+|-----------|-------------|
+| `DatabaseBackend` protocol | `backend.py` — `execute`, `executemany`, `fetch_one`, `fetch_all`, `execute_script`, `close`, `dialect`, `is_closed` |
+| `SqliteBackend` | Thread-safe connection pool, WAL mode, `%s` → `?` placeholder translation |
+| `PgBackend` | psycopg3 connection pool (`psycopg_pool.ConnectionPool`), native `%s` placeholders |
+| `%s` convention | All SQL uses PostgreSQL-native `%s`; SqliteBackend translates to `?` at runtime |
+
+### Phase B: Dual Schema DDL (complete)
+
+| Component | Description |
+|-----------|-------------|
+| `schema.py` | SQLite and PostgreSQL DDL for all 8 modules (execution, governance, monitor, reputation, feature_store, retraining, portfolio_tracker, rebalancing) |
+| PostgreSQL types | `NUMERIC(18,8)` for financial columns, `JSONB`, `TIMESTAMPTZ`, `BIGSERIAL` |
+| TimescaleDB hypertables | 8 time-series tables with `create_hypertable()` (execution_results, prediction_records, model_snapshots, trade_attributions, audit_log, alerts, quality_history, feature_values, reputation_history, portfolio_snapshots, rebalance_history) |
+| Schema separation | `mentat.*` for reference data, `timeseries.*` for hypertables |
+
+### Phase C: Configuration & Factory (complete)
+
+| Component | Description |
+|-----------|-------------|
+| `config.py` | `parse_database_url()` handles `postgresql://`, `postgres://`, `sqlite:///`, empty string |
+| `factory.py` | `get_backend()` singleton, `close_backend()`, `create_sqlite_backend()` |
+| Environment | `DATABASE_URL`, `DATABASE_MAX_CONNECTIONS`, `DATABASE_SCHEMA_*`, `DATABASE_SSL_MODE` |
+
+### Phase D: Shared Backend Wiring (complete)
+
+| Component | Description |
+|-----------|-------------|
+| `_get_shared_backend()` | Returns `PgBackend` when `DATABASE_URL=postgresql://...`, `None` for SQLite |
+| 7 singletons wired | ExecutionDB, GovernanceDB, MonitorDB, ReputationDB, FeatureStoreDB, RetrainingQueue, PortfolioTracker all accept `backend=` |
+| Ownership model | `_owns_backend=False` when shared backend injected — module won't close the pool |
+| Shutdown | `_ensure_shared_backend_shutdown()` registers `close_backend` once via lifespan |
+
+### Phase E: Hardening & Test Coverage (complete)
+
+| Component | Description |
+|-----------|-------------|
+| `test_db_config.py` | 21 tests: URL parsing (SQLite, PostgreSQL variants), singleton, env overrides |
+| `test_db_factory.py` | 8 tests: get_backend (SQLite/PG), singleton, reset, close, create_sqlite_backend |
+| `test_pg_backend.py` | 16 tests: init, execute, fetch, script, lifecycle, schema creation (mocked psycopg) |
+| `test_db_contract.py` | 41 tests: protocol compliance, CRUD lifecycle, placeholder translation, 8-module schema bootstrap, thread safety |
+| `test_shared_backend.py` | 18 tests: shared backend returns, singleton wiring (7 modules × SQLite + PG mode) |
+| `test_db_integration.py` | 29 tests: live PG backend CRUD, 8-module schema bootstrap, concurrent writes, 7 hypertable verifications, factory + module wiring (skipped without DATABASE_URL) |
+| Feature store cleanup | Removed `_qmark_to_percent` shim; all SQL in registry/retrieval/lineage uses `%s` directly |
+| `ConnectionPool` deprecated | `pool.py` emits DeprecationWarning; superseded by `SqliteBackend` |
+| Docker Compose | `deploy/docker-compose.test.yml` — TimescaleDB PG16 on port 5433 |
+
+---
+
 ## Success criteria
 
 ### Phase 1 (Research Foundation)
@@ -937,8 +994,8 @@ PRD: [PRD-P0-PHASE-18-research-trading-integration-260316.md](docs/prds/PRD-P0-P
 - At least one trained model backtested with Sharpe/Sortino/drawdown reported.
 - ONNX model + feature config + short doc delivered for use in Crank.
 
-### Current (Phase 18 in progress, Phase 13 cross-repo items pending)
-- 1839 tests passing across all modules.
+### Current (Phase 19 complete, Phase 13 cross-repo items pending)
+- 1959 tests (1930 passing + 29 PG integration, skipped without DATABASE_URL).
 - Strict mypy type checking passes on `mentat.api` package (0 errors, 12 files).
 - Full ML service API: 103+ endpoints covering training, evaluation, backtesting, governance, execution, features, observability, attribution, reputation, discovery, rebalancing, portfolio tracking.
 - Model governance: audit log, lineage chain, model cards, promotion decisions with event bridge.
@@ -956,3 +1013,5 @@ PRD: [PRD-P0-PHASE-18-research-trading-integration-260316.md](docs/prds/PRD-P0-P
 - Lifecycle automation: scheduler and reactor auto-start on app startup, discovery scan as scheduled job (configurable interval).
 - Copy-trading backtester: replay historical leader trades through the full pipeline with fee-adjusted returns, 3 allocation methods, periodic rebalancing, and 5-factor per-leader attribution.
 - Portfolio performance tracking: SQLite-backed historical state persistence with snapshot recording and aggregated metrics (weight stability, rebalance count).
+- Database abstraction: dual-backend (SQLite + PostgreSQL/TimescaleDB), shared connection pooling, 8-module schema DDL with hypertables, 133 DB hardening tests.
+- Docker Compose for PG integration testing, deprecated legacy ConnectionPool.

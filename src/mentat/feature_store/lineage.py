@@ -29,7 +29,7 @@ class FeatureLineage:
         now = datetime.now(timezone.utc).isoformat()
         self._db.execute_write(
             """INSERT INTO feature_lineage (lineage_id, feature_id, source_type, source_id, transformation, created_at)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+               VALUES (%s, %s, %s, %s, %s, %s)""",
             (lineage_id, feature_id, source_type, source_id, transformation, now),
         )
         return lineage_id
@@ -37,7 +37,7 @@ class FeatureLineage:
     def get_lineage(self, feature_id: str) -> list[dict[str, Any]]:
         """Get all lineage entries for a feature."""
         return self._db.execute(
-            "SELECT * FROM feature_lineage WHERE feature_id=? ORDER BY created_at",
+            "SELECT * FROM feature_lineage WHERE feature_id=%s ORDER BY created_at",
             (feature_id,),
         )
 

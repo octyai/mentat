@@ -24,7 +24,7 @@ class FeatureRetrieval:
     ) -> dict[str, float | None]:
         """Retrieve latest feature values at or before as_of_ms (no look-ahead).
 
-        For each feature: SELECT value WHERE entity_id=? AND feature_name=? AND timestamp_ms <= as_of_ms
+        For each feature: SELECT value WHERE entity_id=%s AND feature_name=%s AND timestamp_ms <= as_of_ms
         ORDER BY timestamp_ms DESC LIMIT 1
         """
         result: dict[str, float | None] = {}
@@ -32,7 +32,7 @@ class FeatureRetrieval:
             rows = self._db.execute(
                 """SELECT fv.value FROM feature_values fv
                    JOIN feature_definitions fd ON fv.feature_id = fd.feature_id
-                   WHERE fv.entity_id = ? AND fd.name = ? AND fv.timestamp_ms <= ?
+                   WHERE fv.entity_id = %s AND fd.name = %s AND fv.timestamp_ms <= %s
                    ORDER BY fv.timestamp_ms DESC LIMIT 1""",
                 (entity_id, fname, as_of_ms),
             )
@@ -52,7 +52,7 @@ class FeatureRetrieval:
             rows = self._db.execute(
                 """SELECT fv.timestamp_ms, fv.value FROM feature_values fv
                    JOIN feature_definitions fd ON fv.feature_id = fd.feature_id
-                   WHERE fv.entity_id = ? AND fd.name = ? AND fv.timestamp_ms BETWEEN ? AND ?
+                   WHERE fv.entity_id = %s AND fd.name = %s AND fv.timestamp_ms BETWEEN %s AND %s
                    ORDER BY fv.timestamp_ms""",
                 (entity_id, fname, start_ms, end_ms),
             )
@@ -87,6 +87,6 @@ class FeatureRetrieval:
         """Store feature values: list of (timestamp_ms, value)."""
         params = [(feature_id, entity_id, ts, val) for ts, val in values]
         return self._db.executemany(
-            "INSERT INTO feature_values (feature_id, entity_id, timestamp_ms, value) VALUES (?, ?, ?, ?)",
+            "INSERT INTO feature_values (feature_id, entity_id, timestamp_ms, value) VALUES (%s, %s, %s, %s)",
             params,
         )

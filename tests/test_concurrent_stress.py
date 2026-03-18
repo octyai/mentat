@@ -117,68 +117,15 @@ def test_jobstore_eviction_under_pressure(tmp_path: Path, monkeypatch: pytest.Mo
     assert store.count() <= 50
 
 
-# ── ConnectionPool concurrent stress ──
-
-def test_connection_pool_concurrent_access(tmp_path: Path) -> None:
-    """Pool hands out connections correctly under concurrent load."""
-    from mentat.execution.pool import ConnectionPool
-
-    db_path = tmp_path / "pool_stress.db"
-    pool = ConnectionPool(str(db_path), max_connections=5)
-
-    # Create a table
-    conn = pool.get_connection()
-    conn.execute("CREATE TABLE stress (id TEXT PRIMARY KEY, val INTEGER)")
-    conn.commit()
-    pool.return_connection(conn)
-
-    n_threads = 10
-    n_ops = 20
-    errors: list[str] = []
-
-    def _worker(tid: int) -> None:
-        for i in range(n_ops):
-            conn = pool.get_connection()
-            try:
-                conn.execute(
-                    "INSERT OR REPLACE INTO stress (id, val) VALUES (?, ?)",
-                    (f"t{tid}_r{i}", tid * 1000 + i),
-                )
-                conn.commit()
-            except Exception as e:
-                errors.append(f"t{tid}_r{i}: {e}")
-            finally:
-                pool.return_connection(conn)
-
-    threads = [threading.Thread(target=_worker, args=(t,)) for t in range(n_threads)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=30)
-
-    assert len(errors) == 0, f"Errors: {errors}"
-
-    # Verify data integrity
-    conn = pool.get_connection()
-    try:
-        count = conn.execute("SELECT COUNT(*) FROM stress").fetchone()[0]
-        assert count == n_threads * n_ops
-    finally:
-        pool.return_connection(conn)
-        pool.close()
-
-
 # ── ExecutionDB concurrent stress ──
 
 def test_execution_db_concurrent_inserts(tmp_path: Path) -> None:
     """Concurrent inserts to ExecutionDB must not lose or corrupt records."""
     from mentat.execution.db import ExecutionDB
-    from mentat.execution.pool import ConnectionPool
     from mentat.execution.schema import ExecutionResult
 
     db_path = tmp_path / "exec_stress.db"
-    pool = ConnectionPool(str(db_path), max_connections=5)
-    db = ExecutionDB(db_path, pool=pool)
+    db = ExecutionDB(db_path)
 
     n_threads = 8
     n_per_thread = 25
@@ -217,18 +164,15 @@ def test_execution_db_concurrent_inserts(tmp_path: Path) -> None:
         assert len(execs) == n_per_thread, f"model_{tid}: expected {n_per_thread}, got {len(execs)}"
 
     db.close()
-    pool.close()
 
 
 def test_execution_db_concurrent_settle(tmp_path: Path) -> None:
     """Concurrent settle operations must not corrupt data."""
     from mentat.execution.db import ExecutionDB
-    from mentat.execution.pool import ConnectionPool
     from mentat.execution.schema import ExecutionResult
 
     db_path = tmp_path / "settle_stress.db"
-    pool = ConnectionPool(str(db_path), max_connections=5)
-    db = ExecutionDB(db_path, pool=pool)
+    db = ExecutionDB(db_path)
 
     # Insert trades
     n_trades = 100
@@ -274,4 +218,3 @@ def test_execution_db_concurrent_settle(tmp_path: Path) -> None:
     assert metrics["n_trades"] == n_trades
 
     db.close()
-    pool.close()

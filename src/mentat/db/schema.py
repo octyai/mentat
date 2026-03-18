@@ -358,7 +358,8 @@ CREATE TABLE IF NOT EXISTS timeseries.quality_history (
     timestamp TIMESTAMPTZ NOT NULL,
     score DOUBLE PRECISION NOT NULL,
     grade TEXT NOT NULL,
-    components JSONB NOT NULL
+    components_json JSONB NOT NULL,
+    PRIMARY KEY (address, timestamp)
 );
 SELECT create_hypertable('timeseries.quality_history', 'timestamp',
     if_not_exists => TRUE

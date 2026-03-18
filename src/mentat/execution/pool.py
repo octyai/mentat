@@ -1,4 +1,10 @@
-"""SQLite connection pool with WAL mode and busy timeout."""
+"""SQLite connection pool with WAL mode and busy timeout.
+
+.. deprecated::
+    Use ``mentat.db.sqlite_backend.SqliteBackend`` instead.
+    This module is retained for backward compatibility and will be
+    removed in a future release.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +12,7 @@ import logging
 import queue
 import sqlite3
 import threading
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +32,12 @@ class ConnectionPool:
         max_connections: int = 5,
         busy_timeout_ms: int = 5000,
     ) -> None:
+        warnings.warn(
+            "ConnectionPool is deprecated. "
+            "Use mentat.db.sqlite_backend.SqliteBackend instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self._db_path = str(db_path)
         self._max_connections = max_connections
         self._busy_timeout_ms = busy_timeout_ms

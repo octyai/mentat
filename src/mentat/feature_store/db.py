@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 from pathlib import Path
 from typing import Any
 
@@ -12,16 +11,6 @@ from mentat.db.backend import DatabaseBackend
 from mentat.db.schema import get_schema
 
 logger = logging.getLogger(__name__)
-
-# Translate legacy sqlite3 ? placeholders to the backend-standard %s.
-# All callers in registry.py / retrieval.py / lineage.py were written
-# against the original raw sqlite3 API, so we normalise at this boundary.
-_QMARK_RE = re.compile(r"\?")
-
-
-def _qmark_to_percent(sql: str) -> str:
-    """Replace ? placeholders with %s for the DatabaseBackend protocol."""
-    return _QMARK_RE.sub("%s", sql)
 
 
 # Keep the original DDL string as a reference constant.  Actual schema
@@ -132,28 +121,16 @@ class FeatureStoreDB:
     # ------------------------------------------------------------------
 
     def execute(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
-        """Run a SELECT and return all rows as a list of dicts.
-
-        Accepts either ``?`` or ``%s`` placeholders; ``?`` is translated to
-        ``%s`` before the query is forwarded to the backend.
-        """
-        return self._backend.fetch_all(_qmark_to_percent(sql), params)
+        """Run a SELECT and return all rows as a list of dicts."""
+        return self._backend.fetch_all(sql, params)
 
     def execute_write(self, sql: str, params: tuple = ()) -> int:
-        """Run a write statement (INSERT / UPDATE / DELETE).
-
-        Returns the number of rows affected.  Accepts either ``?`` or ``%s``
-        placeholders.
-        """
-        return self._backend.execute(_qmark_to_percent(sql), params)
+        """Run a write statement (INSERT / UPDATE / DELETE). Returns rows affected."""
+        return self._backend.execute(sql, params)
 
     def executemany(self, sql: str, params_list: list[tuple]) -> int:
-        """Run a write statement for each parameter set in *params_list*.
-
-        Returns the total rows affected.  Accepts either ``?`` or ``%s``
-        placeholders.
-        """
-        return self._backend.executemany(_qmark_to_percent(sql), params_list)
+        """Run a write statement for each parameter set. Returns total rows affected."""
+        return self._backend.executemany(sql, params_list)
 
     # ------------------------------------------------------------------
     # Lifecycle

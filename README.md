@@ -22,7 +22,7 @@ Mentat runs as a production HTTP service alongside Crank. Crank-Control consumes
 |---------------------|---------|
 | REST API | 185 endpoints — models, backtesting, analytics, governance, features, copy trading, research |
 | SSE | 39 event types — real-time streaming to Crank and Crank-Control |
-| DragonflyDB | 7 inbound channels from Crank (orders, regime, risk, strategy events, wallet intel, market discovery, copytrade) + 1 outbound |
+| DragonflyDB | 7 inbound channels from Crank (orders, regime, risk, strategy events, wallet intel, market discovery, copytrade) + 1 outbound (mentat_events) |
 | Artifacts | ONNX models + feature config JSON + Parquet schemas — consumed by Crank's inference layer |
 
 ---
@@ -76,7 +76,8 @@ Mentat runs as a production HTTP service alongside Crank. Crank-Control consumes
 - Background scheduler with configurable jobs (discovery scan, research backfill, retention purge)
 - Model governance: audit log, lineage chain/DAG, model cards, promotion decisions, event bridge
 - Feature store: 10 modules (registry, streaming, PIT retrieval, caching, serving, contract, lineage, normalization, indicator adapters)
-- K8s manifests, Helm chart (HPA, PDB, ServiceMonitor), structured logging, DB migrations
+- Database abstraction: SQLite (default) or PostgreSQL + TimescaleDB with shared backend, connection pooling, WAL mode
+- K8s manifests, Helm chart (HPA, PDB, ServiceMonitor), Docker, structured logging, DB migrations
 
 ---
 
@@ -105,6 +106,7 @@ Mentat runs as a production HTTP service alongside Crank. Crank-Control consumes
 | `forecasting` | Volatility regime transition model, prediction serving | Solid |
 | `microstructure` | Kyle's lambda, liquidity scoring, slippage prediction/calibration | Solid |
 | `inference` | Strategy inference job pipeline, rule induction, artifact builder | Solid |
+| `db` | Database abstraction (SQLite + PostgreSQL/TimescaleDB), backend factory, schema DDL, connection pooling | Solid |
 | `migrations` | Versioned schema migrations for SQLite databases | Solid |
 | `research` | PMA fork: 5 indexers, 22 analyses, calibration/feature/attribution bridges | New |
 
@@ -143,9 +145,9 @@ Mentat runs as a production HTTP service alongside Crank. Crank-Control consumes
 
 - No authentication layer (wire-ready placeholder at `/api/auth/me`)
 - No rate limiting on API endpoints
-- Single-instance SQLite for all persistence (governance, features, execution, portfolio)
 - No CI/CD pipeline for Mentat (Crank-Control has GitHub Actions)
-- No live integration tests between Mentat and Crank
+- No live integration tests between Mentat and Crank (Mentat-side PG integration tests exist but cross-repo is manual)
+- PostgreSQL mode requires `psycopg[binary,pool]>=3.1` extra and a TimescaleDB instance
 
 ---
 
@@ -165,7 +167,6 @@ All tracks target Crank or Crank-Control; no Mentat code changes required.
 ### Natural Next Steps
 
 - **Auth layer** — JWT or API key authentication with role-based access control
-- **PostgreSQL option** — Replace SQLite for multi-instance deployment
 - **CI/CD** — GitHub Actions for lint, type-check, test, build
 - **Live integration tests** — End-to-end Mentat-to-Crank scenario tests
 - **Research backfill scheduling** — Automated periodic indexer runs with data freshness monitoring
@@ -244,6 +245,7 @@ For a complete walkthrough, see **[docs/GETTING_STARTED.md](docs/GETTING_STARTED
 uv sync
 uv sync --extra dev                    # tests
 uv sync --extra dragonfly              # DragonflyDB pub/sub
+uv sync --extra postgres               # PostgreSQL + TimescaleDB backend
 uv sync --extra research-all           # research module + blockchain + viz
 
 # Serve
@@ -254,10 +256,18 @@ mentat serve --host 0.0.0.0 --port 9000
 mentat --data path/to/snapshots.parquet --output models --model-name my_model
 
 # Test
-pytest tests/ -x -q                    # 1839 tests
+pytest tests/ -x -q                    # 1959 tests
 
 # Explore API
 open http://localhost:8000/docs        # Swagger UI
+```
+
+### PostgreSQL + TimescaleDB (optional)
+
+```bash
+docker compose -f deploy/docker-compose.test.yml up -d
+export DATABASE_URL=postgresql://mentat:mentat@localhost:5433/mentat_test
+pytest tests/test_db_integration.py -v  # 29 live PG tests
 ```
 
 ### Kubernetes / Helm
@@ -281,6 +291,8 @@ helm install mentat deploy/helm/mentat/  # Helm chart (HPA, PDB, ServiceMonitor)
 | `MENTAT_AUTO_SCHEDULER` | Start background scheduler on boot | `0` |
 | `MENTAT_AUTO_REACTOR` | Start rebalancing reactor on boot | `0` |
 | `DRAGONFLY_URL` | DragonflyDB/Redis connection URL | disabled |
+| `DATABASE_URL` | PostgreSQL connection URL (`postgresql://user:pass@host:5432/db`) | SQLite |
+| `DATABASE_MAX_CONNECTIONS` | Connection pool size | `20` |
 | `MENTAT_LOG_LEVEL` | Logging level | `INFO` |
 | `MENTAT_JSON_LOGS` | Enable JSON structured logging | `0` |
 | `MENTAT_LOG_FILE` | File path for file handler | — |
@@ -308,6 +320,7 @@ src/mentat/
   venues/           VenueAdapter ABC + 4 adapters
   research/         5 indexers, 22 analyses, calibration/feature/attribution bridges
   governance/       Audit log, lineage, model cards, event bridge
+  db/               Database abstraction (SQLite/PostgreSQL), backend factory, schema DDL
   execution/        Drift detection, retraining executor
   forecasting/      Vol regime transition model
   microstructure/   Kyle's lambda, liquidity, slippage
@@ -320,10 +333,11 @@ data/               Parquet datasets (gitignored)
 models/             ONNX models + feature configs (gitignored)
 notebooks/          Jupyter exploration notebooks
 deploy/
+  docker-compose.test.yml  PostgreSQL + TimescaleDB for integration testing
   k8s/              Raw Kubernetes manifests
   helm/mentat/      Helm chart (Deployment, Service, HPA, PDB, ServiceMonitor)
 docs/               Data contracts, API contract, integration guides
-tests/              1839 tests
+tests/              1959 tests
 ```
 
 ---
