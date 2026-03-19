@@ -165,6 +165,13 @@ class DiscoveryPipeline:
             # Emit events and init reputation for new candidates
             self._process_new_candidates(newly_discovered)
 
+            # Publish results to Dragonfly
+            try:
+                from mentat.polymarket.crawler import publish_result
+                publish_result(result)
+            except Exception as exc:
+                logger.warning("discovery scan: dragonfly publish failed: %s", exc)
+
             # Prometheus
             try:
                 from mentat.api.prometheus import DISCOVERY_CANDIDATES

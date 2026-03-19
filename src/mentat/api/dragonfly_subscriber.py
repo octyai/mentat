@@ -248,6 +248,43 @@ class CopytradeHandler:
         self._cache.set_copytrade(data)
 
 
+class CrawlerTriggerHandler:
+    """Handles crank:crawler:trigger_scan — runs a discovery scan in a background thread.
+
+    The scan is debounced: if a scan is already running, the trigger is ignored.
+    After the scan completes, results are published back to Dragonfly.
+    """
+
+    def __init__(self) -> None:
+        self._scan_lock = threading.Lock()
+        self._scanning = False
+
+    def handle(self, data: dict[str, Any]) -> None:
+        with self._scan_lock:
+            if self._scanning:
+                logger.info("[dragonfly-sub] crawler trigger ignored — scan already in progress")
+                return
+            self._scanning = True
+
+        thread = threading.Thread(
+            target=self._run_scan,
+            name="crawler-trigger-scan",
+            daemon=True,
+        )
+        thread.start()
+
+    def _run_scan(self) -> None:
+        try:
+            from mentat.api.app import _get_discovery_pipeline
+            pipeline = _get_discovery_pipeline()
+            pipeline.run_scan()
+        except Exception as exc:
+            logger.warning("[dragonfly-sub] crawler trigger scan failed: %s", exc)
+        finally:
+            with self._scan_lock:
+                self._scanning = False
+
+
 # ---------------------------------------------------------------------------
 # DragonflySubscriber — background daemon thread
 # ---------------------------------------------------------------------------
@@ -288,6 +325,7 @@ class DragonflySubscriber:
     def _build_handlers(self) -> dict[str, ChannelHandler]:
         from mentat.api.dragonfly import (
             CH_COPYTRADE,
+            CH_CRAWLER_TRIGGER,
             CH_MARKET_DISCOVERY,
             CH_ORDERS,
             CH_REGIME,
@@ -304,6 +342,7 @@ class DragonflySubscriber:
             CH_WALLET_INTEL: WalletIntelHandler(self._cache),
             CH_MARKET_DISCOVERY: MarketDiscoveryHandler(self._cache),
             CH_COPYTRADE: CopytradeHandler(self._cache),
+            CH_CRAWLER_TRIGGER: CrawlerTriggerHandler(),
         }
 
     @property

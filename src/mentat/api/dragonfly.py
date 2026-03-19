@@ -33,6 +33,7 @@ CH_STRATEGY_EVENTS = "crank:strategy_events"
 CH_WALLET_INTEL = "crank:wallet_intel"
 CH_MARKET_DISCOVERY = "crank:market_discovery"
 CH_COPYTRADE = "crank:copytrade"
+CH_CRAWLER_TRIGGER = "crank:crawler:trigger_scan"
 
 ALL_CRANK_CHANNELS = [
     CH_ORDERS,
@@ -42,6 +43,7 @@ ALL_CRANK_CHANNELS = [
     CH_WALLET_INTEL,
     CH_MARKET_DISCOVERY,
     CH_COPYTRADE,
+    CH_CRAWLER_TRIGGER,
 ]
 
 # Snapshot keys (read on bootstrap via GET, not pub/sub)
