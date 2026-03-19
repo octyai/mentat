@@ -28,7 +28,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0", "pytest-cov", "httpx>=0.27"]
+dev = ["pytest>=7.0", "pytest-cov", "httpx>=0.27", "mypy>=1.10"]
 scripts = ["pyyaml>=6.0"]   # for scripts/download_binance_historical.py --config *.yaml
 dragonfly = ["redis[hiredis]>=5.0"]
 research = [
@@ -72,7 +72,7 @@ where = ["src"]
 include = ["mentat*"]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.12"
 mypy_path = "src"
 packages = ["mentat.api"]
 warn_return_any = false
