@@ -5,8 +5,22 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - '.gitignore'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - '.gitignore'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -68,3 +82,23 @@ jobs:
           --onnx ci_models/ci_fixture.onnx
           --feature-config ci_models/ci_fixture_feature_config.json
           --output ci_parity_metrics.json
+
+  # ── Auto-deploy to production after tests pass on main ───────────────────
+  auto-deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, typecheck, pipeline-export]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+
+    steps:
+      - name: Trigger deploy
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run deploy.yml \
+            --repo ${{ github.repository }} \
+            --ref main \
+            -f confirm=deploy-production \
+            -f skip_ci_check=true

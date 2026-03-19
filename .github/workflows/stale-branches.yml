@@ -1,0 +1,37 @@
+name: Stale Branch Cleanup
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"  # Monday 6am UTC
+  workflow_dispatch:
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Delete merged branches
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "Fetching remote branches..."
+          git fetch --prune
+
+          DELETED=0
+          for branch in $(git branch -r --merged origin/main | grep -v 'origin/main' | grep -v 'origin/dev' | sed 's|origin/||'); do
+            # Skip protected patterns
+            if [[ "$branch" == HEAD* ]] || [[ "$branch" == deploy/* ]]; then
+              continue
+            fi
+
+            echo "Deleting merged branch: $branch"
+            git push origin --delete "$branch" 2>/dev/null && DELETED=$((DELETED + 1)) || true
+          done
+
+          echo "Deleted $DELETED merged branches."

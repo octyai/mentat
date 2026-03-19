@@ -1,0 +1,76 @@
+name: Rollback
+
+# ── Emergency rollback to a previous deploy ──────────────────────────────────
+# Rolls back to a previously-deployed Docker image tag.
+# Uses deploy tags (deploy/mentat/YYYYMMDD-HHMMSS-sha8) to find previous images.
+# ──────────────────────────────────────────────────────────────────────────────
+on:
+  workflow_dispatch:
+    inputs:
+      target_sha:
+        description: "Git SHA to roll back to (leave empty to use previous deploy tag)"
+        required: false
+        type: string
+      confirm:
+        description: 'Type "rollback" to confirm'
+        required: true
+        type: string
+
+concurrency:
+  group: deploy-mentat
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Reject if confirmation is wrong
+        if: inputs.confirm != 'rollback'
+        run: |
+          echo "::error::Rollback rejected. You must type 'rollback' to confirm."
+          exit 1
+
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Determine rollback target
+        id: target
+        run: |
+          if [[ -n "${{ inputs.target_sha }}" ]]; then
+            SHA="${{ inputs.target_sha }}"
+            echo "Using explicit SHA: $SHA"
+          else
+            PREV_TAG=$(git tag -l 'deploy/mentat/*' --sort=-creatordate | sed -n '2p')
+            if [[ -z "$PREV_TAG" ]]; then
+              echo "::error::No previous deploy tag found. Provide target_sha manually."
+              exit 1
+            fi
+            SHA=$(git rev-list -1 "$PREV_TAG")
+            echo "Rolling back to $PREV_TAG ($SHA)"
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_GITHUB_DEPLOY_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_GITHUB_DEPLOY_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Rollback via SSM
+        uses: ./.github/actions/ssm-run
+        with:
+          instance-id: ${{ secrets.EC2_INSTANCE_ID }}
+          commands: |
+            ["cd /opt/crank", "echo Pulling rollback target: ghcr.io/${{ github.repository_owner }}/mentat:${{ steps.target.outputs.sha }}...", "docker pull ghcr.io/${{ github.repository_owner }}/mentat:${{ steps.target.outputs.sha }} || { echo Image not found in GHCR. Rollback failed.; exit 1; }", "MENTAT_IMAGE=ghcr.io/${{ github.repository_owner }}/mentat:${{ steps.target.outputs.sha }} docker compose up -d mentat", "sleep 10", "echo Health check...", "curl -sf http://localhost:8000/api/health || exit 1", "echo Rollback successful."]
+
+      - name: Notify Telegram
+        if: always()
+        run: |
+          curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
+            -H 'Content-Type: application/json' \
+            -d '{"chat_id":"${{ secrets.TELEGRAM_CHAT_ID }}","text":"<b>Rollback</b>\n\nMentat rolled back to ${{ steps.target.outputs.sha }} by ${{ github.actor }}: ${{ job.status }}","parse_mode":"HTML"}'
