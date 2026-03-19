@@ -27,6 +27,10 @@ jobs:
   # ── Gate: validate confirmation and CI status ─────────────────────────────
   preflight:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      statuses: read
+      contents: read
     outputs:
       deploy_sha: ${{ github.sha }}
       previous_tag: ${{ steps.last-deploy.outputs.tag }}
