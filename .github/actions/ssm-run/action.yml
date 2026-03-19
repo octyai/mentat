@@ -30,12 +30,13 @@ runs:
       shell: bash
       run: |
         INSTANCE_ID="${{ inputs.instance-id }}"
-        COMMANDS='${{ inputs.commands }}'
+        # Strip trailing whitespace/newlines from YAML block scalar
+        COMMANDS=$(echo '${{ inputs.commands }}' | tr -d '\n' | xargs)
 
         COMMAND_ID=$(aws ssm send-command \
           --instance-ids "$INSTANCE_ID" \
           --document-name "AWS-RunShellScript" \
-          --parameters "commands=$COMMANDS" \
+          --parameters "{\"commands\":$COMMANDS}" \
           --timeout-seconds ${{ inputs.timeout-seconds }} \
           --query 'Command.CommandId' \
           --output text)
