@@ -147,7 +147,7 @@ Mentat runs as a production HTTP service alongside Crank. Crank-Control consumes
 - No rate limiting on API endpoints
 - CI pipeline exists (3 Python versions, mypy, pipeline-export) but no CD (auto-deploy)
 - No live integration tests between Mentat and Crank (Mentat-side PG integration tests exist but cross-repo is manual)
-- PostgreSQL mode requires `psycopg[binary,pool]>=3.1` extra and a TimescaleDB instance
+- Requires PostgreSQL + TimescaleDB (`psycopg[binary,pool]>=3.1` and a running instance)
 
 ---
 
@@ -245,29 +245,23 @@ For a complete walkthrough, see **[docs/GETTING_STARTED.md](docs/GETTING_STARTED
 uv sync
 uv sync --extra dev                    # tests
 uv sync --extra dragonfly              # DragonflyDB pub/sub
-uv sync --extra postgres               # PostgreSQL + TimescaleDB backend
 uv sync --extra research-all           # research module + blockchain + viz
+
+# PostgreSQL + TimescaleDB (required)
+docker compose -f deploy/docker-compose.test.yml up -d
+export DATABASE_URL=postgresql://mentat:mentat@localhost:5433/mentat_test
 
 # Serve
 mentat serve                           # http://0.0.0.0:8000
-mentat serve --host 0.0.0.0 --port 9000
 
 # Train
 mentat --data path/to/snapshots.parquet --output models --model-name my_model
 
 # Test
-pytest tests/ -x -q                    # 1966 tests
+pytest tests/ -x -q                    # 1938 tests (1899 + 39 skipped)
 
 # Explore API
 open http://localhost:8000/docs        # Swagger UI
-```
-
-### PostgreSQL + TimescaleDB (optional)
-
-```bash
-docker compose -f deploy/docker-compose.test.yml up -d
-export DATABASE_URL=postgresql://mentat:mentat@localhost:5433/mentat_test
-pytest tests/test_db_integration.py -v  # 32 live PG tests
 ```
 
 ### Kubernetes / Helm
@@ -337,7 +331,7 @@ deploy/
   k8s/              Raw Kubernetes manifests
   helm/mentat/      Helm chart (Deployment, Service, HPA, PDB, ServiceMonitor)
 docs/               Data contracts, API contract, integration guides
-tests/              1966 tests
+tests/              1938 tests
 ```
 
 ---

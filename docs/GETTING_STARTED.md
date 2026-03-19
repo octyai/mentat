@@ -148,6 +148,7 @@ Create a `.env` in the project root (loaded automatically) or export in your she
 | `MENTAT_AUTO_REACTOR` | `1` | Auto-start rebalancing reactor |
 | `MENTAT_LOG_LEVEL` | `INFO` | Logging level |
 | `MENTAT_JSON_LOGS` | `0` | JSON structured logging |
+| `DATABASE_URL` | — (required) | PostgreSQL connection (`postgresql://user:pass@host:5432/db`) |
 | `DRAGONFLY_URL` | — | DragonflyDB connection (enables Crank bridge) |
 
 See `examples/mentat-serve.env` for all options.

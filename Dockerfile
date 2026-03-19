@@ -18,7 +18,7 @@ COPY src/ src/
 
 # Install the package (production only — no dev/test dependencies)
 # Include dragonfly extra for crawler → Dragonfly publishing
-RUN uv sync --no-dev --frozen --extra dragonfly --extra postgres
+RUN uv sync --no-dev --frozen --extra dragonfly
 
 # Create data directories with correct ownership
 RUN mkdir -p models /data && \

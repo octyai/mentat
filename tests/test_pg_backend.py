@@ -102,7 +102,7 @@ class TestPgBackendInit:
             def failing_init(self, **kwargs):
                 raise ImportError(
                     "PostgreSQL backend requires psycopg3. "
-                    "Install with: uv sync --extra postgres"
+                    "Install with: uv sync"
                 )
 
             with patch.object(PgBackend, "__init__", failing_init):

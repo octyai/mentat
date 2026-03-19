@@ -1,7 +1,4 @@
-"""PostgreSQL backend — psycopg3 with connection pooling.
-
-Requires the `postgres` extra: uv sync --extra postgres
-"""
+"""PostgreSQL backend — psycopg3 with connection pooling."""
 
 from __future__ import annotations
 
@@ -31,7 +28,7 @@ class PgBackend:
         except ImportError:
             raise ImportError(
                 "PostgreSQL backend requires psycopg3. "
-                "Install with: uv sync --extra postgres"
+                "Install with: uv sync"
             )
 
         self._conninfo = conninfo

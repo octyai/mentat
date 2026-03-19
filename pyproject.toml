@@ -25,6 +25,7 @@ dependencies = [
     "scipy>=1.11,<2.0",
     "lightgbm>=4.0,<5.0",
     "prometheus-client>=0.20,<1.0",
+    "psycopg[binary,pool]>=3.1",
 ]
 
 [project.optional-dependencies]
@@ -56,9 +57,6 @@ research-all = [
     "mentat[research]",
     "mentat[research-blockchain]",
     "mentat[research-viz]",
-]
-postgres = [
-    "psycopg[binary,pool]>=3.1",
 ]
 
 [project.scripts]
