@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
+from tests.test_execution_db import _ExecMockBackend
 
-def _make_db(tmp_path: Path, model_id: str = "model-1", n: int = 20):
+
+def _make_db(model_id: str = "model-1", n: int = 20):
     """Create an ExecutionDB with test execution results."""
     from mentat.execution.db import ExecutionDB
     from mentat.execution.schema import ExecutionResult
 
-    db = ExecutionDB(tmp_path / "test_exec.db")
+    db = ExecutionDB(_ExecMockBackend())
     for i in range(n):
         result = ExecutionResult(
             trade_id=str(uuid4()),
@@ -54,11 +55,11 @@ def _insert_snapshots(db, model_id: str, n: int = 5):
         db.insert_snapshot(snap)
 
 
-def test_rolling_stats_basic(tmp_path: Path):
+def test_rolling_stats_basic():
     """Compute rolling stats from a timeline with multiple snapshots."""
     from mentat.execution.snapshot_aggregator import SnapshotAggregator
 
-    db = _make_db(tmp_path)
+    db = _make_db()
     _insert_snapshots(db, "model-1", n=10)
 
     aggregator = SnapshotAggregator()
@@ -81,7 +82,7 @@ def test_rolling_stats_basic(tmp_path: Path):
     db.close()
 
 
-def test_rolling_stats_empty_timeline(tmp_path: Path):
+def test_rolling_stats_empty_timeline():
     """Empty timeline returns empty stats dict."""
     from mentat.execution.snapshot_aggregator import SnapshotAggregator
 
@@ -90,7 +91,7 @@ def test_rolling_stats_empty_timeline(tmp_path: Path):
     assert stats == {}
 
 
-def test_rolling_stats_to_dict(tmp_path: Path):
+def test_rolling_stats_to_dict():
     """RollingStats.to_dict() serializes correctly."""
     from mentat.execution.snapshot_aggregator import RollingStats
 
@@ -113,7 +114,7 @@ def test_rolling_stats_to_dict(tmp_path: Path):
     assert d["trend"] == 0.12345678
 
 
-def test_snapshot_diff_no_change(tmp_path: Path):
+def test_snapshot_diff_no_change():
     """Identical snapshots produce severity 'none'."""
     from mentat.execution.snapshot_aggregator import SnapshotAggregator
 
@@ -134,7 +135,7 @@ def test_snapshot_diff_no_change(tmp_path: Path):
     assert diff.significant_changes == []
 
 
-def test_snapshot_diff_significant(tmp_path: Path):
+def test_snapshot_diff_significant():
     """Large change is detected as significant."""
     from mentat.execution.snapshot_aggregator import SnapshotAggregator
 
@@ -162,7 +163,7 @@ def test_snapshot_diff_significant(tmp_path: Path):
     assert diff.severity in ("mild", "moderate", "severe")
 
 
-def test_snapshot_diff_severity_levels(tmp_path: Path):
+def test_snapshot_diff_severity_levels():
     """Vary number of significant changes for mild/moderate/severe."""
     from mentat.execution.snapshot_aggregator import SnapshotAggregator
 
@@ -226,11 +227,11 @@ def test_snapshot_diff_severity_levels(tmp_path: Path):
     assert diff_4.severity == "severe"
 
 
-def test_aggregate_model(tmp_path: Path):
+def test_aggregate_model():
     """Aggregate a model: snapshot stored and result returned."""
     from mentat.execution.snapshot_aggregator import AggregationResult, SnapshotAggregator
 
-    db = _make_db(tmp_path)
+    db = _make_db()
     aggregator = SnapshotAggregator()
     result = aggregator.aggregate_model(db, "model-1", "strat-1")
 
@@ -249,11 +250,11 @@ def test_aggregate_model(tmp_path: Path):
     db.close()
 
 
-def test_aggregate_model_rolling(tmp_path: Path):
+def test_aggregate_model_rolling():
     """Rolling stats computed for each window (7, 30, 90) after multiple snapshots."""
     from mentat.execution.snapshot_aggregator import SnapshotAggregator
 
-    db = _make_db(tmp_path)
+    db = _make_db()
     _insert_snapshots(db, "model-1", n=10)
 
     aggregator = SnapshotAggregator()
@@ -273,13 +274,13 @@ def test_aggregate_model_rolling(tmp_path: Path):
     db.close()
 
 
-def test_aggregate_all(tmp_path: Path):
+def test_aggregate_all():
     """Aggregate multiple models at once."""
     from mentat.execution.db import ExecutionDB
     from mentat.execution.schema import ExecutionResult
     from mentat.execution.snapshot_aggregator import SnapshotAggregator
 
-    db = ExecutionDB(tmp_path / "multi.db")
+    db = ExecutionDB(_ExecMockBackend())
     for model_id in ["m1", "m2"]:
         for i in range(5):
             er = ExecutionResult(
@@ -308,11 +309,11 @@ def test_aggregate_all(tmp_path: Path):
     db.close()
 
 
-def test_aggregate_model_with_diff(tmp_path: Path):
+def test_aggregate_model_with_diff():
     """Insert two snapshots; second aggregation produces a diff."""
     from mentat.execution.snapshot_aggregator import SnapshotAggregator
 
-    db = _make_db(tmp_path)
+    db = _make_db()
 
     # Insert a pre-existing snapshot so there is history to diff against
     _insert_snapshots(db, "model-1", n=1)
@@ -329,11 +330,11 @@ def test_aggregate_model_with_diff(tmp_path: Path):
     db.close()
 
 
-def test_get_summary(tmp_path: Path):
+def test_get_summary():
     """Aggregate then get_summary returns latest result."""
     from mentat.execution.snapshot_aggregator import SnapshotAggregator
 
-    db = _make_db(tmp_path)
+    db = _make_db()
     aggregator = SnapshotAggregator()
     aggregator.aggregate_model(db, "model-1", "strat-1")
 
@@ -347,7 +348,7 @@ def test_get_summary(tmp_path: Path):
     db.close()
 
 
-def test_get_summary_missing(tmp_path: Path):
+def test_get_summary_missing():
     """Returns None for unknown model."""
     from mentat.execution.snapshot_aggregator import SnapshotAggregator
 
@@ -355,11 +356,11 @@ def test_get_summary_missing(tmp_path: Path):
     assert aggregator.get_summary("nonexistent") is None
 
 
-def test_get_history(tmp_path: Path):
+def test_get_history():
     """Aggregate multiple times, get_history returns all."""
     from mentat.execution.snapshot_aggregator import SnapshotAggregator
 
-    db = _make_db(tmp_path)
+    db = _make_db()
     aggregator = SnapshotAggregator()
     aggregator.aggregate_model(db, "model-1", "strat-1")
     aggregator.aggregate_model(db, "model-1", "strat-1")
@@ -372,7 +373,7 @@ def test_get_history(tmp_path: Path):
     db.close()
 
 
-def test_aggregation_result_to_dict(tmp_path: Path):
+def test_aggregation_result_to_dict():
     """Full serialization check on AggregationResult.to_dict()."""
     from mentat.execution.snapshot_aggregator import (
         AggregationResult,

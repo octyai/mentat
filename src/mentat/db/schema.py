@@ -1,4 +1,4 @@
-"""Schema definitions for both SQLite and PostgreSQL backends.
+"""Schema definitions for PostgreSQL + TimescaleDB backend.
 
 Provides DDL for all Mentat tables. Each module calls its schema function
 during initialization to ensure tables exist.
@@ -13,81 +13,7 @@ from mentat.db.backend import DatabaseBackend
 # Execution tables
 # ---------------------------------------------------------------------------
 
-EXECUTION_SCHEMA_SQLITE = """\
-CREATE TABLE IF NOT EXISTS execution_results (
-    trade_id TEXT PRIMARY KEY,
-    strategy_id TEXT NOT NULL,
-    model_id TEXT NOT NULL,
-    venue TEXT NOT NULL,
-    side TEXT NOT NULL,
-    price REAL NOT NULL,
-    size REAL NOT NULL,
-    fee REAL NOT NULL,
-    timestamp_ms INTEGER NOT NULL,
-    market_id TEXT DEFAULT '',
-    slippage_bps REAL DEFAULT 0,
-    latency_ms REAL DEFAULT 0,
-    settled INTEGER DEFAULT 0,
-    settlement_price REAL,
-    realized_pnl REAL,
-    model_predicted_score REAL,
-    signal_ts_ms INTEGER,
-    created_at TEXT DEFAULT (datetime('now'))
-);
-
-CREATE TABLE IF NOT EXISTS prediction_records (
-    prediction_id TEXT PRIMARY KEY,
-    trade_id TEXT NOT NULL,
-    strategy_id TEXT NOT NULL,
-    model_id TEXT NOT NULL,
-    predicted_score REAL NOT NULL,
-    predicted_direction TEXT NOT NULL,
-    actual_direction TEXT,
-    actual_pnl REAL,
-    correct INTEGER,
-    created_at TEXT DEFAULT (datetime('now'))
-);
-
-CREATE TABLE IF NOT EXISTS model_performance_snapshots (
-    snapshot_id TEXT PRIMARY KEY,
-    model_id TEXT NOT NULL,
-    strategy_id TEXT NOT NULL,
-    snapshot_at TEXT NOT NULL,
-    n_trades INTEGER DEFAULT 0,
-    n_settled INTEGER DEFAULT 0,
-    total_pnl REAL DEFAULT 0,
-    win_rate REAL DEFAULT 0,
-    avg_latency_ms REAL DEFAULT 0,
-    prediction_accuracy REAL DEFAULT 0,
-    data_json TEXT DEFAULT '{}'
-);
-
-CREATE TABLE IF NOT EXISTS trade_attributions (
-    trade_id TEXT PRIMARY KEY,
-    leader_address TEXT NOT NULL,
-    venue TEXT NOT NULL,
-    realized_pnl REAL NOT NULL,
-    leader_alpha REAL NOT NULL,
-    timing_slippage REAL NOT NULL,
-    fee_drag REAL NOT NULL,
-    regime_mismatch REAL NOT NULL,
-    correlation_cost REAL NOT NULL,
-    regime_at_trade TEXT,
-    regime_at_training TEXT,
-    attribution_ts TEXT NOT NULL,
-    FOREIGN KEY (trade_id) REFERENCES execution_results(trade_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_exec_strategy ON execution_results(strategy_id);
-CREATE INDEX IF NOT EXISTS idx_exec_model ON execution_results(model_id);
-CREATE INDEX IF NOT EXISTS idx_exec_ts ON execution_results(timestamp_ms);
-CREATE INDEX IF NOT EXISTS idx_pred_model ON prediction_records(model_id);
-CREATE INDEX IF NOT EXISTS idx_snap_model ON model_performance_snapshots(model_id);
-CREATE INDEX IF NOT EXISTS idx_attr_leader ON trade_attributions(leader_address);
-CREATE INDEX IF NOT EXISTS idx_attr_ts ON trade_attributions(attribution_ts);
-"""
-
-EXECUTION_SCHEMA_PG = """\
+EXECUTION_SCHEMA = """\
 -- execution_results is a hypertable (time-series)
 -- Financial columns use NUMERIC(18,8) to avoid IEEE 754 rounding errors.
 CREATE TABLE IF NOT EXISTS timeseries.execution_results (
@@ -182,73 +108,7 @@ CREATE INDEX IF NOT EXISTS idx_attr_leader ON timeseries.trade_attributions(lead
 # Governance tables
 # ---------------------------------------------------------------------------
 
-GOVERNANCE_SCHEMA_SQLITE = """\
-CREATE TABLE IF NOT EXISTS audit_log (
-    log_id TEXT PRIMARY KEY,
-    timestamp TEXT NOT NULL,
-    event_type TEXT NOT NULL,
-    actor TEXT NOT NULL DEFAULT '',
-    correlation_id TEXT NOT NULL DEFAULT '',
-    entity_type TEXT NOT NULL DEFAULT '',
-    entity_id TEXT NOT NULL DEFAULT '',
-    action TEXT NOT NULL DEFAULT '',
-    details_json TEXT DEFAULT '{}',
-    previous_state_json TEXT DEFAULT '{}',
-    new_state_json TEXT DEFAULT '{}',
-    severity TEXT NOT NULL DEFAULT 'info'
-);
-
-CREATE TABLE IF NOT EXISTS model_lineage (
-    lineage_id TEXT PRIMARY KEY,
-    model_id TEXT NOT NULL,
-    parent_model_id TEXT DEFAULT '',
-    dataset_hash TEXT DEFAULT '',
-    feature_hash TEXT DEFAULT '',
-    config_hash TEXT DEFAULT '',
-    training_request_id TEXT DEFAULT '',
-    promotion_decision_id TEXT DEFAULT '',
-    created_at TEXT NOT NULL,
-    metadata_json TEXT DEFAULT '{}'
-);
-
-CREATE TABLE IF NOT EXISTS promotion_decisions (
-    decision_id TEXT PRIMARY KEY,
-    champion_id TEXT NOT NULL,
-    challenger_id TEXT NOT NULL,
-    action TEXT NOT NULL,
-    reason TEXT NOT NULL DEFAULT '',
-    metrics_json TEXT DEFAULT '{}',
-    auto_promoted INTEGER DEFAULT 0,
-    rolled_back INTEGER DEFAULT 0,
-    rolled_back_at TEXT,
-    created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS model_cards (
-    card_id TEXT PRIMARY KEY,
-    model_id TEXT UNIQUE NOT NULL,
-    model_name TEXT NOT NULL DEFAULT '',
-    model_type TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    training_data_summary_json TEXT DEFAULT '{}',
-    performance_metrics_json TEXT DEFAULT '{}',
-    feature_names_json TEXT DEFAULT '[]',
-    hyperparameters_json TEXT DEFAULT '{}',
-    lineage_id TEXT DEFAULT '',
-    notes TEXT DEFAULT ''
-);
-
-CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_log(entity_id);
-CREATE INDEX IF NOT EXISTS idx_audit_event_type ON audit_log(event_type);
-CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_log(timestamp);
-CREATE INDEX IF NOT EXISTS idx_lineage_model ON model_lineage(model_id);
-CREATE INDEX IF NOT EXISTS idx_lineage_parent ON model_lineage(parent_model_id);
-CREATE INDEX IF NOT EXISTS idx_decisions_created ON promotion_decisions(created_at);
-CREATE INDEX IF NOT EXISTS idx_cards_model ON model_cards(model_id);
-"""
-
-GOVERNANCE_SCHEMA_PG = """\
+GOVERNANCE_SCHEMA = """\
 -- audit_log is a hypertable (append-only, time-indexed)
 CREATE TABLE IF NOT EXISTS timeseries.audit_log (
     log_id TEXT NOT NULL,
@@ -323,36 +183,7 @@ CREATE INDEX IF NOT EXISTS idx_cards_model ON mentat.model_cards(model_id);
 # Monitor tables
 # ---------------------------------------------------------------------------
 
-MONITOR_SCHEMA_SQLITE = """\
-CREATE TABLE IF NOT EXISTS quality_history (
-    address TEXT NOT NULL,
-    timestamp TEXT NOT NULL,
-    score REAL NOT NULL,
-    grade TEXT NOT NULL,
-    components_json TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS alerts (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    address TEXT NOT NULL,
-    timestamp TEXT NOT NULL,
-    alert_type TEXT NOT NULL,
-    severity TEXT NOT NULL,
-    message TEXT NOT NULL,
-    acknowledged INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS analysis_meta (
-    address TEXT PRIMARY KEY,
-    last_analyzed_at TEXT NOT NULL,
-    primary_family TEXT,
-    primary_confidence REAL,
-    mean_edge REAL,
-    n_trades INTEGER
-);
-"""
-
-MONITOR_SCHEMA_PG = """\
+MONITOR_SCHEMA = """\
 CREATE TABLE IF NOT EXISTS timeseries.quality_history (
     address TEXT NOT NULL,
     timestamp TIMESTAMPTZ NOT NULL,
@@ -394,37 +225,7 @@ CREATE TABLE IF NOT EXISTS mentat.analysis_meta (
 # Reputation tables
 # ---------------------------------------------------------------------------
 
-REPUTATION_SCHEMA_SQLITE = """\
-CREATE TABLE IF NOT EXISTS leader_reputation (
-    leader_address TEXT PRIMARY KEY,
-    reputation_score REAL NOT NULL,
-    quality_score REAL NOT NULL,
-    reputation_grade TEXT NOT NULL,
-    trend TEXT NOT NULL DEFAULT 'stable',
-    trend_slope REAL NOT NULL DEFAULT 0.0,
-    decay_rate REAL NOT NULL,
-    regime_at_update TEXT,
-    n_observations INTEGER NOT NULL DEFAULT 1,
-    last_updated TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS reputation_history (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    leader_address TEXT NOT NULL,
-    reputation_score REAL NOT NULL,
-    quality_score REAL NOT NULL,
-    observation REAL NOT NULL,
-    decay_rate REAL NOT NULL,
-    regime TEXT,
-    recorded_at TEXT NOT NULL,
-    FOREIGN KEY (leader_address) REFERENCES leader_reputation(leader_address)
-);
-
-CREATE INDEX IF NOT EXISTS idx_rep_hist_addr ON reputation_history(leader_address);
-CREATE INDEX IF NOT EXISTS idx_rep_hist_ts ON reputation_history(recorded_at);
-"""
-
-REPUTATION_SCHEMA_PG = """\
+REPUTATION_SCHEMA = """\
 CREATE TABLE IF NOT EXISTS mentat.leader_reputation (
     leader_address TEXT PRIMARY KEY,
     reputation_score DOUBLE PRECISION NOT NULL,
@@ -461,56 +262,7 @@ CREATE INDEX IF NOT EXISTS idx_rep_hist_addr ON timeseries.reputation_history(le
 # Feature store tables
 # ---------------------------------------------------------------------------
 
-FEATURE_STORE_SCHEMA_SQLITE = """\
-CREATE TABLE IF NOT EXISTS feature_definitions (
-    feature_id TEXT PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
-    version INTEGER NOT NULL DEFAULT 1,
-    description TEXT DEFAULT '',
-    data_type TEXT NOT NULL DEFAULT 'float64',
-    source TEXT DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'active',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    metadata_json TEXT DEFAULT '{}'
-);
-
-CREATE TABLE IF NOT EXISTS feature_values (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    feature_id TEXT NOT NULL,
-    entity_id TEXT NOT NULL,
-    timestamp_ms INTEGER NOT NULL,
-    value REAL NOT NULL,
-    FOREIGN KEY (feature_id) REFERENCES feature_definitions(feature_id)
-);
-
-CREATE TABLE IF NOT EXISTS feature_sets (
-    set_id TEXT PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
-    description TEXT DEFAULT '',
-    feature_ids_json TEXT DEFAULT '[]',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS feature_lineage (
-    lineage_id TEXT PRIMARY KEY,
-    feature_id TEXT NOT NULL,
-    source_type TEXT NOT NULL DEFAULT '',
-    source_id TEXT DEFAULT '',
-    transformation TEXT DEFAULT '',
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (feature_id) REFERENCES feature_definitions(feature_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_fv_feature_entity_ts ON feature_values(feature_id, entity_id, timestamp_ms);
-CREATE INDEX IF NOT EXISTS idx_fv_entity_ts ON feature_values(entity_id, timestamp_ms);
-CREATE INDEX IF NOT EXISTS idx_fd_name ON feature_definitions(name);
-CREATE INDEX IF NOT EXISTS idx_fd_status ON feature_definitions(status);
-CREATE INDEX IF NOT EXISTS idx_fl_feature ON feature_lineage(feature_id);
-"""
-
-FEATURE_STORE_SCHEMA_PG = """\
+FEATURE_STORE_SCHEMA = """\
 CREATE TABLE IF NOT EXISTS mentat.feature_definitions (
     feature_id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
@@ -567,26 +319,7 @@ CREATE INDEX IF NOT EXISTS idx_fl_feature ON mentat.feature_lineage(feature_id);
 # Retraining tables
 # ---------------------------------------------------------------------------
 
-RETRAINING_SCHEMA_SQLITE = """\
-CREATE TABLE IF NOT EXISTS retraining_requests (
-    request_id TEXT PRIMARY KEY,
-    model_id TEXT NOT NULL,
-    strategy_id TEXT DEFAULT '',
-    reason TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending_approval',
-    priority TEXT DEFAULT 'normal',
-    created_at TEXT NOT NULL,
-    approved_at TEXT,
-    approved_by TEXT,
-    completed_at TEXT,
-    details_json TEXT DEFAULT '{}'
-);
-
-CREATE INDEX IF NOT EXISTS idx_retrain_model ON retraining_requests(model_id);
-CREATE INDEX IF NOT EXISTS idx_retrain_status ON retraining_requests(status);
-"""
-
-RETRAINING_SCHEMA_PG = """\
+RETRAINING_SCHEMA = """\
 CREATE TABLE IF NOT EXISTS mentat.retraining_requests (
     request_id TEXT PRIMARY KEY,
     model_id TEXT NOT NULL,
@@ -610,21 +343,7 @@ CREATE INDEX IF NOT EXISTS idx_retrain_status ON mentat.retraining_requests(stat
 # Portfolio tracker tables
 # ---------------------------------------------------------------------------
 
-PORTFOLIO_TRACKER_SCHEMA_SQLITE = """\
-CREATE TABLE IF NOT EXISTS portfolio_snapshots (
-    snapshot_id TEXT PRIMARY KEY,
-    timestamp TEXT NOT NULL,
-    weights TEXT NOT NULL,
-    expected_edge REAL NOT NULL,
-    n_leaders INTEGER NOT NULL,
-    source TEXT NOT NULL,
-    rebalance_record_id TEXT
-);
-
-CREATE INDEX IF NOT EXISTS idx_snapshots_timestamp ON portfolio_snapshots(timestamp DESC);
-"""
-
-PORTFOLIO_TRACKER_SCHEMA_PG = """\
+PORTFOLIO_TRACKER_SCHEMA = """\
 CREATE TABLE IF NOT EXISTS timeseries.portfolio_snapshots (
     snapshot_id TEXT NOT NULL,
     timestamp TIMESTAMPTZ NOT NULL,
@@ -647,23 +366,7 @@ CREATE INDEX IF NOT EXISTS idx_snapshots_source ON timeseries.portfolio_snapshot
 # Rebalancing reactor tables
 # ---------------------------------------------------------------------------
 
-REBALANCING_SCHEMA_SQLITE = """\
-CREATE TABLE IF NOT EXISTS rebalance_history (
-    record_id TEXT PRIMARY KEY,
-    trigger TEXT NOT NULL,
-    trigger_event_id TEXT NOT NULL,
-    timestamp TEXT NOT NULL,
-    executed INTEGER NOT NULL,
-    skipped_reason TEXT,
-    old_weights TEXT NOT NULL,
-    new_weights TEXT NOT NULL,
-    weight_shift REAL NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_rebalance_ts ON rebalance_history(timestamp DESC);
-"""
-
-REBALANCING_SCHEMA_PG = """\
+REBALANCING_SCHEMA = """\
 CREATE TABLE IF NOT EXISTS timeseries.rebalance_history (
     record_id TEXT NOT NULL,
     trigger TEXT NOT NULL,
@@ -685,10 +388,10 @@ CREATE INDEX IF NOT EXISTS idx_rebalance_trigger ON timeseries.rebalance_history
 
 
 # ---------------------------------------------------------------------------
-# Continuous aggregates (PostgreSQL + TimescaleDB only)
+# Continuous aggregates (TimescaleDB)
 # ---------------------------------------------------------------------------
 
-CONTINUOUS_AGGREGATES_PG = """\
+CONTINUOUS_AGGREGATES = """\
 -- Rolling PnL by model (1-hour buckets)
 CREATE MATERIALIZED VIEW IF NOT EXISTS timeseries.execution_pnl_hourly
 WITH (timescaledb.continuous) AS
@@ -799,7 +502,7 @@ SELECT add_continuous_aggregate_policy('timeseries.reputation_trend_daily',
 """
 
 # Compression and retention policies
-COMPRESSION_RETENTION_PG = """\
+COMPRESSION_RETENTION = """\
 -- Compression policies (compress old chunks to save storage)
 SELECT alter_job(
     (SELECT job_id FROM timescaledb_information.jobs
@@ -855,35 +558,35 @@ SELECT add_retention_policy('timeseries.reputation_history',
 # Schema initialization helpers
 # ---------------------------------------------------------------------------
 
-def get_schema(name: str, dialect: str) -> str:
-    """Get DDL for a named schema in the given dialect."""
-    schemas = {
-        ("execution", "sqlite"): EXECUTION_SCHEMA_SQLITE,
-        ("execution", "postgresql"): EXECUTION_SCHEMA_PG,
-        ("governance", "sqlite"): GOVERNANCE_SCHEMA_SQLITE,
-        ("governance", "postgresql"): GOVERNANCE_SCHEMA_PG,
-        ("monitor", "sqlite"): MONITOR_SCHEMA_SQLITE,
-        ("monitor", "postgresql"): MONITOR_SCHEMA_PG,
-        ("reputation", "sqlite"): REPUTATION_SCHEMA_SQLITE,
-        ("reputation", "postgresql"): REPUTATION_SCHEMA_PG,
-        ("feature_store", "sqlite"): FEATURE_STORE_SCHEMA_SQLITE,
-        ("feature_store", "postgresql"): FEATURE_STORE_SCHEMA_PG,
-        ("retraining", "sqlite"): RETRAINING_SCHEMA_SQLITE,
-        ("retraining", "postgresql"): RETRAINING_SCHEMA_PG,
-        ("portfolio_tracker", "sqlite"): PORTFOLIO_TRACKER_SCHEMA_SQLITE,
-        ("portfolio_tracker", "postgresql"): PORTFOLIO_TRACKER_SCHEMA_PG,
-        ("rebalancing", "sqlite"): REBALANCING_SCHEMA_SQLITE,
-        ("rebalancing", "postgresql"): REBALANCING_SCHEMA_PG,
-        ("continuous_aggregates", "postgresql"): CONTINUOUS_AGGREGATES_PG,
-        ("compression_retention", "postgresql"): COMPRESSION_RETENTION_PG,
-    }
-    key = (name, dialect)
-    if key not in schemas:
-        raise ValueError(f"Unknown schema: {name} for dialect {dialect}")
-    return schemas[key]
+# Map of schema names to their DDL constants
+_SCHEMAS: dict[str, str] = {
+    "execution": EXECUTION_SCHEMA,
+    "governance": GOVERNANCE_SCHEMA,
+    "monitor": MONITOR_SCHEMA,
+    "reputation": REPUTATION_SCHEMA,
+    "feature_store": FEATURE_STORE_SCHEMA,
+    "retraining": RETRAINING_SCHEMA,
+    "portfolio_tracker": PORTFOLIO_TRACKER_SCHEMA,
+    "rebalancing": REBALANCING_SCHEMA,
+    "continuous_aggregates": CONTINUOUS_AGGREGATES,
+    "compression_retention": COMPRESSION_RETENTION,
+}
+
+
+def get_schema(name: str, dialect: str = "postgresql") -> str:
+    """Get DDL for a named schema.
+
+    The dialect parameter is accepted for backward compatibility but only
+    'postgresql' is supported.
+    """
+    if dialect != "postgresql":
+        raise ValueError(f"Unsupported dialect: {dialect}. Only 'postgresql' is supported.")
+    if name not in _SCHEMAS:
+        raise ValueError(f"Unknown schema: {name}")
+    return _SCHEMAS[name]
 
 
 def ensure_schema(backend: DatabaseBackend, name: str) -> None:
-    """Create tables for the named schema using the appropriate dialect."""
+    """Create tables for the named schema."""
     ddl = get_schema(name, backend.dialect)
     backend.execute_script(ddl)

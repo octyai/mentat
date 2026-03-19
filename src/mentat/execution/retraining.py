@@ -6,13 +6,11 @@ import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from mentat.db.backend import DatabaseBackend
 from mentat.db.schema import get_schema
-from mentat.db.sqlite_backend import SqliteBackend
 
 logger = logging.getLogger(__name__)
 
@@ -82,37 +80,34 @@ class RetrainingRequest:
 class RetrainingQueue:
     """Database-backed retraining request queue with human approval gate.
 
-    Delegates all persistence to a DatabaseBackend instance, supporting both
-    SQLite (default) and PostgreSQL via the shared backend abstraction.
+    Requires a DatabaseBackend instance (PostgreSQL).
     """
 
-    def __init__(
-        self,
-        db_path: str | Path,
-        *,
-        backend: DatabaseBackend | None = None,
-    ) -> None:
-        self.db_path = str(db_path)
-        if backend is not None:
-            self._backend = backend
-            self._owns_backend = False
-        else:
-            self._backend = SqliteBackend(db_path, max_connections=3)
-            self._owns_backend = True
+    def __init__(self, backend: DatabaseBackend) -> None:
+        self._backend = backend
         self._backend.execute_script(get_schema("retraining", self._backend.dialect))
 
     def close(self) -> None:
-        if self._owns_backend:
-            self._backend.close()
+        pass  # Backend lifecycle is managed by the caller
 
     def submit(self, request: RetrainingRequest) -> str:
         """Submit a retraining request. Always starts as pending_approval."""
         request.status = "pending_approval"
         self._backend.execute(
-            """INSERT OR REPLACE INTO retraining_requests
+            """INSERT INTO mentat.retraining_requests
                (request_id, model_id, strategy_id, reason, status, priority,
-                created_at, approved_at, approved_by, completed_at, details_json)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                created_at, approved_at, approved_by, completed_at, details)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT(request_id) DO UPDATE SET
+                model_id = EXCLUDED.model_id,
+                strategy_id = EXCLUDED.strategy_id,
+                reason = EXCLUDED.reason,
+                status = EXCLUDED.status,
+                priority = EXCLUDED.priority,
+                approved_at = EXCLUDED.approved_at,
+                approved_by = EXCLUDED.approved_by,
+                completed_at = EXCLUDED.completed_at,
+                details = EXCLUDED.details""",
             (request.request_id, request.model_id, request.strategy_id,
              request.reason, request.status, request.priority,
              request.created_at, request.approved_at, request.approved_by,
@@ -126,7 +121,7 @@ class RetrainingQueue:
         """Approve a retraining request. Only pending_approval can be approved."""
         now = _now_iso()
         rowcount = self._backend.execute(
-            """UPDATE retraining_requests SET status='approved', approved_at=%s, approved_by=%s
+            """UPDATE mentat.retraining_requests SET status='approved', approved_at=%s, approved_by=%s
                WHERE request_id=%s AND status='pending_approval'""",
             (now, approved_by, request_id),
         )
@@ -139,7 +134,7 @@ class RetrainingQueue:
     def reject(self, request_id: str, rejected_by: str = "human") -> bool:
         """Reject a retraining request."""
         rowcount = self._backend.execute(
-            """UPDATE retraining_requests SET status='rejected', approved_by=%s
+            """UPDATE mentat.retraining_requests SET status='rejected', approved_by=%s
                WHERE request_id=%s AND status='pending_approval'""",
             (rejected_by, request_id),
         )
@@ -149,7 +144,7 @@ class RetrainingQueue:
         """Mark an approved request as completed."""
         now = _now_iso()
         rowcount = self._backend.execute(
-            """UPDATE retraining_requests SET status='completed', completed_at=%s
+            """UPDATE mentat.retraining_requests SET status='completed', completed_at=%s
                WHERE request_id=%s AND status='approved'""",
             (now, request_id),
         )
@@ -158,7 +153,7 @@ class RetrainingQueue:
     def fail(self, request_id: str) -> bool:
         """Mark a request as failed."""
         rowcount = self._backend.execute(
-            """UPDATE retraining_requests SET status='failed'
+            """UPDATE mentat.retraining_requests SET status='failed'
                WHERE request_id=%s AND status IN ('approved', 'pending_approval')""",
             (request_id,),
         )
@@ -167,13 +162,18 @@ class RetrainingQueue:
     def get(self, request_id: str) -> dict[str, Any] | None:
         """Get a retraining request by ID."""
         row = self._backend.fetch_one(
-            "SELECT * FROM retraining_requests WHERE request_id=%s",
+            "SELECT * FROM mentat.retraining_requests WHERE request_id=%s",
             (request_id,),
         )
         if row is None:
             return None
         d = dict(row)
-        d["details"] = json.loads(d.pop("details_json", "{}"))
+        val = d.get("details", "{}")
+        if isinstance(val, str):
+            try:
+                d["details"] = json.loads(val)
+            except (json.JSONDecodeError, TypeError):
+                d["details"] = {}
         return d
 
     def list_requests(
@@ -183,7 +183,7 @@ class RetrainingQueue:
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         """List retraining requests with optional filters."""
-        query = "SELECT * FROM retraining_requests WHERE 1=1"
+        query = "SELECT * FROM mentat.retraining_requests WHERE 1=1"
         params: list[Any] = []
         if status:
             query += " AND status=%s"
@@ -197,7 +197,12 @@ class RetrainingQueue:
         results = []
         for r in rows:
             d = dict(r)
-            d["details"] = json.loads(d.pop("details_json", "{}"))
+            val = d.get("details", "{}")
+            if isinstance(val, str):
+                try:
+                    d["details"] = json.loads(val)
+                except (json.JSONDecodeError, TypeError):
+                    d["details"] = {}
             results.append(d)
         return results
 
@@ -212,15 +217,6 @@ def maybe_trigger_retraining(
 
     IMPORTANT: This function NEVER auto-runs training. It creates a
     pending_approval request that requires human approval.
-
-    Args:
-        model_id: Model that triggered alerts.
-        strategy_id: Associated strategy.
-        alerts: List of Alert objects from drift detection.
-        queue: RetrainingQueue to submit to.
-
-    Returns:
-        RetrainingRequest if created, None if no action needed.
     """
     if not alerts:
         return None

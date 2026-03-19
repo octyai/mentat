@@ -2,29 +2,33 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
+
+from tests.test_execution_db import _ExecMockBackend
+
+
+def _make_db():
+    from mentat.execution.db import ExecutionDB
+    return ExecutionDB(_ExecMockBackend())
 
 
 class TestLivePerformanceDriftDetector:
-    def test_no_trades_no_alert(self, tmp_path: Path):
-        from mentat.execution.db import ExecutionDB
+    def test_no_trades_no_alert(self):
         from mentat.execution.drift_detector import LivePerformanceDriftDetector
         from mentat.polymarket.monitor import MonitorConfig
-        db = ExecutionDB(tmp_path / "test.db")
+        db = _make_db()
         config = MonitorConfig()
         detector = LivePerformanceDriftDetector()
         alerts = detector.check("m1", db, config, {"net_pnl": 100})
         assert len(alerts) == 0
         db.close()
 
-    def test_critical_drift(self, tmp_path: Path):
+    def test_critical_drift(self):
         from mentat.execution.db import ExecutionDB
         from mentat.execution.schema import ExecutionResult
         from mentat.execution.drift_detector import LivePerformanceDriftDetector
         from mentat.polymarket.monitor import MonitorConfig
-        db = ExecutionDB(tmp_path / "test.db")
+        db = _make_db()
         config = MonitorConfig()
         for i in range(25):
             er = ExecutionResult(
@@ -40,12 +44,12 @@ class TestLivePerformanceDriftDetector:
         assert len(critical) >= 1
         db.close()
 
-    def test_warning_drift(self, tmp_path: Path):
+    def test_warning_drift(self):
         from mentat.execution.db import ExecutionDB
         from mentat.execution.schema import ExecutionResult
         from mentat.execution.drift_detector import LivePerformanceDriftDetector
         from mentat.polymarket.monitor import MonitorConfig
-        db = ExecutionDB(tmp_path / "test.db")
+        db = _make_db()
         config = MonitorConfig()
         for i in range(25):
             er = ExecutionResult(
@@ -60,12 +64,12 @@ class TestLivePerformanceDriftDetector:
         assert any(a.severity == "warning" for a in alerts)
         db.close()
 
-    def test_consecutive_losses(self, tmp_path: Path):
+    def test_consecutive_losses(self):
         from mentat.execution.db import ExecutionDB
         from mentat.execution.schema import ExecutionResult
         from mentat.execution.drift_detector import LivePerformanceDriftDetector
         from mentat.polymarket.monitor import MonitorConfig
-        db = ExecutionDB(tmp_path / "test.db")
+        db = _make_db()
         config = MonitorConfig()
         for i in range(25):
             er = ExecutionResult(
@@ -82,23 +86,23 @@ class TestLivePerformanceDriftDetector:
 
 
 class TestPredictionAccuracyDriftDetector:
-    def test_no_settled_no_alert(self, tmp_path: Path):
+    def test_no_settled_no_alert(self):
         from mentat.execution.db import ExecutionDB
         from mentat.execution.drift_detector import PredictionAccuracyDriftDetector
         from mentat.polymarket.monitor import MonitorConfig
-        db = ExecutionDB(tmp_path / "test.db")
+        db = _make_db()
         config = MonitorConfig()
         detector = PredictionAccuracyDriftDetector()
         alerts = detector.check("m1", db, config)
         assert len(alerts) == 0
         db.close()
 
-    def test_low_accuracy_alert(self, tmp_path: Path):
+    def test_low_accuracy_alert(self):
         from mentat.execution.db import ExecutionDB
         from mentat.execution.schema import PredictionRecord
         from mentat.execution.drift_detector import PredictionAccuracyDriftDetector
         from mentat.polymarket.monitor import MonitorConfig
-        db = ExecutionDB(tmp_path / "test.db")
+        db = _make_db()
         config = MonitorConfig()
         # Insert 30 predictions, mostly wrong
         for i in range(30):
@@ -119,12 +123,12 @@ class TestPredictionAccuracyDriftDetector:
 
 
 class TestRunExecutionMonitorCheck:
-    def test_combined_check(self, tmp_path: Path):
+    def test_combined_check(self):
         from mentat.execution.db import ExecutionDB
         from mentat.execution.schema import ExecutionResult
         from mentat.execution.drift_detector import run_execution_monitor_check
         from mentat.polymarket.monitor import MonitorConfig
-        db = ExecutionDB(tmp_path / "test.db")
+        db = _make_db()
         config = MonitorConfig()
         for i in range(25):
             er = ExecutionResult(

@@ -76,7 +76,7 @@ Mentat runs as a production HTTP service alongside Crank. Crank-Control consumes
 - Background scheduler with configurable jobs (discovery scan, research backfill, retention purge)
 - Model governance: audit log, lineage chain/DAG, model cards, promotion decisions, event bridge
 - Feature store: 10 modules (registry, streaming, PIT retrieval, caching, serving, contract, lineage, normalization, indicator adapters)
-- Database abstraction: SQLite (default) or PostgreSQL + TimescaleDB with shared backend, connection pooling, WAL mode
+- Database: PostgreSQL + TimescaleDB with shared connection pooling, hypertables, continuous aggregates
 - K8s manifests, Helm chart (HPA, PDB, ServiceMonitor), Docker, structured logging, DB migrations
 
 ---
@@ -106,8 +106,8 @@ Mentat runs as a production HTTP service alongside Crank. Crank-Control consumes
 | `forecasting` | Volatility regime transition model, prediction serving | Solid |
 | `microstructure` | Kyle's lambda, liquidity scoring, slippage prediction/calibration | Solid |
 | `inference` | Strategy inference job pipeline, rule induction, artifact builder | Solid |
-| `db` | Database abstraction (SQLite + PostgreSQL/TimescaleDB), backend factory, schema DDL, connection pooling | Solid |
-| `migrations` | Versioned schema migrations for SQLite databases | Solid |
+| `db` | PostgreSQL + TimescaleDB backend, factory, schema DDL, connection pooling | Solid |
+| `migrations` | Versioned schema migrations for PostgreSQL databases | Solid |
 | `research` | PMA fork: 5 indexers, 22 analyses, calibration/feature/attribution bridges | New |
 
 ---
@@ -291,7 +291,7 @@ helm install mentat deploy/helm/mentat/  # Helm chart (HPA, PDB, ServiceMonitor)
 | `MENTAT_AUTO_SCHEDULER` | Start background scheduler on boot | `0` |
 | `MENTAT_AUTO_REACTOR` | Start rebalancing reactor on boot | `0` |
 | `DRAGONFLY_URL` | DragonflyDB/Redis connection URL | disabled |
-| `DATABASE_URL` | PostgreSQL connection URL (`postgresql://user:pass@host:5432/db`) | SQLite |
+| `DATABASE_URL` | PostgreSQL connection URL (`postgresql://user:pass@host:5432/db`) | required |
 | `DATABASE_MAX_CONNECTIONS` | Connection pool size | `20` |
 | `MENTAT_LOG_LEVEL` | Logging level | `INFO` |
 | `MENTAT_JSON_LOGS` | Enable JSON structured logging | `0` |
@@ -320,7 +320,7 @@ src/mentat/
   venues/           VenueAdapter ABC + 4 adapters
   research/         5 indexers, 22 analyses, calibration/feature/attribution bridges
   governance/       Audit log, lineage, model cards, event bridge
-  db/               Database abstraction (SQLite/PostgreSQL), backend factory, schema DDL
+  db/               PostgreSQL + TimescaleDB backend, factory, schema DDL
   execution/        Drift detection, retraining executor
   forecasting/      Vol regime transition model
   microstructure/   Kyle's lambda, liquidity, slippage

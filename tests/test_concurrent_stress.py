@@ -123,9 +123,9 @@ def test_execution_db_concurrent_inserts(tmp_path: Path) -> None:
     """Concurrent inserts to ExecutionDB must not lose or corrupt records."""
     from mentat.execution.db import ExecutionDB
     from mentat.execution.schema import ExecutionResult
+    from tests.test_execution_db import _ExecMockBackend
 
-    db_path = tmp_path / "exec_stress.db"
-    db = ExecutionDB(db_path)
+    db = ExecutionDB(_ExecMockBackend())
 
     n_threads = 8
     n_per_thread = 25
@@ -170,9 +170,9 @@ def test_execution_db_concurrent_settle(tmp_path: Path) -> None:
     """Concurrent settle operations must not corrupt data."""
     from mentat.execution.db import ExecutionDB
     from mentat.execution.schema import ExecutionResult
+    from tests.test_execution_db import _ExecMockBackend
 
-    db_path = tmp_path / "settle_stress.db"
-    db = ExecutionDB(db_path)
+    db = ExecutionDB(_ExecMockBackend())
 
     # Insert trades
     n_trades = 100

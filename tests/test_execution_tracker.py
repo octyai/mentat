@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
+
+from tests.test_execution_db import _ExecMockBackend
+
+
+def _make_db():
+    from mentat.execution.db import ExecutionDB
+    return ExecutionDB(_ExecMockBackend())
 
 
 class TestLiveVsBacktestComparison:
@@ -20,11 +25,11 @@ class TestLiveVsBacktestComparison:
 
 
 class TestCompare:
-    def test_no_degradation(self, tmp_path: Path):
+    def test_no_degradation(self):
         from mentat.execution.db import ExecutionDB
         from mentat.execution.schema import ExecutionResult
         from mentat.execution.tracker import compare_live_vs_backtest
-        db = ExecutionDB(tmp_path / "test.db")
+        db = _make_db()
         for i in range(10):
             er = ExecutionResult(
                 trade_id=f"t{i}", strategy_id="s1", model_id="m1",
@@ -39,11 +44,11 @@ class TestCompare:
         assert result.degradation_severity == "none"
         db.close()
 
-    def test_severe_degradation(self, tmp_path: Path):
+    def test_severe_degradation(self):
         from mentat.execution.db import ExecutionDB
         from mentat.execution.schema import ExecutionResult
         from mentat.execution.tracker import compare_live_vs_backtest
-        db = ExecutionDB(tmp_path / "test.db")
+        db = _make_db()
         er = ExecutionResult(
             trade_id="t1", strategy_id="s1", model_id="m1",
             venue="poly", side="buy", price=0.5, size=1.0,
@@ -56,20 +61,20 @@ class TestCompare:
         assert result.degradation_severity == "severe"
         db.close()
 
-    def test_zero_backtest(self, tmp_path: Path):
+    def test_zero_backtest(self):
         from mentat.execution.db import ExecutionDB
         from mentat.execution.tracker import compare_live_vs_backtest
-        db = ExecutionDB(tmp_path / "test.db")
+        db = _make_db()
         backtest = {"net_pnl": 0.0}
         result = compare_live_vs_backtest(db, "m1", backtest)
         assert result.performance_ratio == 1.0  # both zero
         db.close()
 
-    def test_mild_degradation(self, tmp_path: Path):
+    def test_mild_degradation(self):
         from mentat.execution.db import ExecutionDB
         from mentat.execution.schema import ExecutionResult
         from mentat.execution.tracker import compare_live_vs_backtest
-        db = ExecutionDB(tmp_path / "test.db")
+        db = _make_db()
         er = ExecutionResult(
             trade_id="t1", strategy_id="s1", model_id="m1",
             venue="poly", side="buy", price=0.5, size=1.0,
@@ -84,11 +89,11 @@ class TestCompare:
 
 
 class TestBuildSnapshot:
-    def test_snapshot(self, tmp_path: Path):
+    def test_snapshot(self):
         from mentat.execution.db import ExecutionDB
         from mentat.execution.schema import ExecutionResult
         from mentat.execution.tracker import build_performance_snapshot
-        db = ExecutionDB(tmp_path / "test.db")
+        db = _make_db()
         for i in range(5):
             er = ExecutionResult(
                 trade_id=f"t{i}", strategy_id="s1", model_id="m1",
@@ -106,10 +111,10 @@ class TestBuildSnapshot:
         assert len(timeline) == 1
         db.close()
 
-    def test_snapshot_empty(self, tmp_path: Path):
+    def test_snapshot_empty(self):
         from mentat.execution.db import ExecutionDB
         from mentat.execution.tracker import build_performance_snapshot
-        db = ExecutionDB(tmp_path / "test.db")
+        db = _make_db()
         snap = build_performance_snapshot(db, "no_model")
         assert snap["n_trades"] == 0
         db.close()

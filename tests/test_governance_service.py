@@ -9,10 +9,11 @@ from mentat.governance.service import (
     init_governance_service,
     reset_governance_service,
 )
+from tests.test_governance_db import GovernanceMockBackend
 
 
 def _make_service() -> GovernanceService:
-    db = GovernanceDB(":memory:")
+    db = GovernanceDB(GovernanceMockBackend())
     return GovernanceService(db)
 
 
@@ -198,7 +199,7 @@ def test_singleton_init_and_reset() -> None:
     reset_governance_service()
     assert get_governance_service() is None
 
-    db = GovernanceDB(":memory:")
+    db = GovernanceDB(GovernanceMockBackend())
     svc = init_governance_service(db)
     assert get_governance_service() is svc
 

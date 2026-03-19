@@ -68,19 +68,13 @@ def _base_dir() -> Path | None:
     return Path(raw).resolve()
 
 
-def _get_shared_backend() -> "DatabaseBackend | None":
-    """Return the global shared backend when DATABASE_URL is set (PostgreSQL mode).
+def _get_shared_backend() -> "DatabaseBackend":
+    """Return the global shared PostgreSQL backend.
 
-    Returns ``None`` in default SQLite mode so each DB module creates its own
-    ``SqliteBackend`` with a separate ``.db`` file — preserving existing behavior.
+    Requires DATABASE_URL to be set.
     """
-    from mentat.db.config import get_config
-
-    config = get_config()
-    if config.backend == "postgresql":
-        from mentat.db.factory import get_backend
-        return get_backend()
-    return None
+    from mentat.db.factory import get_backend
+    return get_backend()
 
 
 _shared_backend_shutdown_registered = False
@@ -435,12 +429,11 @@ def health() -> dict[str, Any]:
 
     checks: dict[str, Any] = {}
 
-    # Check 1: DB connectivity — attempt GovernanceDB in-memory initialisation
+    # Check 1: DB connectivity — verify PostgreSQL backend is reachable
     try:
-        from mentat.governance.db import GovernanceDB
-        _probe = GovernanceDB(":memory:")
-        _probe.close()
-        checks["db"] = {"status": "ok"}
+        backend = _get_shared_backend()
+        backend.fetch_one("SELECT 1 AS ok")
+        checks["db"] = {"status": "ok", "dialect": "postgresql"}
     except Exception as exc:
         checks["db"] = {"status": "error", "detail": str(exc)}
 
@@ -1682,15 +1675,10 @@ _MONITOR_CONFIGS: dict[str, dict[str, Any]] = {}  # per-leader overrides
 def _get_monitor_db() -> Any:
     """Lazy-init monitor DB singleton (backend handles thread safety)."""
     if not hasattr(_get_monitor_db, "_instance"):
-        import os
         from mentat.polymarket.monitor_db import MonitorDB
-        db_path = os.environ.get("MENTAT_MONITOR_DB", "monitor.db")
         shared = _get_shared_backend()
-        _get_monitor_db._instance = MonitorDB(db_path, backend=shared)  # type: ignore[attr-defined]
-        if shared is not None:
-            _ensure_shared_backend_shutdown()
-        else:
-            register_shutdown(_get_monitor_db._instance.close)  # type: ignore[attr-defined]
+        _get_monitor_db._instance = MonitorDB(shared)  # type: ignore[attr-defined]
+        _ensure_shared_backend_shutdown()
     return _get_monitor_db._instance  # type: ignore[attr-defined]
 
 
@@ -1763,15 +1751,10 @@ def _get_reputation_engine() -> Any:
 def _get_reputation_db() -> Any:
     """Lazy-init reputation DB singleton (backend handles thread safety)."""
     if not hasattr(_get_reputation_db, "_instance"):
-        import os
         from mentat.polymarket.reputation_db import ReputationDB
-        db_path = os.environ.get("MENTAT_REPUTATION_DB", "reputation.db")
         shared = _get_shared_backend()
-        _get_reputation_db._instance = ReputationDB(db_path, backend=shared)  # type: ignore[attr-defined]
-        if shared is not None:
-            _ensure_shared_backend_shutdown()
-        else:
-            register_shutdown(_get_reputation_db._instance.close)  # type: ignore[attr-defined]
+        _get_reputation_db._instance = ReputationDB(shared)  # type: ignore[attr-defined]
+        _ensure_shared_backend_shutdown()
     return _get_reputation_db._instance  # type: ignore[attr-defined]
 
 
@@ -1994,28 +1977,20 @@ def list_venues_endpoint() -> list[dict[str, Any]]:
 def _get_execution_db() -> "Any":
     """Lazy-init ExecutionDB singleton (backend handles thread safety)."""
     if not hasattr(_get_execution_db, "_instance"):
-        db_path = os.environ.get("MENTAT_EXECUTION_DB", "execution.db")
         from mentat.execution.db import ExecutionDB
         shared = _get_shared_backend()
-        _get_execution_db._instance = ExecutionDB(db_path, backend=shared)  # type: ignore[attr-defined]
-        if shared is not None:
-            _ensure_shared_backend_shutdown()
-        else:
-            register_shutdown(_get_execution_db._instance.close)  # type: ignore[attr-defined]
+        _get_execution_db._instance = ExecutionDB(shared)  # type: ignore[attr-defined]
+        _ensure_shared_backend_shutdown()
     return _get_execution_db._instance  # type: ignore[attr-defined]
 
 
 def _get_retraining_queue() -> "Any":
     """Lazy-init RetrainingQueue singleton."""
     if not hasattr(_get_retraining_queue, "_instance"):
-        db_path = os.environ.get("MENTAT_RETRAINING_DB", "retraining.db")
         from mentat.execution.retraining import RetrainingQueue
         shared = _get_shared_backend()
-        _get_retraining_queue._instance = RetrainingQueue(db_path, backend=shared)  # type: ignore[attr-defined]
-        if shared is not None:
-            _ensure_shared_backend_shutdown()
-        else:
-            register_shutdown(_get_retraining_queue._instance.close)  # type: ignore[attr-defined]
+        _get_retraining_queue._instance = RetrainingQueue(shared)  # type: ignore[attr-defined]
+        _ensure_shared_backend_shutdown()
     return _get_retraining_queue._instance  # type: ignore[attr-defined]
 
 
@@ -2712,18 +2687,12 @@ def discovery_candidates(
 def _get_rebalancing_reactor() -> Any:
     """Lazy-init rebalancing reactor singleton."""
     if not hasattr(_get_rebalancing_reactor, "_instance"):
-        import os
         from mentat.polymarket.rebalancing import RebalancingReactor
-        db_path = os.environ.get("MENTAT_REBALANCE_DB", ":memory:")
         shared = _get_shared_backend()
         _get_rebalancing_reactor._instance = RebalancingReactor(  # type: ignore[attr-defined]
-            db_path=db_path,
             backend=shared,
         )
-        if shared is not None:
-            _ensure_shared_backend_shutdown()
-        else:
-            register_shutdown(_get_rebalancing_reactor._instance.close)  # type: ignore[attr-defined]
+        _ensure_shared_backend_shutdown()
     return _get_rebalancing_reactor._instance
 
 
@@ -2783,18 +2752,12 @@ def rebalancing_stop() -> dict[str, Any]:
 def _get_portfolio_tracker() -> Any:
     """Lazy-init portfolio tracker singleton."""
     if not hasattr(_get_portfolio_tracker, "_instance"):
-        import os
         from mentat.polymarket.portfolio_tracker import PortfolioTracker
-        db_path = os.environ.get("MENTAT_PORTFOLIO_TRACKER_DB", ":memory:")
         shared = _get_shared_backend()
         _get_portfolio_tracker._instance = PortfolioTracker(  # type: ignore[attr-defined]
-            db_path=db_path,
             backend=shared,
         )
-        if shared is not None:
-            _ensure_shared_backend_shutdown()
-        else:
-            register_shutdown(_get_portfolio_tracker._instance.close)  # type: ignore[attr-defined]
+        _ensure_shared_backend_shutdown()
     return _get_portfolio_tracker._instance
 
 
@@ -4163,34 +4126,11 @@ def migrations_status() -> dict[str, Any]:
     statuses = {}
     runners = get_all_runners()
 
-    if shared is not None:
-        # PostgreSQL mode: all databases share one backend
-        for name, runner in runners.items():
-            try:
-                statuses[name] = runner.get_status(shared)
-            except Exception as e:
-                statuses[name] = {"error": str(e)}
-    else:
-        # SQLite mode: each database has its own file
-        from mentat.db.sqlite_backend import SqliteBackend
-        db_paths = {
-            "governance": os.environ.get("MENTAT_GOVERNANCE_DB_PATH", "governance.db"),
-            "execution": os.environ.get("MENTAT_EXECUTION_DB_PATH", "execution.db"),
-            "retraining": os.environ.get("MENTAT_RETRAINING_DB_PATH", "retraining.db"),
-            "monitor": os.environ.get("MENTAT_MONITOR_DB_PATH", "monitor.db"),
-            "reputation": os.environ.get("MENTAT_REPUTATION_DB_PATH", "reputation.db"),
-            "feature_store": os.environ.get("MENTAT_FEATURE_STORE_DB_PATH", "feature_store.db"),
-            "portfolio_tracker": os.environ.get("MENTAT_PORTFOLIO_TRACKER_DB", "portfolio_tracker.db"),
-            "rebalancing": os.environ.get("MENTAT_REBALANCE_DB", "rebalancing.db"),
-        }
-        for name, runner in runners.items():
-            try:
-                db_path = db_paths.get(name, f"{name}.db")
-                backend = SqliteBackend(db_path)
-                statuses[name] = runner.get_status(backend)
-                backend.close()
-            except Exception as e:
-                statuses[name] = {"error": str(e)}
+    for name, runner in runners.items():
+        try:
+            statuses[name] = runner.get_status(shared)
+        except Exception as e:
+            statuses[name] = {"error": str(e)}
 
     return {"databases": statuses}
 
@@ -4388,11 +4328,8 @@ def _get_feature_store_db() -> Any:
     if not hasattr(_get_feature_store_db, "_instance"):
         from mentat.feature_store.db import FeatureStoreDB
         shared = _get_shared_backend()
-        _get_feature_store_db._instance = FeatureStoreDB(backend=shared)  # type: ignore[attr-defined]
-        if shared is not None:
-            _ensure_shared_backend_shutdown()
-        else:
-            register_shutdown(_get_feature_store_db._instance.close)  # type: ignore[attr-defined]
+        _get_feature_store_db._instance = FeatureStoreDB(shared)  # type: ignore[attr-defined]
+        _ensure_shared_backend_shutdown()
     return _get_feature_store_db._instance  # type: ignore[attr-defined]
 
 

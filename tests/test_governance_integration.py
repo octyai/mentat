@@ -2,12 +2,14 @@
 
 Each test exercises a multi-step flow spanning promotion decisions, lineage,
 model cards, and the event bridge — all wired through GovernanceService with
-an isolated in-memory database for test hermicity.
+an isolated GovernanceMockBackend for test hermicity (no live PG required).
 """
 
 from __future__ import annotations
 
+import threading
 import time
+from typing import Any
 
 from mentat.api.event_bus import EventBus, EventType
 from mentat.governance.db import GovernanceDB
@@ -15,9 +17,165 @@ from mentat.governance.event_bridge import GovernanceEventBridge
 from mentat.governance.service import GovernanceService
 
 
+# ---------------------------------------------------------------------------
+# GovernanceMockBackend (self-contained copy for integration tests)
+# ---------------------------------------------------------------------------
+
+
+class _GovernanceMockBackend:
+    """Full-fidelity in-memory mock backend for GovernanceDB integration tests."""
+
+    def __init__(self) -> None:
+        self._closed = False
+        self._lock = threading.Lock()
+        self._audit: list[dict[str, Any]] = []
+        self._lineage: list[dict[str, Any]] = []
+        self._decisions: dict[str, dict[str, Any]] = {}
+        self._cards: dict[str, dict[str, Any]] = {}
+
+    def execute(self, sql: str, params: tuple = ()) -> int:
+        if self._closed:
+            raise RuntimeError("backend is closed")
+        s = sql.strip().lower()
+        with self._lock:
+            if "timeseries.audit_log" in s and s.startswith("insert"):
+                (log_id, timestamp, event_type, actor, correlation_id,
+                 entity_type, entity_id, action, details,
+                 previous_state, new_state) = params
+                for row in self._audit:
+                    if row["log_id"] == log_id:
+                        raise Exception(f"duplicate log_id {log_id}")
+                self._audit.append({
+                    "log_id": log_id, "timestamp": timestamp,
+                    "event_type": event_type, "actor": actor,
+                    "correlation_id": correlation_id, "entity_type": entity_type,
+                    "entity_id": entity_id, "action": action,
+                    "details": details, "previous_state": previous_state,
+                    "new_state": new_state,
+                })
+                return 1
+            if "mentat.model_lineage" in s and s.startswith("insert"):
+                (lineage_id, model_id, parent_model_id, dataset_hash,
+                 feature_hash, config_hash, training_request_id,
+                 promotion_decision_id, created_at, metadata) = params
+                self._lineage.append({
+                    "lineage_id": lineage_id, "model_id": model_id,
+                    "parent_model_id": parent_model_id, "dataset_hash": dataset_hash,
+                    "feature_hash": feature_hash, "config_hash": config_hash,
+                    "training_request_id": training_request_id,
+                    "promotion_decision_id": promotion_decision_id,
+                    "created_at": created_at, "metadata": metadata,
+                })
+                return 1
+            if "mentat.promotion_decisions" in s and s.startswith("insert"):
+                (decision_id, champion_id, challenger_id, action, reason,
+                 metrics, auto_promoted, rolled_back, rolled_back_at, created_at) = params
+                self._decisions[decision_id] = {
+                    "decision_id": decision_id, "champion_id": champion_id,
+                    "challenger_id": challenger_id, "action": action,
+                    "reason": reason, "metrics": metrics,
+                    "auto_promoted": bool(auto_promoted),
+                    "rolled_back": bool(rolled_back),
+                    "rolled_back_at": rolled_back_at,
+                    "created_at": created_at,
+                }
+                return 1
+            if "mentat.promotion_decisions" in s and "set rolled_back" in s:
+                rolled_back_at, decision_id = params
+                if decision_id in self._decisions:
+                    self._decisions[decision_id]["rolled_back"] = True
+                    self._decisions[decision_id]["rolled_back_at"] = rolled_back_at
+                    return 1
+                return 0
+            if "mentat.model_cards" in s and s.startswith("insert"):
+                (card_id, model_id, model_name, model_type, created_at, updated_at,
+                 training_data_summary, performance_metrics,
+                 feature_names, hyperparameters, lineage_id, notes) = params
+                self._cards[model_id] = {
+                    "card_id": card_id, "model_id": model_id,
+                    "model_name": model_name, "model_type": model_type,
+                    "created_at": created_at, "updated_at": updated_at,
+                    "training_data_summary": training_data_summary,
+                    "performance_metrics": performance_metrics,
+                    "feature_names": feature_names,
+                    "hyperparameters": hyperparameters,
+                    "lineage_id": lineage_id, "notes": notes,
+                }
+                return 1
+        return 0
+
+    def fetch_one(self, sql: str, params: tuple = ()) -> dict[str, Any] | None:
+        rows = self.fetch_all(sql, params)
+        return rows[0] if rows else None
+
+    def fetch_all(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+        if self._closed:
+            raise RuntimeError("backend is closed")
+        s = sql.strip().lower()
+        with self._lock:
+            if "timeseries.audit_log" in s:
+                rows = list(self._audit)
+                params_list = list(params)
+                idx = 0
+                if "and entity_id=%s" in s:
+                    rows = [r for r in rows if r["entity_id"] == params_list[idx]]
+                    idx += 1
+                if "and event_type=%s" in s:
+                    rows = [r for r in rows if r["event_type"] == params_list[idx]]
+                    idx += 1
+                if "and timestamp>=%s" in s:
+                    rows = [r for r in rows if r["timestamp"] >= params_list[idx]]
+                    idx += 1
+                limit = int(params_list[idx]) if idx < len(params_list) else 100
+                rows = sorted(rows, key=lambda r: r["timestamp"], reverse=True)
+                return rows[:limit]
+            if "mentat.model_lineage" in s and "where model_id=%s" in s:
+                model_id = params[0]
+                rows = [r for r in self._lineage if r["model_id"] == model_id]
+                rows = sorted(rows, key=lambda r: r["created_at"], reverse=True)
+                return rows[:1] if "limit 1" in s else rows
+            if "mentat.model_lineage" in s and "where lineage_id=%s" in s:
+                return [r for r in self._lineage if r["lineage_id"] == params[0]]
+            if "mentat.promotion_decisions" in s and "where decision_id=%s" in s:
+                row = self._decisions.get(params[0])
+                return [row] if row else []
+            if "mentat.promotion_decisions" in s and "order by created_at" in s:
+                limit = int(params[0]) if params else 100
+                rows = sorted(self._decisions.values(), key=lambda r: r["created_at"], reverse=True)
+                return list(rows[:limit])
+            if "mentat.model_cards" in s and "where model_id=%s" in s:
+                row = self._cards.get(params[0])
+                return [row] if row else []
+            if "mentat.model_cards" in s and "order by updated_at" in s:
+                limit = int(params[0]) if params else 100
+                rows = sorted(self._cards.values(), key=lambda r: r["updated_at"], reverse=True)
+                return list(rows[:limit])
+        return []
+
+    def executemany(self, sql: str, params_list: list[tuple]) -> int:
+        total = 0
+        for p in params_list:
+            total += self.execute(sql, p)
+        return total
+
+    def execute_script(self, sql: str) -> None:
+        pass
+
+    def close(self) -> None:
+        self._closed = True
+
+    @property
+    def dialect(self) -> str:
+        return "postgresql"
+
+    @property
+    def is_closed(self) -> bool:
+        return self._closed
+
+
 def _make_service() -> GovernanceService:
-    """Create an isolated GovernanceService backed by an in-memory SQLite DB."""
-    db = GovernanceDB(":memory:")
+    """Create an isolated GovernanceService backed by an in-memory mock backend."""
+    db = GovernanceDB(_GovernanceMockBackend())
     return GovernanceService(db)
 
 

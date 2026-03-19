@@ -7,10 +7,14 @@ Covers:
 - Scheduler research backfill job registration
 """
 
+import importlib
 import time
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+_has_duckdb = importlib.util.find_spec("duckdb") is not None
+_skip_no_duckdb = pytest.mark.skipif(not _has_duckdb, reason="research extra not installed")
 
 
 class TestResearchEventTypes:
@@ -107,6 +111,7 @@ class TestResearchAPIEndpoints:
         from mentat.api.app import app
         return TestClient(app, raise_server_exceptions=False)
 
+    @_skip_no_duckdb
     def test_list_analyses(self, client):
         resp = client.get("/api/research/analyses")
         assert resp.status_code == 200
@@ -284,6 +289,7 @@ class TestResearchSchedulerJob:
             job = next(j for j in status["jobs"] if j["job_id"] == "research_backfill")
             assert job["enabled"] is True
 
+    @_skip_no_duckdb
     def test_research_backfill_callback_noop_without_deps(self):
         """Backfill callback completes without making real API calls."""
         from unittest.mock import patch

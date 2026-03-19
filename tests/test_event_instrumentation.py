@@ -5,11 +5,17 @@ from __future__ import annotations
 from mentat.api.event_bus import EventBus, EventType, init_event_bus, reset_event_bus
 from mentat.execution.db import ExecutionDB
 from mentat.execution.schema import ExecutionResult
+from tests.test_execution_db import _ExecMockBackend
+from tests.test_retraining import _RetainMockBackend
 
 
 def _setup_bus() -> EventBus:
     reset_event_bus()
     return init_event_bus()
+
+
+def _make_exec_db() -> ExecutionDB:
+    return ExecutionDB(_ExecMockBackend())
 
 
 # ---------------------------------------------------------------------------
@@ -20,7 +26,7 @@ def _setup_bus() -> EventBus:
 def test_trade_ingested_event() -> None:
     bus = _setup_bus()
     sub = bus.subscribe(filter_types={EventType.TRADE_INGESTED})
-    db = ExecutionDB(":memory:")
+    db = _make_exec_db()
     result = ExecutionResult(
         trade_id="t1", strategy_id="s1", model_id="m1",
         venue="binance", side="buy", price=100.0, size=1.0,
@@ -37,7 +43,7 @@ def test_trade_ingested_event() -> None:
 def test_trade_settled_event() -> None:
     bus = _setup_bus()
     sub = bus.subscribe(filter_types={EventType.TRADE_SETTLED})
-    db = ExecutionDB(":memory:")
+    db = _make_exec_db()
     result = ExecutionResult(
         trade_id="t1", strategy_id="s1", model_id="m1",
         venue="binance", side="buy", price=100.0, size=1.0,
@@ -60,7 +66,7 @@ def test_trade_settled_event() -> None:
 def test_drift_alert_event() -> None:
     bus = _setup_bus()
     sub = bus.subscribe(filter_types={EventType.DRIFT_ALERT})
-    db = ExecutionDB(":memory:")
+    db = _make_exec_db()
 
     # Insert enough settled trades to trigger check (default min_trades is 20)
     for i in range(25):
@@ -104,7 +110,7 @@ def test_retrain_requested_event() -> None:
     from mentat.execution.retraining import RetrainingQueue, maybe_trigger_retraining
     from mentat.polymarket.monitor import Alert
 
-    queue = RetrainingQueue(":memory:")
+    queue = RetrainingQueue(_RetainMockBackend())
     alerts = [Alert(address="m1", alert_type="live_performance_drift", severity="critical", message="test")]
     maybe_trigger_retraining("m1", "s1", alerts, queue)
 
@@ -121,7 +127,7 @@ def test_retrain_approved_event() -> None:
 
     from mentat.execution.retraining import RetrainingQueue, RetrainingRequest
 
-    queue = RetrainingQueue(":memory:")
+    queue = RetrainingQueue(_RetainMockBackend())
     req = RetrainingRequest(request_id="r1", model_id="m1", strategy_id="s1", reason="manual")
     queue.submit(req)
     queue.approve("r1", "admin")

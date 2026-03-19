@@ -5,6 +5,7 @@ from __future__ import annotations
 from mentat.execution.promoter import ModelPromoter, PromotionDecision
 from mentat.governance.db import GovernanceDB
 from mentat.governance.service import GovernanceService
+from tests.test_governance_db import GovernanceMockBackend
 
 
 def _ab_result(recommendation: str = "promote_challenger") -> dict:
@@ -16,7 +17,7 @@ def _ab_result(recommendation: str = "promote_challenger") -> dict:
 
 
 def _make_promoter_with_governance() -> tuple[ModelPromoter, GovernanceService]:
-    db = GovernanceDB(":memory:")
+    db = GovernanceDB(GovernanceMockBackend())
     svc = GovernanceService(db)
     promoter = ModelPromoter(auto_promote=False, governance=svc)
     return promoter, svc
@@ -66,7 +67,7 @@ def test_rollback_persisted_to_governance() -> None:
 
 
 def test_load_on_init() -> None:
-    db = GovernanceDB(":memory:")
+    db = GovernanceDB(GovernanceMockBackend())
     svc = GovernanceService(db)
     # Pre-populate governance DB
     svc.persist_decision({

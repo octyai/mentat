@@ -1,10 +1,10 @@
-"""Database configuration — parses DATABASE_URL or falls back to SQLite."""
+"""Database configuration — parses DATABASE_URL for PostgreSQL."""
 
 from __future__ import annotations
 
 import os
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass
@@ -12,7 +12,7 @@ class DatabaseConfig:
     """Parsed database configuration."""
 
     url: str = ""
-    backend: str = "sqlite"           # "sqlite" or "postgresql"
+    backend: str = "postgresql"
     host: str = "localhost"
     port: int = 5432
     database: str = ""
@@ -23,21 +23,18 @@ class DatabaseConfig:
     schema_mentat: str = "mentat"
     schema_crank: str = "crank"
     schema_timeseries: str = "timeseries"
-    # SQLite-specific (only used when backend == "sqlite")
-    sqlite_dir: str = ""              # Directory for .db files
 
 
 def parse_database_url(url: str) -> DatabaseConfig:
-    """Parse a DATABASE_URL into a DatabaseConfig."""
-    if not url or url.startswith("sqlite"):
-        # SQLite: sqlite:///path/to/dir or empty
-        path = ""
-        if url.startswith("sqlite:///"):
-            path = url[len("sqlite:///"):]
-        return DatabaseConfig(
-            url=url,
-            backend="sqlite",
-            sqlite_dir=path,
+    """Parse a DATABASE_URL into a DatabaseConfig.
+
+    Raises ValueError if DATABASE_URL is empty or not a PostgreSQL URL.
+    """
+    if not url:
+        raise ValueError(
+            "DATABASE_URL is required. "
+            "Set it to a PostgreSQL connection string, e.g. "
+            "postgresql://user:pass@host:5432/dbname"
         )
 
     # PostgreSQL: postgres://user:pass@host:port/dbname?sslmode=...

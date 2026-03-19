@@ -4,12 +4,48 @@ import zipfile
 import importlib
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
 
 from mentat.api import app
 api_app_module = importlib.import_module("mentat.api.app")
+
+
+class _HealthMockBackend:
+    """Minimal mock backend for health-check DB test."""
+
+    @property
+    def dialect(self) -> str:
+        return "postgresql"
+
+    def execute_script(self, sql: str) -> None:
+        pass
+
+    def execute(self, sql: str, params: tuple = ()) -> int:
+        return 0
+
+    def executemany(self, sql: str, params_list: list) -> int:
+        return 0
+
+    def fetch_one(self, sql: str, params: tuple = ()) -> dict[str, Any] | None:
+        return {"ok": 1}
+
+    def fetch_all(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+        return []
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.fixture
+def _mock_shared_backend(monkeypatch: pytest.MonkeyPatch):
+    """Patch _get_shared_backend in app to return a mock backend."""
+    mock_backend = _HealthMockBackend()
+    monkeypatch.setattr(api_app_module, "_get_shared_backend", lambda: mock_backend)
+    return mock_backend
 
 
 @pytest.fixture
@@ -129,7 +165,7 @@ def test_ml_roles(client: TestClient) -> None:
     assert len(data["roles"]) >= 3
 
 
-def test_health(client: TestClient) -> None:
+def test_health(client: TestClient, _mock_shared_backend: Any) -> None:
     """GET /api/health returns 200, version, models_dir, and models_dir_accessible."""
     r = client.get("/api/health")
     assert r.status_code == 200
@@ -141,7 +177,7 @@ def test_health(client: TestClient) -> None:
     assert isinstance(data["models_dir_accessible"], bool)
 
 
-def test_ml_health_alias(client: TestClient) -> None:
+def test_ml_health_alias(client: TestClient, _mock_shared_backend: Any) -> None:
     """GET /api/ml/health is alias for GET /api/health."""
     r = client.get("/api/ml/health")
     assert r.status_code == 200

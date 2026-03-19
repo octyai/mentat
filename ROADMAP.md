@@ -931,7 +931,7 @@ PRD: [PRD-P0-PHASE-18-research-trading-integration-260316.md](docs/prds/PRD-P0-P
 
 ## Phase 19: PostgreSQL + TimescaleDB Migration (complete)
 
-Database abstraction layer enabling Mentat to run on either SQLite (default, zero-config) or PostgreSQL + TimescaleDB (production, multi-instance). All 8 DB modules share a single connection pool when `DATABASE_URL` is set.
+PostgreSQL + TimescaleDB as the sole database backend. All 8 DB modules share a single `PgBackend` connection pool via `DATABASE_URL`. SQLite support has been fully removed.
 
 Phase 19: 5 sub-phases (A–E). 104 new hardening tests + 29 integration tests.
 
@@ -940,15 +940,14 @@ Phase 19: 5 sub-phases (A–E). 104 new hardening tests + 29 integration tests.
 | Component | Description |
 |-----------|-------------|
 | `DatabaseBackend` protocol | `backend.py` — `execute`, `executemany`, `fetch_one`, `fetch_all`, `execute_script`, `close`, `dialect`, `is_closed` |
-| `SqliteBackend` | Thread-safe connection pool, WAL mode, `%s` → `?` placeholder translation |
 | `PgBackend` | psycopg3 connection pool (`psycopg_pool.ConnectionPool`), native `%s` placeholders |
-| `%s` convention | All SQL uses PostgreSQL-native `%s`; SqliteBackend translates to `?` at runtime |
+| `%s` convention | All SQL uses PostgreSQL-native `%s` placeholders |
 
 ### Phase B: Dual Schema DDL (complete)
 
 | Component | Description |
 |-----------|-------------|
-| `schema.py` | SQLite and PostgreSQL DDL for all 8 modules (execution, governance, monitor, reputation, feature_store, retraining, portfolio_tracker, rebalancing) |
+| `schema.py` | PostgreSQL DDL for all 8 modules (execution, governance, monitor, reputation, feature_store, retraining, portfolio_tracker, rebalancing) |
 | PostgreSQL types | `NUMERIC(18,8)` for financial columns, `JSONB`, `TIMESTAMPTZ`, `BIGSERIAL` |
 | TimescaleDB hypertables | 8 time-series tables with `create_hypertable()` (execution_results, prediction_records, model_snapshots, trade_attributions, audit_log, alerts, quality_history, feature_values, reputation_history, portfolio_snapshots, rebalance_history) |
 | Schema separation | `mentat.*` for reference data, `timeseries.*` for hypertables |
@@ -957,31 +956,29 @@ Phase 19: 5 sub-phases (A–E). 104 new hardening tests + 29 integration tests.
 
 | Component | Description |
 |-----------|-------------|
-| `config.py` | `parse_database_url()` handles `postgresql://`, `postgres://`, `sqlite:///`, empty string |
-| `factory.py` | `get_backend()` singleton, `close_backend()`, `create_sqlite_backend()` |
+| `config.py` | `parse_database_url()` handles `postgresql://` and `postgres://` (required) |
+| `factory.py` | `get_backend()` singleton, `close_backend()` |
 | Environment | `DATABASE_URL`, `DATABASE_MAX_CONNECTIONS`, `DATABASE_SCHEMA_*`, `DATABASE_SSL_MODE` |
 
 ### Phase D: Shared Backend Wiring (complete)
 
 | Component | Description |
 |-----------|-------------|
-| `_get_shared_backend()` | Returns `PgBackend` when `DATABASE_URL=postgresql://...`, `None` for SQLite |
-| 7 singletons wired | ExecutionDB, GovernanceDB, MonitorDB, ReputationDB, FeatureStoreDB, RetrainingQueue, PortfolioTracker all accept `backend=` |
-| Ownership model | `_owns_backend=False` when shared backend injected — module won't close the pool |
+| `_get_shared_backend()` | Returns `PgBackend` from `DATABASE_URL` (always required) |
+| 8 singletons wired | ExecutionDB, GovernanceDB, MonitorDB, ReputationDB, FeatureStoreDB, RetrainingQueue, PortfolioTracker, RebalancingReactor — all take `backend: DatabaseBackend` |
 | Shutdown | `_ensure_shared_backend_shutdown()` registers `close_backend` once via lifespan |
 
 ### Phase E: Hardening & Test Coverage (complete)
 
 | Component | Description |
 |-----------|-------------|
-| `test_db_config.py` | 21 tests: URL parsing (SQLite, PostgreSQL variants), singleton, env overrides |
-| `test_db_factory.py` | 8 tests: get_backend (SQLite/PG), singleton, reset, close, create_sqlite_backend |
+| `test_db_config.py` | 21 tests: URL parsing (PostgreSQL variants), singleton, env overrides |
+| `test_db_factory.py` | 8 tests: get_backend, singleton, reset, close |
 | `test_pg_backend.py` | 16 tests: init, execute, fetch, script, lifecycle, schema creation (mocked psycopg) |
 | `test_db_contract.py` | 41 tests: protocol compliance, CRUD lifecycle, placeholder translation, 8-module schema bootstrap, thread safety |
-| `test_shared_backend.py` | 18 tests: shared backend returns, singleton wiring (7 modules × SQLite + PG mode) |
+| `test_shared_backend.py` | 18 tests: shared backend returns, singleton wiring (8 modules) |
 | `test_db_integration.py` | 29 tests: live PG backend CRUD, 8-module schema bootstrap, concurrent writes, 7 hypertable verifications, factory + module wiring (skipped without DATABASE_URL) |
-| Feature store cleanup | Removed `_qmark_to_percent` shim; all SQL in registry/retrieval/lineage uses `%s` directly |
-| `ConnectionPool` deprecated | `pool.py` emits DeprecationWarning; superseded by `SqliteBackend` |
+| Feature store cleanup | All SQL in registry/retrieval/lineage uses `%s` directly |
 | Docker Compose | `deploy/docker-compose.test.yml` — TimescaleDB PG16 on port 5433 |
 
 ### Phase F: Continuous Aggregates, Policies & Migration (complete)
@@ -990,8 +987,7 @@ Phase 19: 5 sub-phases (A–E). 104 new hardening tests + 29 integration tests.
 |-----------|-------------|
 | `CONTINUOUS_AGGREGATES_PG` | 5 materialized views: execution_pnl_hourly, feature_drift_hourly, leader_quality_daily, audit_summary_daily, reputation_trend_daily |
 | `COMPRESSION_RETENTION_PG` | Compression (7d–30d) and retention (1y–2y) policies for all 8 hypertables |
-| `migrate_sqlite_to_pg.py` | Batch migration script with row-count verification and financial checksum validation |
-| 4 new unit tests | Continuous aggregate DDL exists, compression/retention DDL exists, PG-only (sqlite raises) |
+| 4 new unit tests | Continuous aggregate DDL exists, compression/retention DDL exists |
 | 3 new integration tests | Live PG: aggregate creation, compression policies, retention policies |
 
 ---
@@ -1019,9 +1015,9 @@ Phase 19: 5 sub-phases (A–E). 104 new hardening tests + 29 integration tests.
 - Multi-venue support: 4 venue adapters (Polymarket, Kalshi, Manifold Markets, Metaculus) with capability flags differentiating trading venues from signal sources.
 - Cross-venue portfolio construction: SLSQP optimization across all venues with fee-adjusted edges, Ledoit-Wolf shrinkage covariance, venue exposure constraints.
 - Automated leader discovery: scheduler-integrated crawler with quality filtering, event bus integration, auto-reputation initialization for new candidates.
-- Event-driven rebalancing: reactor subscribing to 5 event types with cooldown enforcement, SQLite audit trail, trigger priority, Prometheus metrics.
+- Event-driven rebalancing: reactor subscribing to 5 event types with cooldown enforcement, PostgreSQL audit trail, trigger priority, Prometheus metrics.
 - Lifecycle automation: scheduler and reactor auto-start on app startup, discovery scan as scheduled job (configurable interval).
 - Copy-trading backtester: replay historical leader trades through the full pipeline with fee-adjusted returns, 3 allocation methods, periodic rebalancing, and 5-factor per-leader attribution.
-- Portfolio performance tracking: SQLite-backed historical state persistence with snapshot recording and aggregated metrics (weight stability, rebalance count).
-- Database abstraction: dual-backend (SQLite + PostgreSQL/TimescaleDB), shared connection pooling, 8-module schema DDL with hypertables, 133 DB hardening tests.
-- Docker Compose for PG integration testing, deprecated legacy ConnectionPool.
+- Portfolio performance tracking: PostgreSQL-backed historical state persistence with snapshot recording and aggregated metrics (weight stability, rebalance count).
+- Database: PostgreSQL + TimescaleDB (sole backend), shared connection pooling, 8-module schema DDL with hypertables, 133 DB hardening tests.
+- Docker Compose for PG integration testing.

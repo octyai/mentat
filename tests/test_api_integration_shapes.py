@@ -28,25 +28,69 @@ def client() -> TestClient:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_retraining_queue(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path_factory: pytest.TempPathFactory,
-) -> None:
-    """Give every test its own retraining SQLite DB and reset the singleton."""
-    db_path = tmp_path_factory.mktemp("retrain_db") / "retraining.db"
-    monkeypatch.setenv("MENTAT_RETRAINING_DB", str(db_path))
-    # Remove the cached singleton so the next call re-creates it with the new
-    # db_path.  The attribute may not exist on the first run.
-    if hasattr(_app_module._get_retraining_queue, "_instance"):
-        delattr(_app_module._get_retraining_queue, "_instance")
-    yield
-    # Clean up after the test so the next test always gets a fresh instance.
+def _isolate_retraining_queue() -> None:
+    """Isolate the retraining queue singleton for each test.
+
+    Injects a stateful in-memory _FakeQueue so no live PostgreSQL is needed.
+    The fake implements the exact interface the /api/retraining/* endpoints use:
+      submit(RetrainingRequest) -> str
+      list_requests(status, model_id, limit) -> list[dict]
+    """
+    from unittest.mock import MagicMock
+
+    from mentat.db.config import reset_config
+    from mentat.db.factory import reset_backend
+
+    # Tear down any prior singleton.
     if hasattr(_app_module._get_retraining_queue, "_instance"):
         try:
             _app_module._get_retraining_queue._instance.close()
         except Exception:
             pass
         delattr(_app_module._get_retraining_queue, "_instance")
+
+    _store: list[dict] = []
+
+    class _FakeQueue:
+        """In-memory RetrainingQueue substitute for API shape tests."""
+
+        _backend = MagicMock()
+        _backend.dialect = "postgresql"
+
+        def submit(self, request: object) -> str:
+            """Accept a RetrainingRequest and store its dict representation."""
+            d = request.to_dict()  # type: ignore[attr-defined]
+            _store.append(d)
+            return d["request_id"]
+
+        def list_requests(
+            self,
+            status: str | None = None,
+            model_id: str | None = None,
+            limit: int = 50,
+        ) -> list[dict]:
+            rows = list(_store)
+            if status:
+                rows = [r for r in rows if r.get("status") == status]
+            if model_id:
+                rows = [r for r in rows if r.get("model_id") == model_id]
+            return rows[:limit]
+
+        def close(self) -> None:
+            pass
+
+    _app_module._get_retraining_queue._instance = _FakeQueue()  # type: ignore[attr-defined]
+
+    yield
+
+    if hasattr(_app_module._get_retraining_queue, "_instance"):
+        try:
+            _app_module._get_retraining_queue._instance.close()
+        except Exception:
+            pass
+        delattr(_app_module._get_retraining_queue, "_instance")
+    reset_config()
+    reset_backend()
 
 
 @pytest.fixture(autouse=True)
@@ -61,11 +105,22 @@ def _isolate_governance_service() -> None:
 @pytest.fixture()
 def governance_client() -> TestClient:
     """TestClient with a fresh in-memory governance service pre-initialised."""
+    from unittest.mock import MagicMock
+
     from mentat.governance.db import GovernanceDB
     from mentat.governance.service import init_governance_service, reset_governance_service
 
+    # Build a mock backend that satisfies GovernanceDB's constructor.
+    mock_backend = MagicMock()
+    mock_backend.dialect = "postgresql"
+    mock_backend.is_closed = False
+    mock_backend.execute_script = MagicMock()
+    mock_backend.fetch_all = MagicMock(return_value=[])
+    mock_backend.fetch_one = MagicMock(return_value=None)
+    mock_backend.execute = MagicMock(return_value=0)
+
     reset_governance_service()
-    db = GovernanceDB(":memory:")
+    db = GovernanceDB(mock_backend)
     init_governance_service(db)
     return TestClient(app, raise_server_exceptions=False)
 

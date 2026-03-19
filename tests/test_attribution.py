@@ -13,6 +13,11 @@ from mentat.execution.attribution import (
     compute_trade_attribution,
 )
 from mentat.execution.db import ExecutionDB
+from tests.test_execution_db import _ExecMockBackend
+
+
+def _make_exec_db() -> ExecutionDB:
+    return ExecutionDB(_ExecMockBackend())
 
 
 # ---------------------------------------------------------------------------
@@ -241,7 +246,7 @@ class TestPortfolioAttribution:
 
 class TestAttributionPersistence:
     def test_insert_and_get(self):
-        db = ExecutionDB(":memory:")
+        db = _make_exec_db()
         attr = TradeAttribution(
             trade_id="t1", leader_address="0x1", venue="polymarket",
             realized_pnl=5.0, leader_alpha=4.0, timing_slippage=-0.5,
@@ -257,7 +262,7 @@ class TestAttributionPersistence:
         db.close()
 
     def test_list_by_leader(self):
-        db = ExecutionDB(":memory:")
+        db = _make_exec_db()
         for i, addr in enumerate(["0x1", "0x1", "0x2"]):
             db.insert_attribution(TradeAttribution(
                 trade_id=f"t{i}", leader_address=addr, venue="polymarket",
@@ -274,7 +279,7 @@ class TestAttributionPersistence:
         db.close()
 
     def test_get_nonexistent(self):
-        db = ExecutionDB(":memory:")
+        db = _make_exec_db()
         assert db.get_attribution("nope") is None
         db.close()
 

@@ -1,6 +1,6 @@
 """Migration runner with versioning and checksum validation.
 
-Uses DatabaseBackend protocol — works with both SQLite and PostgreSQL.
+Uses DatabaseBackend protocol — PostgreSQL + TimescaleDB.
 """
 
 from __future__ import annotations
@@ -149,65 +149,65 @@ def _now_iso() -> str:
 
 def _governance_migrations() -> MigrationRunner:
     """Create migration runner for governance database."""
-    from mentat.db.schema import GOVERNANCE_SCHEMA_SQLITE
+    from mentat.db.schema import GOVERNANCE_SCHEMA
     runner = MigrationRunner("governance")
-    runner.add_migration(1, "initial_schema", sql=GOVERNANCE_SCHEMA_SQLITE)
+    runner.add_migration(1, "initial_schema", sql=GOVERNANCE_SCHEMA)
     return runner
 
 
 def _execution_migrations() -> MigrationRunner:
     """Create migration runner for execution database."""
-    from mentat.db.schema import EXECUTION_SCHEMA_SQLITE
+    from mentat.db.schema import EXECUTION_SCHEMA
     runner = MigrationRunner("execution")
-    runner.add_migration(1, "initial_schema", sql=EXECUTION_SCHEMA_SQLITE)
+    runner.add_migration(1, "initial_schema", sql=EXECUTION_SCHEMA)
     return runner
 
 
 def _retraining_migrations() -> MigrationRunner:
     """Create migration runner for retraining database."""
-    from mentat.db.schema import RETRAINING_SCHEMA_SQLITE
+    from mentat.db.schema import RETRAINING_SCHEMA
     runner = MigrationRunner("retraining")
-    runner.add_migration(1, "initial_schema", sql=RETRAINING_SCHEMA_SQLITE)
+    runner.add_migration(1, "initial_schema", sql=RETRAINING_SCHEMA)
     return runner
 
 
 def _monitor_migrations() -> MigrationRunner:
     """Create migration runner for monitor database."""
-    from mentat.db.schema import MONITOR_SCHEMA_SQLITE
+    from mentat.db.schema import MONITOR_SCHEMA
     runner = MigrationRunner("monitor")
-    runner.add_migration(1, "initial_schema", sql=MONITOR_SCHEMA_SQLITE)
+    runner.add_migration(1, "initial_schema", sql=MONITOR_SCHEMA)
     return runner
 
 
 def _reputation_migrations() -> MigrationRunner:
     """Create migration runner for reputation database."""
-    from mentat.db.schema import REPUTATION_SCHEMA_SQLITE
+    from mentat.db.schema import REPUTATION_SCHEMA
     runner = MigrationRunner("reputation")
-    runner.add_migration(1, "initial_schema", sql=REPUTATION_SCHEMA_SQLITE)
+    runner.add_migration(1, "initial_schema", sql=REPUTATION_SCHEMA)
     return runner
 
 
 def _feature_store_migrations() -> MigrationRunner:
     """Create migration runner for feature store database."""
-    from mentat.db.schema import FEATURE_STORE_SCHEMA_SQLITE
+    from mentat.db.schema import FEATURE_STORE_SCHEMA
     runner = MigrationRunner("feature_store")
-    runner.add_migration(1, "initial_schema", sql=FEATURE_STORE_SCHEMA_SQLITE)
+    runner.add_migration(1, "initial_schema", sql=FEATURE_STORE_SCHEMA)
     return runner
 
 
 def _portfolio_tracker_migrations() -> MigrationRunner:
     """Create migration runner for portfolio tracker database."""
-    from mentat.db.schema import PORTFOLIO_TRACKER_SCHEMA_SQLITE
+    from mentat.db.schema import PORTFOLIO_TRACKER_SCHEMA
     runner = MigrationRunner("portfolio_tracker")
-    runner.add_migration(1, "initial_schema", sql=PORTFOLIO_TRACKER_SCHEMA_SQLITE)
+    runner.add_migration(1, "initial_schema", sql=PORTFOLIO_TRACKER_SCHEMA)
     return runner
 
 
 def _rebalancing_migrations() -> MigrationRunner:
     """Create migration runner for rebalancing database."""
-    from mentat.db.schema import REBALANCING_SCHEMA_SQLITE
+    from mentat.db.schema import REBALANCING_SCHEMA
     runner = MigrationRunner("rebalancing")
-    runner.add_migration(1, "initial_schema", sql=REBALANCING_SCHEMA_SQLITE)
+    runner.add_migration(1, "initial_schema", sql=REBALANCING_SCHEMA)
     return runner
 
 

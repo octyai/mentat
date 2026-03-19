@@ -2,7 +2,86 @@
 
 from __future__ import annotations
 
+import json
+import threading
+from typing import Any
+
 import pytest
+
+
+# ---------------------------------------------------------------------------
+# Stateful mock backend for PortfolioTracker tests
+# ---------------------------------------------------------------------------
+
+
+class _PortMockBackend:
+    """In-memory mock DatabaseBackend for PortfolioTracker tests."""
+
+    def __init__(self) -> None:
+        self._closed = False
+        self._lock = threading.Lock()
+        self._snapshots: list[dict[str, Any]] = []
+
+    @property
+    def dialect(self) -> str:
+        return "postgresql"
+
+    def execute_script(self, sql: str) -> None:
+        pass
+
+    def execute(self, sql: str, params: tuple = ()) -> int:
+        if self._closed:
+            raise RuntimeError("closed")
+        s = sql.strip().lower()
+        with self._lock:
+            if "portfolio_snapshots" in s and s.startswith("insert"):
+                (snapshot_id, timestamp, weights, expected_edge,
+                 n_leaders, source, rebalance_record_id) = params
+                self._snapshots.append({
+                    "snapshot_id": snapshot_id, "timestamp": timestamp,
+                    "weights": weights, "expected_edge": expected_edge,
+                    "n_leaders": n_leaders, "source": source,
+                    "rebalance_record_id": rebalance_record_id,
+                })
+                return 1
+        return 0
+
+    def executemany(self, sql: str, params_list: list) -> int:
+        return sum(self.execute(sql, p) for p in params_list)
+
+    def fetch_one(self, sql: str, params: tuple = ()) -> dict[str, Any] | None:
+        if self._closed:
+            raise RuntimeError("closed")
+        s = sql.strip().lower()
+        with self._lock:
+            if "portfolio_snapshots" in s and "order by timestamp desc limit 1" in s:
+                if not self._snapshots:
+                    return None
+                rows = sorted(self._snapshots, key=lambda r: r["timestamp"], reverse=True)
+                return dict(rows[0])
+        return None
+
+    def fetch_all(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+        if self._closed:
+            raise RuntimeError("closed")
+        s = sql.strip().lower()
+        with self._lock:
+            if "portfolio_snapshots" in s and "order by timestamp desc" in s:
+                limit = params[0] if params else 50
+                rows = sorted(self._snapshots, key=lambda r: r["timestamp"], reverse=True)
+                return [dict(r) for r in rows[:limit]]
+            if "portfolio_snapshots" in s and "order by timestamp asc" in s:
+                rows = sorted(self._snapshots, key=lambda r: r["timestamp"])
+                return [dict(r) for r in rows]
+        return []
+
+    def close(self) -> None:
+        self._closed = True
+
+
+def _make_tracker():
+    from mentat.polymarket.portfolio_tracker import PortfolioTracker
+    return PortfolioTracker(_PortMockBackend())
 
 
 class TestPortfolioSnapshot:
@@ -42,14 +121,12 @@ class TestPortfolioPerformance:
 
 class TestPortfolioTracker:
     def test_empty_history(self):
-        from mentat.polymarket.portfolio_tracker import PortfolioTracker
-        tracker = PortfolioTracker()
+        tracker = _make_tracker()
         assert tracker.get_history() == []
         tracker.close()
 
     def test_record_snapshot(self):
-        from mentat.polymarket.portfolio_tracker import PortfolioTracker
-        tracker = PortfolioTracker()
+        tracker = _make_tracker()
         snap = tracker.record_snapshot(
             weights={"0x1": 0.6, "0x2": 0.4},
             expected_edge=0.015,
@@ -63,8 +140,7 @@ class TestPortfolioTracker:
         tracker.close()
 
     def test_multiple_snapshots(self):
-        from mentat.polymarket.portfolio_tracker import PortfolioTracker
-        tracker = PortfolioTracker()
+        tracker = _make_tracker()
         tracker.record_snapshot(
             weights={"0x1": 0.5, "0x2": 0.5},
             expected_edge=0.01,
@@ -79,8 +155,7 @@ class TestPortfolioTracker:
         tracker.close()
 
     def test_get_latest(self):
-        from mentat.polymarket.portfolio_tracker import PortfolioTracker
-        tracker = PortfolioTracker()
+        tracker = _make_tracker()
         assert tracker.get_latest() is None
         tracker.record_snapshot(weights={"a": 1.0}, expected_edge=0.01)
         tracker.record_snapshot(weights={"b": 1.0}, expected_edge=0.02)
@@ -90,16 +165,14 @@ class TestPortfolioTracker:
         tracker.close()
 
     def test_performance_empty(self):
-        from mentat.polymarket.portfolio_tracker import PortfolioTracker
-        tracker = PortfolioTracker()
+        tracker = _make_tracker()
         perf = tracker.get_performance()
         assert perf.total_snapshots == 0
         assert perf.first_snapshot_at is None
         tracker.close()
 
     def test_performance_with_data(self):
-        from mentat.polymarket.portfolio_tracker import PortfolioTracker
-        tracker = PortfolioTracker()
+        tracker = _make_tracker()
         tracker.record_snapshot(
             weights={"a": 0.5, "b": 0.5},
             expected_edge=0.01,
@@ -123,8 +196,7 @@ class TestPortfolioTracker:
         tracker.close()
 
     def test_rebalance_record_id(self):
-        from mentat.polymarket.portfolio_tracker import PortfolioTracker
-        tracker = PortfolioTracker()
+        tracker = _make_tracker()
         tracker.record_snapshot(
             weights={"a": 1.0},
             expected_edge=0.01,
@@ -136,8 +208,7 @@ class TestPortfolioTracker:
         tracker.close()
 
     def test_close_is_safe(self):
-        from mentat.polymarket.portfolio_tracker import PortfolioTracker
-        tracker = PortfolioTracker()
+        tracker = _make_tracker()
         tracker.close()
         # double close should not raise
 
@@ -166,18 +237,17 @@ class TestLifecycleWiring:
 class TestPortfolioTrackerAPI:
     @pytest.fixture
     def client(self):
-        import os
         import sys
-        os.environ.setdefault("MENTAT_REPUTATION_DB", ":memory:")
-        os.environ["MENTAT_AUTO_SCHEDULER"] = "0"
-        os.environ["MENTAT_AUTO_REACTOR"] = "0"
-        os.environ["MENTAT_PORTFOLIO_TRACKER_DB"] = ":memory:"
         import mentat.api.app  # noqa: F401
         mod = sys.modules["mentat.api.app"]
         from starlette.testclient import TestClient
-        # Reset singleton
+        from mentat.polymarket.portfolio_tracker import PortfolioTracker
+        # Inject mock-backed tracker singleton directly
         if hasattr(mod._get_portfolio_tracker, "_instance"):
             del mod._get_portfolio_tracker._instance
+        mod._get_portfolio_tracker._instance = PortfolioTracker(  # type: ignore[attr-defined]
+            _PortMockBackend(),
+        )
         return TestClient(mod.app)
 
     def test_history_empty(self, client):
@@ -195,17 +265,18 @@ class TestPortfolioTrackerAPI:
 class TestRebalancingStartStopAPI:
     @pytest.fixture
     def client(self):
-        import os
         import sys
-        os.environ.setdefault("MENTAT_REPUTATION_DB", ":memory:")
-        os.environ["MENTAT_REBALANCE_DB"] = ":memory:"
-        os.environ["MENTAT_AUTO_SCHEDULER"] = "0"
-        os.environ["MENTAT_AUTO_REACTOR"] = "0"
         import mentat.api.app  # noqa: F401
         mod = sys.modules["mentat.api.app"]
         from starlette.testclient import TestClient
+        from mentat.polymarket.rebalancing import RebalancingReactor
+        from tests.test_rebalancing_reactor import _RebMockBackend
+        # Inject mock-backed reactor singleton directly
         if hasattr(mod._get_rebalancing_reactor, "_instance"):
             del mod._get_rebalancing_reactor._instance
+        mod._get_rebalancing_reactor._instance = RebalancingReactor(  # type: ignore[attr-defined]
+            backend=_RebMockBackend(),
+        )
         return TestClient(mod.app)
 
     def test_start_endpoint(self, client):

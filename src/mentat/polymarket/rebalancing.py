@@ -8,12 +8,10 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 from mentat.db.backend import DatabaseBackend
 from mentat.db.schema import get_schema
-from mentat.db.sqlite_backend import SqliteBackend
 
 logger = logging.getLogger(__name__)
 
@@ -75,17 +73,13 @@ class RebalanceRecord:
 class RebalancingReactor:
     """Event-driven portfolio rebalancing reactor.
 
-    Subscribes to relevant events on the EventBus and triggers
-    portfolio reoptimization when conditions change, subject
-    to cooldown and configuration.
+    Requires a ``DatabaseBackend`` instance (PostgreSQL).
     """
 
     def __init__(
         self,
+        backend: DatabaseBackend,
         config: RebalanceConfig | None = None,
-        db_path: str | Path = ":memory:",
-        *,
-        backend: DatabaseBackend | None = None,
     ):
         self.config = config or RebalanceConfig()
         self._lock = threading.Lock()
@@ -96,13 +90,7 @@ class RebalancingReactor:
         self._total_triggered = 0
         self._total_skipped = 0
 
-        if backend is not None:
-            self._backend = backend
-            self._owns_backend = False
-        else:
-            self._backend = SqliteBackend(db_path)
-            self._owns_backend = True
-
+        self._backend = backend
         self._backend.execute_script(get_schema("rebalancing", self._backend.dialect))
 
     def get_status(self) -> dict[str, Any]:
@@ -122,13 +110,15 @@ class RebalancingReactor:
     def get_history(self, limit: int = 50) -> list[dict[str, Any]]:
         """Get recent rebalance history."""
         rows = self._backend.fetch_all(
-            "SELECT * FROM rebalance_history ORDER BY timestamp DESC LIMIT %s",
+            "SELECT * FROM timeseries.rebalance_history ORDER BY timestamp DESC LIMIT %s",
             (limit,),
         )
         result = []
         for d in rows:
-            d["old_weights"] = json.loads(d["old_weights"])
-            d["new_weights"] = json.loads(d["new_weights"])
+            ow = d["old_weights"]
+            nw = d["new_weights"]
+            d["old_weights"] = json.loads(ow) if isinstance(ow, str) else ow
+            d["new_weights"] = json.loads(nw) if isinstance(nw, str) else nw
             d["executed"] = bool(d["executed"])
             result.append(d)
         return result
@@ -271,12 +261,12 @@ class RebalancingReactor:
 
         # Persist to DB
         self._backend.execute(
-            """INSERT INTO rebalance_history
+            """INSERT INTO timeseries.rebalance_history
                (record_id, trigger, trigger_event_id, timestamp, executed,
                 skipped_reason, old_weights, new_weights, weight_shift)
                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
             (record.record_id, record.trigger, record.trigger_event_id,
-             record.timestamp, int(record.executed), record.skipped_reason,
+             record.timestamp, record.executed, record.skipped_reason,
              json.dumps(record.old_weights), json.dumps(record.new_weights),
              record.weight_shift),
         )
@@ -370,7 +360,5 @@ class RebalancingReactor:
         return sum(abs(new.get(k, 0.0) - old.get(k, 0.0)) for k in all_keys)
 
     def close(self) -> None:
-        """Stop reactor and close DB."""
+        """Stop reactor."""
         self.stop()
-        if self._owns_backend:
-            self._backend.close()

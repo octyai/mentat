@@ -10,11 +10,12 @@ from mentat.governance.service import (
     init_governance_service,
     reset_governance_service,
 )
+from tests.test_governance_db import GovernanceMockBackend
 
 
 def _get_app():
     reset_governance_service()
-    db = GovernanceDB(":memory:")
+    db = GovernanceDB(GovernanceMockBackend())
     svc = init_governance_service(db)
     from mentat.api.app import app
     return app, svc

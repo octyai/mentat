@@ -1,9 +1,9 @@
-"""Database abstraction layer — supports SQLite and PostgreSQL backends.
+"""Database abstraction layer — PostgreSQL + TimescaleDB backend.
 
 Usage:
     from mentat.db import get_backend, DatabaseBackend
 
-    backend = get_backend()  # Returns SQLite or PG based on DATABASE_URL
+    backend = get_backend()  # Returns PgBackend from DATABASE_URL
     rows = backend.fetch_all("SELECT * FROM execution_results WHERE model_id = %s", ("my_model",))
 """
 

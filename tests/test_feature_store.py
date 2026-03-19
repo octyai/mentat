@@ -2,13 +2,210 @@
 
 from __future__ import annotations
 
+import json
+import threading
+from typing import Any
+
+
+# ---------------------------------------------------------------------------
+# Stateful mock backend for FeatureStoreDB tests
+# ---------------------------------------------------------------------------
+
+
+class _FSMockBackend:
+    """In-memory mock DatabaseBackend that handles feature store SQL patterns."""
+
+    def __init__(self) -> None:
+        self._closed = False
+        self._lock = threading.Lock()
+        # feature_definitions keyed by feature_id
+        self._features: dict[str, dict[str, Any]] = {}
+        # feature_sets keyed by set_id
+        self._feature_sets: dict[str, dict[str, Any]] = {}
+        # feature_values: list of dicts
+        self._values: list[dict[str, Any]] = []
+        # lineage: list of dicts
+        self._lineage: list[dict[str, Any]] = []
+
+    @property
+    def dialect(self) -> str:
+        return "postgresql"
+
+    def execute_script(self, sql: str) -> None:
+        pass
+
+    def execute(self, sql: str, params: tuple = ()) -> int:
+        """Write operations — INSERT, UPDATE, DELETE."""
+        if self._closed:
+            raise RuntimeError("closed")
+        s = sql.strip().lower()
+        with self._lock:
+            # feature_definitions INSERT
+            if "feature_definitions" in s and s.startswith("insert"):
+                (feature_id, name, description, data_type, source, now1, now2, metadata_json) = params
+                self._features[feature_id] = {
+                    "feature_id": feature_id, "name": name, "version": 1,
+                    "description": description, "data_type": data_type,
+                    "source": source, "status": "active",
+                    "created_at": now1, "updated_at": now2,
+                    "metadata_json": metadata_json,
+                }
+                return 1
+
+            # feature_definitions UPDATE
+            if "feature_definitions" in s and "update" in s and "where name" in s:
+                name = params[-1]
+                feat = next((f for f in self._features.values() if f["name"] == name), None)
+                if feat is None:
+                    return 0
+                # parse SET clause from sql: extract field=value pairs
+                # Simplest: apply params positionally to the fields in the SET clause
+                # Extract SET portion between SET and WHERE
+                import re
+                set_part = re.search(r"set (.+?) where", s)
+                if set_part:
+                    set_str = set_part.group(1)
+                    fields = [f.strip() for f in set_str.split(",")]
+                    p_list = list(params[:-1])  # last param is the WHERE name
+                    p_idx = 0
+                    for field in fields:
+                        if "version=version+1" in field:
+                            feat["version"] = feat.get("version", 1) + 1
+                        elif "updated_at=%s" in field and p_idx < len(p_list):
+                            feat["updated_at"] = p_list[p_idx]; p_idx += 1
+                        elif "=%s" in field and p_idx < len(p_list):
+                            col = field.split("=")[0].strip()
+                            feat[col] = p_list[p_idx]; p_idx += 1
+                return 1
+
+            # feature_sets INSERT
+            if "feature_sets" in s and s.startswith("insert"):
+                (set_id, name, description, feature_ids_json, now1, now2) = params
+                self._feature_sets[set_id] = {
+                    "set_id": set_id, "name": name, "description": description,
+                    "feature_ids_json": feature_ids_json,
+                    "created_at": now1, "updated_at": now2,
+                }
+                return 1
+
+            # feature_values INSERT
+            if "feature_values" in s and s.startswith("insert"):
+                (feature_id, entity_id, timestamp_ms, value) = params
+                self._values.append({
+                    "feature_id": feature_id, "entity_id": entity_id,
+                    "timestamp_ms": timestamp_ms, "value": value,
+                })
+                return 1
+
+            # feature_lineage INSERT
+            if "feature_lineage" in s and s.startswith("insert"):
+                (lineage_id, feature_id, source_type, source_id, transformation, created_at) = params
+                self._lineage.append({
+                    "lineage_id": lineage_id, "feature_id": feature_id,
+                    "source_type": source_type, "source_id": source_id,
+                    "transformation": transformation, "created_at": created_at,
+                })
+                return 1
+
+        return 0
+
+    def executemany(self, sql: str, params_list: list) -> int:
+        return sum(self.execute(sql, p) for p in params_list)
+
+    def fetch_one(self, sql: str, params: tuple = ()) -> dict[str, Any] | None:
+        rows = self.fetch_all(sql, params)
+        return rows[0] if rows else None
+
+    def fetch_all(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+        """Read operations — SELECT."""
+        if self._closed:
+            raise RuntimeError("closed")
+        s = sql.strip().lower()
+        with self._lock:
+            # feature_definitions by name
+            if "feature_definitions" in s and "where name=%s" in s:
+                name = params[0]
+                rows = [dict(f) for f in self._features.values() if f["name"] == name]
+                return rows
+
+            # feature_definitions by status
+            if "feature_definitions" in s and "where status=%s" in s:
+                status = params[0]
+                limit = params[1] if len(params) > 1 else 1000
+                rows = sorted(
+                    [dict(f) for f in self._features.values() if f["status"] == status],
+                    key=lambda r: r["name"],
+                )
+                return rows[:limit]
+
+            # feature_definitions all
+            if "feature_definitions" in s and "order by name" in s:
+                limit = params[0] if len(params) > 0 else 1000
+                rows = sorted([dict(f) for f in self._features.values()], key=lambda r: r["name"])
+                return rows[:limit]
+
+            # feature_sets by name
+            if "feature_sets" in s and "where name=%s" in s:
+                name = params[0]
+                rows = [dict(fs) for fs in self._feature_sets.values() if fs["name"] == name]
+                return rows
+
+            # feature_sets all
+            if "feature_sets" in s and "order by name" in s:
+                rows = sorted([dict(fs) for fs in self._feature_sets.values()], key=lambda r: r["name"])
+                return rows
+
+            # feature_values JOIN for point-in-time retrieval
+            if "feature_values" in s and "join feature_definitions" in s and "limit 1" in s:
+                entity_id, fname, as_of_ms = params
+                feat = next((f for f in self._features.values() if f["name"] == fname), None)
+                if feat is None:
+                    return []
+                fid = feat["feature_id"]
+                candidates = [
+                    v for v in self._values
+                    if v["feature_id"] == fid and v["entity_id"] == entity_id
+                    and v["timestamp_ms"] <= as_of_ms
+                ]
+                candidates.sort(key=lambda v: v["timestamp_ms"], reverse=True)
+                return [{"value": candidates[0]["value"]}] if candidates else []
+
+            # feature_values JOIN for range retrieval
+            if "feature_values" in s and "join feature_definitions" in s and "between" in s:
+                entity_id, fname, start_ms, end_ms = params
+                feat = next((f for f in self._features.values() if f["name"] == fname), None)
+                if feat is None:
+                    return []
+                fid = feat["feature_id"]
+                rows = [
+                    {"timestamp_ms": v["timestamp_ms"], "value": v["value"]}
+                    for v in self._values
+                    if v["feature_id"] == fid and v["entity_id"] == entity_id
+                    and start_ms <= v["timestamp_ms"] <= end_ms
+                ]
+                rows.sort(key=lambda r: r["timestamp_ms"])
+                return rows
+
+            # feature_lineage by feature_id
+            if "feature_lineage" in s and "where feature_id" in s:
+                fid = params[0]
+                rows = [dict(r) for r in self._lineage if r["feature_id"] == fid]
+                rows.sort(key=lambda r: r["created_at"])
+                return rows
+
+        return []
+
+    def close(self) -> None:
+        self._closed = True
+
 
 def _make_store():
     """Create in-memory feature store."""
     from mentat.feature_store.db import FeatureStoreDB
     from mentat.feature_store.registry import FeatureRegistry
     from mentat.feature_store.retrieval import FeatureRetrieval
-    db = FeatureStoreDB(":memory:")
+    backend = _FSMockBackend()
+    db = FeatureStoreDB(backend)
     registry = FeatureRegistry(db)
     retrieval = FeatureRetrieval(db)
     return db, registry, retrieval

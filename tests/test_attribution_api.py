@@ -33,7 +33,8 @@ def db():
 
     os.environ["MENTAT_EXECUTION_DB"] = ":memory:"
     from mentat.execution.db import ExecutionDB
-    edb = ExecutionDB(":memory:")
+    from tests.test_execution_db import _ExecMockBackend
+    edb = ExecutionDB(_ExecMockBackend())
 
     # Monkey-patch the singleton
     mod._get_execution_db._instance = edb  # type: ignore[attr-defined]

@@ -13,11 +13,12 @@ from mentat.governance.service import (
     init_governance_service,
     reset_governance_service,
 )
+from tests.test_governance_db import GovernanceMockBackend
 
 
 def _make_svc() -> GovernanceService:
     reset_governance_service()
-    db = GovernanceDB(":memory:")
+    db = GovernanceDB(GovernanceMockBackend())
     return init_governance_service(db)
 
 

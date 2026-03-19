@@ -194,12 +194,17 @@ def get_governance_service() -> GovernanceService | None:
 
 
 def init_governance_service(db: GovernanceDB | None = None) -> GovernanceService:
-    """Initialize the global governance service (idempotent)."""
+    """Initialize the global governance service (idempotent).
+
+    If no GovernanceDB is provided, one is created using the shared
+    backend from the global database factory.
+    """
     global _governance_service
     with _gov_lock:
         if _governance_service is None:
             if db is None:
-                db = GovernanceDB()
+                from mentat.db.factory import get_backend
+                db = GovernanceDB(get_backend())
             _governance_service = GovernanceService(db)
             logger.info("governance service initialized")
         return _governance_service

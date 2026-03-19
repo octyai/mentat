@@ -1,1 +1,1 @@
-"""Database migration framework for Mentat SQLite databases."""
+"""Database migration framework for Mentat PostgreSQL databases."""

@@ -1,137 +1,43 @@
-"""Governance database — SQLite persistence for audit log, lineage, decisions, model cards."""
+"""Governance database — PostgreSQL persistence for audit log, lineage, decisions, model cards."""
 
 from __future__ import annotations
 
 import json
 import logging
-import os
-import warnings
-from pathlib import Path
 from typing import Any
 
 from mentat.db.backend import DatabaseBackend
 from mentat.db.schema import get_schema
-from mentat.db.sqlite_backend import SqliteBackend
 
 logger = logging.getLogger(__name__)
 
-# Kept for reference only — do not use for schema init; use get_schema() instead.
-_SCHEMA = """\
-CREATE TABLE IF NOT EXISTS audit_log (
-    log_id TEXT PRIMARY KEY,
-    timestamp TEXT NOT NULL,
-    event_type TEXT NOT NULL,
-    actor TEXT NOT NULL DEFAULT '',
-    correlation_id TEXT NOT NULL DEFAULT '',
-    entity_type TEXT NOT NULL DEFAULT '',
-    entity_id TEXT NOT NULL DEFAULT '',
-    action TEXT NOT NULL DEFAULT '',
-    details_json TEXT DEFAULT '{}',
-    previous_state_json TEXT DEFAULT '{}',
-    new_state_json TEXT DEFAULT '{}'
-);
-
-CREATE TABLE IF NOT EXISTS model_lineage (
-    lineage_id TEXT PRIMARY KEY,
-    model_id TEXT NOT NULL,
-    parent_model_id TEXT DEFAULT '',
-    dataset_hash TEXT DEFAULT '',
-    feature_hash TEXT DEFAULT '',
-    config_hash TEXT DEFAULT '',
-    training_request_id TEXT DEFAULT '',
-    promotion_decision_id TEXT DEFAULT '',
-    created_at TEXT NOT NULL,
-    metadata_json TEXT DEFAULT '{}'
-);
-
-CREATE TABLE IF NOT EXISTS promotion_decisions (
-    decision_id TEXT PRIMARY KEY,
-    champion_id TEXT NOT NULL,
-    challenger_id TEXT NOT NULL,
-    action TEXT NOT NULL,
-    reason TEXT NOT NULL DEFAULT '',
-    metrics_json TEXT DEFAULT '{}',
-    auto_promoted INTEGER DEFAULT 0,
-    rolled_back INTEGER DEFAULT 0,
-    rolled_back_at TEXT,
-    created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS model_cards (
-    card_id TEXT PRIMARY KEY,
-    model_id TEXT UNIQUE NOT NULL,
-    model_name TEXT NOT NULL DEFAULT '',
-    model_type TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    training_data_summary_json TEXT DEFAULT '{}',
-    performance_metrics_json TEXT DEFAULT '{}',
-    feature_names_json TEXT DEFAULT '[]',
-    hyperparameters_json TEXT DEFAULT '{}',
-    lineage_id TEXT DEFAULT '',
-    notes TEXT DEFAULT ''
-);
-
-CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_log(entity_id);
-CREATE INDEX IF NOT EXISTS idx_audit_event_type ON audit_log(event_type);
-CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_log(timestamp);
-CREATE INDEX IF NOT EXISTS idx_lineage_model ON model_lineage(model_id);
-CREATE INDEX IF NOT EXISTS idx_lineage_parent ON model_lineage(parent_model_id);
-CREATE INDEX IF NOT EXISTS idx_decisions_created ON promotion_decisions(created_at);
-CREATE INDEX IF NOT EXISTS idx_cards_model ON model_cards(model_id);
-"""
-
 
 class GovernanceDB:
-    """SQLite-backed governance database.
+    """Governance database backed by PostgreSQL.
 
     Uses DatabaseBackend from mentat.db for thread-safe, dialect-agnostic access.
     Separate from ExecutionDB to keep different access patterns isolated.
     """
 
-    def __init__(
-        self,
-        db_path: str | Path | None = None,
-        *,
-        backend: DatabaseBackend | None = None,
-        pool: Any | None = None,
-    ) -> None:
-        if pool is not None:
-            warnings.warn(
-                "GovernanceDB: the 'pool' parameter is deprecated and ignored. "
-                "Pass a DatabaseBackend via 'backend' instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-
-        if backend is not None:
-            self._backend = backend
-            self._owns_backend = False
-        else:
-            if db_path is None:
-                db_path = os.environ.get("MENTAT_GOVERNANCE_DB_PATH", "governance.db")
-            self.db_path = str(db_path)
-            self._backend: DatabaseBackend = SqliteBackend(self.db_path, max_connections=5)
-            self._owns_backend = True
-
+    def __init__(self, backend: DatabaseBackend) -> None:
+        self._backend = backend
         self._init_schema()
 
     def _init_schema(self) -> None:
         self._backend.execute_script(get_schema("governance", self._backend.dialect))
 
     def close(self) -> None:
-        if self._owns_backend:
-            self._backend.close()
+        pass  # Backend lifecycle is managed by the caller
 
-    # ── Audit Log ──
+    # -- Audit Log --
 
     def insert_audit_entry(self, entry: dict[str, Any]) -> None:
         """Insert an immutable audit log entry."""
         self._backend.execute(
-            """INSERT INTO audit_log
+            """INSERT INTO timeseries.audit_log
                (log_id, timestamp, event_type, actor, correlation_id,
-                entity_type, entity_id, action, details_json,
-                previous_state_json, new_state_json)
+                entity_type, entity_id, action, details,
+                previous_state, new_state)
                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
             (
                 entry["log_id"],
@@ -156,7 +62,7 @@ class GovernanceDB:
         limit: int = 100,
     ) -> list[dict[str, Any]]:
         """Query the audit log with optional filters."""
-        query = "SELECT * FROM audit_log WHERE 1=1"
+        query = "SELECT * FROM timeseries.audit_log WHERE 1=1"
         params: list[Any] = []
         if entity_id:
             query += " AND entity_id=%s"
@@ -173,24 +79,25 @@ class GovernanceDB:
         results = []
         for r in rows:
             d = dict(r)
-            for jf in ("details_json", "previous_state_json", "new_state_json"):
-                key = jf.replace("_json", "")
-                try:
-                    d[key] = json.loads(d.pop(jf, "{}"))
-                except (json.JSONDecodeError, TypeError):
-                    d[key] = {}
+            for jf in ("details", "previous_state", "new_state"):
+                val = d.get(jf, "{}")
+                if isinstance(val, str):
+                    try:
+                        d[jf] = json.loads(val)
+                    except (json.JSONDecodeError, TypeError):
+                        d[jf] = {}
             results.append(d)
         return results
 
-    # ── Model Lineage ──
+    # -- Model Lineage --
 
     def insert_lineage(self, lineage: dict[str, Any]) -> None:
         """Insert a lineage record."""
         self._backend.execute(
-            """INSERT INTO model_lineage
+            """INSERT INTO mentat.model_lineage
                (lineage_id, model_id, parent_model_id, dataset_hash,
                 feature_hash, config_hash, training_request_id,
-                promotion_decision_id, created_at, metadata_json)
+                promotion_decision_id, created_at, metadata)
                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
             (
                 lineage["lineage_id"],
@@ -209,7 +116,7 @@ class GovernanceDB:
     def get_lineage(self, model_id: str) -> list[dict[str, Any]]:
         """Get all lineage records for a model."""
         rows = self._backend.fetch_all(
-            "SELECT * FROM model_lineage WHERE model_id=%s ORDER BY created_at DESC",
+            "SELECT * FROM mentat.model_lineage WHERE model_id=%s ORDER BY created_at DESC",
             (model_id,),
         )
         return [self._parse_lineage_row(r) for r in rows]
@@ -217,23 +124,19 @@ class GovernanceDB:
     def get_lineage_by_id(self, lineage_id: str) -> dict[str, Any] | None:
         """Get a single lineage record by its ID."""
         row = self._backend.fetch_one(
-            "SELECT * FROM model_lineage WHERE lineage_id=%s", (lineage_id,)
+            "SELECT * FROM mentat.model_lineage WHERE lineage_id=%s", (lineage_id,)
         )
         return self._parse_lineage_row(row) if row else None
 
     def get_lineage_chain(self, model_id: str) -> list[dict[str, Any]]:
-        """Walk parent_model_id upward to build full lineage chain.
-
-        Each fetch_one call is independent — this is safe because lookups are
-        primary-key-based reads with no cross-row consistency requirement.
-        """
+        """Walk parent_model_id upward to build full lineage chain."""
         chain: list[dict[str, Any]] = []
         current = model_id
         visited: set[str] = set()
         while current and current not in visited:
             visited.add(current)
             row = self._backend.fetch_one(
-                "SELECT * FROM model_lineage WHERE model_id=%s ORDER BY created_at DESC LIMIT 1",
+                "SELECT * FROM mentat.model_lineage WHERE model_id=%s ORDER BY created_at DESC LIMIT 1",
                 (current,),
             )
             if row is None:
@@ -246,21 +149,32 @@ class GovernanceDB:
     @staticmethod
     def _parse_lineage_row(row: dict[str, Any]) -> dict[str, Any]:
         d = dict(row)
-        try:
-            d["metadata"] = json.loads(d.pop("metadata_json", "{}"))
-        except (json.JSONDecodeError, TypeError):
-            d["metadata"] = {}
+        val = d.get("metadata", "{}")
+        if isinstance(val, str):
+            try:
+                d["metadata"] = json.loads(val)
+            except (json.JSONDecodeError, TypeError):
+                d["metadata"] = {}
         return d
 
-    # ── Promotion Decisions ──
+    # -- Promotion Decisions --
 
     def insert_decision(self, decision: dict[str, Any]) -> None:
         """Insert a promotion decision."""
         self._backend.execute(
-            """INSERT OR REPLACE INTO promotion_decisions
+            """INSERT INTO mentat.promotion_decisions
                (decision_id, champion_id, challenger_id, action, reason,
-                metrics_json, auto_promoted, rolled_back, rolled_back_at, created_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                metrics, auto_promoted, rolled_back, rolled_back_at, created_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT(decision_id) DO UPDATE SET
+                champion_id = EXCLUDED.champion_id,
+                challenger_id = EXCLUDED.challenger_id,
+                action = EXCLUDED.action,
+                reason = EXCLUDED.reason,
+                metrics = EXCLUDED.metrics,
+                auto_promoted = EXCLUDED.auto_promoted,
+                rolled_back = EXCLUDED.rolled_back,
+                rolled_back_at = EXCLUDED.rolled_back_at""",
             (
                 decision["decision_id"],
                 decision["champion_id"],
@@ -268,8 +182,8 @@ class GovernanceDB:
                 decision["action"],
                 decision.get("reason", ""),
                 json.dumps(decision.get("metrics_comparison", {}), default=str),
-                int(decision.get("auto_promoted", False)),
-                int(decision.get("rolled_back", False)),
+                decision.get("auto_promoted", False),
+                decision.get("rolled_back", False),
                 decision.get("rolled_back_at"),
                 decision["created_at"],
             ),
@@ -278,14 +192,14 @@ class GovernanceDB:
     def get_decision(self, decision_id: str) -> dict[str, Any] | None:
         """Get a single promotion decision."""
         row = self._backend.fetch_one(
-            "SELECT * FROM promotion_decisions WHERE decision_id=%s", (decision_id,)
+            "SELECT * FROM mentat.promotion_decisions WHERE decision_id=%s", (decision_id,)
         )
         return self._parse_decision_row(row) if row else None
 
     def list_decisions(self, limit: int = 100) -> list[dict[str, Any]]:
         """List promotion decisions (newest first)."""
         rows = self._backend.fetch_all(
-            "SELECT * FROM promotion_decisions ORDER BY created_at DESC LIMIT %s",
+            "SELECT * FROM mentat.promotion_decisions ORDER BY created_at DESC LIMIT %s",
             (limit,),
         )
         return [self._parse_decision_row(r) for r in rows]
@@ -293,7 +207,7 @@ class GovernanceDB:
     def update_rollback(self, decision_id: str, rolled_back_at: str) -> bool:
         """Mark a decision as rolled back."""
         rows_affected = self._backend.execute(
-            "UPDATE promotion_decisions SET rolled_back=1, rolled_back_at=%s WHERE decision_id=%s",
+            "UPDATE mentat.promotion_decisions SET rolled_back=TRUE, rolled_back_at=%s WHERE decision_id=%s",
             (rolled_back_at, decision_id),
         )
         return rows_affected > 0
@@ -301,32 +215,36 @@ class GovernanceDB:
     @staticmethod
     def _parse_decision_row(row: dict[str, Any]) -> dict[str, Any]:
         d = dict(row)
-        try:
-            d["metrics_comparison"] = json.loads(d.pop("metrics_json", "{}"))
-        except (json.JSONDecodeError, TypeError):
-            d["metrics_comparison"] = {}
-        d["auto_promoted"] = bool(d.get("auto_promoted", 0))
-        d["rolled_back"] = bool(d.get("rolled_back", 0))
+        val = d.pop("metrics", "{}")
+        if isinstance(val, str):
+            try:
+                d["metrics_comparison"] = json.loads(val)
+            except (json.JSONDecodeError, TypeError):
+                d["metrics_comparison"] = {}
+        else:
+            d["metrics_comparison"] = val if isinstance(val, dict) else {}
+        d["auto_promoted"] = bool(d.get("auto_promoted", False))
+        d["rolled_back"] = bool(d.get("rolled_back", False))
         return d
 
-    # ── Model Cards ──
+    # -- Model Cards --
 
     def upsert_model_card(self, card: dict[str, Any]) -> None:
         """Insert or update a model card (keyed by model_id)."""
         self._backend.execute(
-            """INSERT INTO model_cards
+            """INSERT INTO mentat.model_cards
                (card_id, model_id, model_name, model_type, created_at, updated_at,
-                training_data_summary_json, performance_metrics_json,
-                feature_names_json, hyperparameters_json, lineage_id, notes)
+                training_data_summary, performance_metrics,
+                feature_names, hyperparameters, lineage_id, notes)
                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                ON CONFLICT(model_id) DO UPDATE SET
                 model_name=excluded.model_name,
                 model_type=excluded.model_type,
                 updated_at=excluded.updated_at,
-                training_data_summary_json=excluded.training_data_summary_json,
-                performance_metrics_json=excluded.performance_metrics_json,
-                feature_names_json=excluded.feature_names_json,
-                hyperparameters_json=excluded.hyperparameters_json,
+                training_data_summary=excluded.training_data_summary,
+                performance_metrics=excluded.performance_metrics,
+                feature_names=excluded.feature_names,
+                hyperparameters=excluded.hyperparameters,
                 lineage_id=excluded.lineage_id,
                 notes=excluded.notes""",
             (
@@ -348,14 +266,14 @@ class GovernanceDB:
     def get_model_card(self, model_id: str) -> dict[str, Any] | None:
         """Get a model card by model_id."""
         row = self._backend.fetch_one(
-            "SELECT * FROM model_cards WHERE model_id=%s", (model_id,)
+            "SELECT * FROM mentat.model_cards WHERE model_id=%s", (model_id,)
         )
         return self._parse_card_row(row) if row else None
 
     def list_model_cards(self, limit: int = 100) -> list[dict[str, Any]]:
         """List model cards (newest first by updated_at)."""
         rows = self._backend.fetch_all(
-            "SELECT * FROM model_cards ORDER BY updated_at DESC LIMIT %s",
+            "SELECT * FROM mentat.model_cards ORDER BY updated_at DESC LIMIT %s",
             (limit,),
         )
         return [self._parse_card_row(r) for r in rows]
@@ -364,13 +282,15 @@ class GovernanceDB:
     def _parse_card_row(row: dict[str, Any]) -> dict[str, Any]:
         d = dict(row)
         for jf, key in [
-            ("training_data_summary_json", "training_data_summary"),
-            ("performance_metrics_json", "performance_metrics"),
-            ("feature_names_json", "feature_names"),
-            ("hyperparameters_json", "hyperparameters"),
+            ("training_data_summary", "training_data_summary"),
+            ("performance_metrics", "performance_metrics"),
+            ("feature_names", "feature_names"),
+            ("hyperparameters", "hyperparameters"),
         ]:
-            try:
-                d[key] = json.loads(d.pop(jf, "{}"))
-            except (json.JSONDecodeError, TypeError):
-                d[key] = {} if key != "feature_names" else []
+            val = d.get(jf, "{}")
+            if isinstance(val, str):
+                try:
+                    d[key] = json.loads(val)
+                except (json.JSONDecodeError, TypeError):
+                    d[key] = {} if key != "feature_names" else []
         return d

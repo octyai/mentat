@@ -29,7 +29,6 @@ VENUE_FEATURE_KEYS: dict[str, list[str]] = {
 
 def get_research_context(
     venue: str,
-    db_path: str | None = None,
 ) -> dict[str, float | None] | None:
     """Query the feature store for venue-level research features.
 
@@ -39,8 +38,6 @@ def get_research_context(
 
     Args:
         venue: Venue identifier ("polymarket" or "kalshi").
-        db_path: Optional explicit path to the feature store SQLite DB.
-            Defaults to MENTAT_FEATURE_STORE_DB_PATH env var / "feature_store.db".
 
     Returns:
         Dict of feature values, or None.
@@ -59,18 +56,18 @@ def get_research_context(
     try:
         # Reuse the app-level singleton when available to avoid connection leaks.
         db = None
-        if db_path is None:
-            try:
-                import sys
-                mod = sys.modules.get("mentat.api.app")
-                if mod is not None:
-                    getter = getattr(mod, "_get_feature_store_db", None)
-                    if getter is not None:
-                        db = getter()
-            except Exception:
-                pass
+        try:
+            import sys
+            mod = sys.modules.get("mentat.api.app")
+            if mod is not None:
+                getter = getattr(mod, "_get_feature_store_db", None)
+                if getter is not None:
+                    db = getter()
+        except Exception:
+            pass
         if db is None:
-            db = FeatureStoreDB(db_path)
+            from mentat.db.factory import get_backend
+            db = FeatureStoreDB(get_backend())
         retrieval = FeatureRetrieval(db)
 
         feature_names = [f"research.{venue}.{k}" for k in keys]

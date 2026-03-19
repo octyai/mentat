@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+from typing import Any
+
 import pytest
 
 from mentat.polymarket.reputation import (
@@ -12,6 +15,125 @@ from mentat.polymarket.reputation import (
     _score_to_grade,
 )
 from mentat.polymarket.reputation_db import ReputationDB
+
+
+# ---------------------------------------------------------------------------
+# Stateful mock backend for ReputationDB tests
+# ---------------------------------------------------------------------------
+
+
+class _RepMockBackend:
+    """In-memory mock DatabaseBackend for ReputationDB tests."""
+
+    def __init__(self) -> None:
+        self._closed = False
+        self._lock = threading.Lock()
+        # mentat.leader_reputation keyed by leader_address
+        self._reputation: dict[str, dict[str, Any]] = {}
+        # timeseries.reputation_history list
+        self._history: list[dict[str, Any]] = []
+
+    @property
+    def dialect(self) -> str:
+        return "postgresql"
+
+    def execute_script(self, sql: str) -> None:
+        pass
+
+    def execute(self, sql: str, params: tuple = ()) -> int:
+        if self._closed:
+            raise RuntimeError("closed")
+        s = sql.strip().lower()
+        with self._lock:
+            # leader_reputation upsert
+            if "leader_reputation" in s and s.startswith("insert"):
+                (leader_address, reputation_score, quality_score, reputation_grade,
+                 trend, trend_slope, decay_rate, regime_at_update,
+                 n_observations, last_updated) = params
+                self._reputation[leader_address] = {
+                    "leader_address": leader_address,
+                    "reputation_score": reputation_score,
+                    "quality_score": quality_score,
+                    "reputation_grade": reputation_grade,
+                    "trend": trend,
+                    "trend_slope": trend_slope,
+                    "decay_rate": decay_rate,
+                    "regime_at_update": regime_at_update,
+                    "n_observations": n_observations,
+                    "last_updated": last_updated,
+                }
+                return 1
+
+            # reputation_history insert
+            if "reputation_history" in s and s.startswith("insert"):
+                (leader_address, reputation_score, quality_score, observation,
+                 decay_rate, regime, recorded_at) = params
+                self._history.append({
+                    "leader_address": leader_address,
+                    "reputation_score": reputation_score,
+                    "quality_score": quality_score,
+                    "observation": observation,
+                    "decay_rate": decay_rate,
+                    "regime": regime,
+                    "ts": recorded_at,
+                })
+                return 1
+
+            # DELETE reputation_history
+            if "reputation_history" in s and "delete" in s:
+                leader_address = params[0]
+                before = len(self._history)
+                self._history = [r for r in self._history if r["leader_address"] != leader_address]
+                return before - len(self._history)
+
+            # DELETE leader_reputation
+            if "leader_reputation" in s and "delete" in s:
+                leader_address = params[0]
+                if leader_address in self._reputation:
+                    del self._reputation[leader_address]
+                    return 1
+                return 0
+
+        return 0
+
+    def executemany(self, sql: str, params_list: list) -> int:
+        return sum(self.execute(sql, p) for p in params_list)
+
+    def fetch_one(self, sql: str, params: tuple = ()) -> dict[str, Any] | None:
+        if self._closed:
+            raise RuntimeError("closed")
+        s = sql.strip().lower()
+        with self._lock:
+            if "leader_reputation" in s and "where leader_address" in s:
+                return self._reputation.get(params[0])
+        return None
+
+    def fetch_all(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+        if self._closed:
+            raise RuntimeError("closed")
+        s = sql.strip().lower()
+        with self._lock:
+            # list all reputations sorted by score desc
+            if "leader_reputation" in s and "order by reputation_score" in s:
+                rows = sorted(self._reputation.values(), key=lambda r: r["reputation_score"], reverse=True)
+                return list(rows)
+
+            # reputation history for a leader
+            if "reputation_history" in s and "where leader_address" in s:
+                leader_address = params[0]
+                limit = params[1] if len(params) > 1 else 90
+                rows = [r for r in self._history if r["leader_address"] == leader_address]
+                rows.sort(key=lambda r: r["ts"])
+                return rows[:limit]
+
+        return []
+
+    def close(self) -> None:
+        self._closed = True
+
+
+def _make_rep_db() -> ReputationDB:
+    return ReputationDB(_RepMockBackend())
 
 
 # ---------------------------------------------------------------------------
@@ -292,12 +414,12 @@ class TestHistoryManagement:
 
 class TestReputationDB:
     def test_db_init(self):
-        db = ReputationDB(":memory:")
+        db = _make_rep_db()
         assert db.list_all() == []
         db.close()
 
     def test_save_and_load(self):
-        db = ReputationDB(":memory:")
+        db = _make_rep_db()
         engine = ReputationEngine()
         rep = engine.update("0xabc", quality_score=75.0, regime="calm")
         db.save(rep)
@@ -309,7 +431,7 @@ class TestReputationDB:
         db.close()
 
     def test_list_all(self):
-        db = ReputationDB(":memory:")
+        db = _make_rep_db()
         engine = ReputationEngine()
         db.save(engine.update("0x1", quality_score=80.0))
         db.save(engine.update("0x2", quality_score=60.0))
@@ -321,7 +443,7 @@ class TestReputationDB:
         db.close()
 
     def test_history_persisted(self):
-        db = ReputationDB(":memory:")
+        db = _make_rep_db()
         engine = ReputationEngine()
         engine.update("0x1", quality_score=60.0, regime="calm")
         rep = engine.update("0x1", quality_score=70.0, regime="transition")
@@ -333,7 +455,7 @@ class TestReputationDB:
         db.close()
 
     def test_delete(self):
-        db = ReputationDB(":memory:")
+        db = _make_rep_db()
         engine = ReputationEngine()
         db.save(engine.update("0x1", quality_score=70.0))
         assert db.load("0x1") is not None
@@ -342,12 +464,12 @@ class TestReputationDB:
         db.close()
 
     def test_load_nonexistent(self):
-        db = ReputationDB(":memory:")
+        db = _make_rep_db()
         assert db.load("0xnothing") is None
         db.close()
 
     def test_upsert(self):
-        db = ReputationDB(":memory:")
+        db = _make_rep_db()
         engine = ReputationEngine()
         db.save(engine.update("0x1", quality_score=60.0))
         db.save(engine.update("0x1", quality_score=80.0))
@@ -366,7 +488,7 @@ class TestReputationDB:
 
 class TestEngineDBRoundtrip:
     def test_roundtrip(self):
-        db = ReputationDB(":memory:")
+        db = _make_rep_db()
         engine1 = ReputationEngine()
         engine1.update("0x1", quality_score=70.0, regime="calm")
         engine1.update("0x1", quality_score=75.0, regime="transition")

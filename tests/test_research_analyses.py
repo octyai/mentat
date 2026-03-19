@@ -2,6 +2,8 @@
 
 import pytest
 
+duckdb = pytest.importorskip("duckdb", reason="research extra not installed")
+
 from mentat.research.common.analysis import Analysis, AnalysisOutput
 
 

@@ -2,7 +2,49 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
+
+
+# ---------------------------------------------------------------------------
+# MockBackend for feature store tests
+# ---------------------------------------------------------------------------
+
+
+class _MockBackend:
+    """Minimal mock backend for FeatureStoreDB tests."""
+
+    def __init__(self) -> None:
+        self._closed = False
+
+    def execute(self, sql: str, params: tuple = ()) -> int:
+        if self._closed:
+            raise RuntimeError("backend is closed")
+        raise Exception(f"Unknown table in: {sql!r}")
+
+    def executemany(self, sql: str, params_list: list[tuple]) -> int:
+        return 0
+
+    def fetch_one(self, sql: str, params: tuple = ()) -> dict[str, Any] | None:
+        return None
+
+    def fetch_all(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+        raise Exception(f"Unknown table in: {sql!r}")
+
+    def execute_script(self, sql: str) -> None:
+        pass  # DDL is a no-op
+
+    def close(self) -> None:
+        self._closed = True
+
+    @property
+    def dialect(self) -> str:
+        return "postgresql"
+
+    @property
+    def is_closed(self) -> bool:
+        return self._closed
 
 
 # ---------------------------------------------------------------------------
@@ -103,22 +145,22 @@ def test_safe_name_regex_boundary():
 
 def test_feature_store_db_backend_attribute():
     """FeatureStoreDB exposes _backend and it is a DatabaseBackend."""
-    from mentat.feature_store.db import FeatureStoreDB
     from mentat.db.backend import DatabaseBackend
+    from mentat.feature_store.db import FeatureStoreDB
 
-    db = FeatureStoreDB(":memory:")
+    backend = _MockBackend()
+    db = FeatureStoreDB(backend=backend)
     assert isinstance(db._backend, DatabaseBackend)
 
 
 def test_feature_store_db_injected_backend_not_closed_on_close():
     """When a backend is injected, close() on FeatureStoreDB does not close it."""
-    from mentat.db.sqlite_backend import SqliteBackend
     from mentat.feature_store.db import FeatureStoreDB
 
-    shared = SqliteBackend(db_path=":memory:")
+    shared = _MockBackend()
     db = FeatureStoreDB(backend=shared)
     db.close()
-    # The shared backend must still be usable
+    # The shared backend must still be usable (FeatureStoreDB does not own it)
     assert not shared.is_closed
 
 
@@ -126,7 +168,8 @@ def test_feature_store_db_execute_raises_on_bad_table():
     """execute() propagates errors from the backend on unknown tables."""
     from mentat.feature_store.db import FeatureStoreDB
 
-    db = FeatureStoreDB(":memory:")
+    backend = _MockBackend()
+    db = FeatureStoreDB(backend=backend)
     with pytest.raises(Exception):
         db.execute("SELECT * FROM nonexistent_table_xyz")
 
@@ -135,6 +178,7 @@ def test_feature_store_db_execute_write_raises_on_bad_table():
     """execute_write() propagates errors from the backend on unknown tables."""
     from mentat.feature_store.db import FeatureStoreDB
 
-    db = FeatureStoreDB(":memory:")
+    backend = _MockBackend()
+    db = FeatureStoreDB(backend=backend)
     with pytest.raises(Exception):
         db.execute_write("INSERT INTO nonexistent_table_xyz VALUES (1)")

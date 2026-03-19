@@ -8,11 +8,12 @@ from mentat.api.event_bus import EventBus, EventType
 from mentat.governance.db import GovernanceDB
 from mentat.governance.event_bridge import EVENT_AUDIT_MAP, GovernanceEventBridge
 from mentat.governance.service import GovernanceService
+from tests.test_governance_db import GovernanceMockBackend
 
 
 def _make_bridge() -> tuple[GovernanceEventBridge, EventBus, GovernanceService]:
     bus = EventBus()
-    db = GovernanceDB(":memory:")
+    db = GovernanceDB(GovernanceMockBackend())
     svc = GovernanceService(db)
     bridge = GovernanceEventBridge(bus, svc)
     return bridge, bus, svc
@@ -93,7 +94,7 @@ def test_bridge_processed_count() -> None:
 def test_bridge_survives_governance_error() -> None:
     """Bridge should not crash if governance write fails."""
     bus = EventBus()
-    db = GovernanceDB(":memory:")
+    db = GovernanceDB(GovernanceMockBackend())
     svc = GovernanceService(db)
     bridge = GovernanceEventBridge(bus, svc)
     bridge.start()

@@ -454,7 +454,8 @@ helm install mentat deploy/helm/mentat/
 - [ ] Set `MENTAT_JSON_LOGS=1` for structured logging
 - [ ] Set `MENTAT_CORS_ORIGINS` to your actual frontend origins
 - [ ] Set `DRAGONFLY_URL` for Crank event bridge
-- [ ] Mount persistent volume for `models/` and SQLite databases
+- [ ] Set `DATABASE_URL` to your PostgreSQL + TimescaleDB connection string
+- [ ] Mount persistent volume for `models/`
 - [ ] Configure Prometheus scraping at `/metrics/prometheus`
 - [ ] Review scheduler intervals for your workload
 

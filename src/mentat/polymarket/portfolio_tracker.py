@@ -6,13 +6,11 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from mentat.db.backend import DatabaseBackend
 from mentat.db.schema import get_schema
-from mentat.db.sqlite_backend import SqliteBackend
 
 logger = logging.getLogger(__name__)
 
@@ -68,23 +66,11 @@ class PortfolioPerformance:
 class PortfolioTracker:
     """Tracks portfolio state over time with database persistence.
 
-    Accepts a ``DatabaseBackend`` directly (preferred) or just a path
-    (creates ``SqliteBackend`` internally).
+    Requires a ``DatabaseBackend`` instance (PostgreSQL).
     """
 
-    def __init__(
-        self,
-        db_path: str | Path = ":memory:",
-        *,
-        backend: DatabaseBackend | None = None,
-    ):
-        if backend is not None:
-            self._backend = backend
-            self._owns_backend = False
-        else:
-            self._backend = SqliteBackend(db_path)
-            self._owns_backend = True
-
+    def __init__(self, backend: DatabaseBackend) -> None:
+        self._backend = backend
         self._backend.execute_script(get_schema("portfolio_tracker", self._backend.dialect))
 
     def record_snapshot(
@@ -106,7 +92,7 @@ class PortfolioTracker:
         )
 
         self._backend.execute(
-            """INSERT INTO portfolio_snapshots
+            """INSERT INTO timeseries.portfolio_snapshots
                (snapshot_id, timestamp, weights, expected_edge,
                 n_leaders, source, rebalance_record_id)
                VALUES (%s, %s, %s, %s, %s, %s, %s)""",
@@ -121,19 +107,20 @@ class PortfolioTracker:
     def get_history(self, limit: int = 50) -> list[dict[str, Any]]:
         """Get recent portfolio snapshots."""
         rows = self._backend.fetch_all(
-            "SELECT * FROM portfolio_snapshots ORDER BY timestamp DESC LIMIT %s",
+            "SELECT * FROM timeseries.portfolio_snapshots ORDER BY timestamp DESC LIMIT %s",
             (limit,),
         )
         result = []
         for d in rows:
-            d["weights"] = json.loads(d["weights"])
+            w = d["weights"]
+            d["weights"] = json.loads(w) if isinstance(w, str) else w
             result.append(d)
         return result
 
     def get_performance(self) -> PortfolioPerformance:
         """Compute aggregated portfolio performance metrics."""
         rows = self._backend.fetch_all(
-            "SELECT * FROM portfolio_snapshots ORDER BY timestamp ASC"
+            "SELECT * FROM timeseries.portfolio_snapshots ORDER BY timestamp ASC"
         )
 
         if not rows:
@@ -155,8 +142,10 @@ class PortfolioTracker:
         # Weight stability: average absolute weight change between consecutive snapshots
         weight_changes: list[float] = []
         for i in range(1, len(rows)):
-            prev_weights = json.loads(rows[i - 1]["weights"])
-            curr_weights = json.loads(rows[i]["weights"])
+            prev_w = rows[i - 1]["weights"]
+            curr_w = rows[i]["weights"]
+            prev_weights = json.loads(prev_w) if isinstance(prev_w, str) else prev_w
+            curr_weights = json.loads(curr_w) if isinstance(curr_w, str) else curr_w
             all_keys = set(prev_weights) | set(curr_weights)
             shift = sum(
                 abs(curr_weights.get(k, 0.0) - prev_weights.get(k, 0.0))
@@ -181,14 +170,13 @@ class PortfolioTracker:
     def get_latest(self) -> dict[str, Any] | None:
         """Get the most recent snapshot."""
         row = self._backend.fetch_one(
-            "SELECT * FROM portfolio_snapshots ORDER BY timestamp DESC LIMIT 1"
+            "SELECT * FROM timeseries.portfolio_snapshots ORDER BY timestamp DESC LIMIT 1"
         )
         if row is None:
             return None
-        row["weights"] = json.loads(row["weights"])
+        w = row["weights"]
+        row["weights"] = json.loads(w) if isinstance(w, str) else w
         return row
 
     def close(self) -> None:
-        """Close database connection."""
-        if self._owns_backend:
-            self._backend.close()
+        pass  # Backend lifecycle is managed by the caller

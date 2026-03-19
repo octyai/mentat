@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import threading
 import time
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -17,6 +16,7 @@ from mentat.execution.retrain_executor import (
     ValidationThresholds,
     poll_and_execute,
 )
+from tests.test_retraining import _RetainMockBackend
 
 
 # ---------------------------------------------------------------------------
@@ -354,11 +354,11 @@ def test_executor_error_handling() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_poll_and_execute_found(tmp_path: Path) -> None:
+def test_poll_and_execute_found() -> None:
     """Create approved request in queue, poll finds and executes it."""
     from mentat.execution.retraining import RetrainingQueue, RetrainingRequest
 
-    q = RetrainingQueue(tmp_path / "retrain.db")
+    q = RetrainingQueue(_RetainMockBackend())
     req = RetrainingRequest(
         request_id="r-poll", model_id="m1", strategy_id="s1", reason="manual"
     )
@@ -380,11 +380,11 @@ def test_poll_and_execute_found(tmp_path: Path) -> None:
     q.close()
 
 
-def test_poll_and_execute_empty(tmp_path: Path) -> None:
+def test_poll_and_execute_empty() -> None:
     """No approved requests returns None."""
     from mentat.execution.retraining import RetrainingQueue, RetrainingRequest
 
-    q = RetrainingQueue(tmp_path / "retrain.db")
+    q = RetrainingQueue(_RetainMockBackend())
     # Submit but do NOT approve
     req = RetrainingRequest(
         request_id="r-pending", model_id="m1", strategy_id="s1", reason="manual"

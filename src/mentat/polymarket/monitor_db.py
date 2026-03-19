@@ -1,16 +1,14 @@
-# Monitor database: SQLite persistence for quality history, alerts, analysis metadata.
+# Monitor database: PostgreSQL persistence for quality history, alerts, analysis metadata.
 
 from __future__ import annotations
 
 import json
 import logging
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 from mentat.db.backend import DatabaseBackend
 from mentat.db.schema import get_schema
-from mentat.db.sqlite_backend import SqliteBackend
 
 logger = logging.getLogger(__name__)
 
@@ -18,47 +16,18 @@ logger = logging.getLogger(__name__)
 class MonitorDB:
     """Database persistence for leader monitoring state.
 
-    Accepts any ``DatabaseBackend`` (SQLite or PostgreSQL).  When no backend is
-    provided a ``SqliteBackend`` is created internally and owned by this
-    instance; it will be closed when :meth:`close` is called.
-
-    Constructor priority:
-    1. ``backend`` — used directly, not owned.
-    2. ``pool``    — deprecated, emits a warning, ignored in favour of a new
-                     ``SqliteBackend`` created from *db_path*.
-    3. Neither     — creates ``SqliteBackend(db_path)``.
+    Requires a ``DatabaseBackend`` instance (PostgreSQL).
     """
 
-    def __init__(
-        self,
-        db_path: str | Path = "monitor.db",
-        *,
-        backend: DatabaseBackend | None = None,
-        pool: Any | None = None,
-    ) -> None:
-        self._db_path = str(db_path)
-
-        if backend is not None:
-            self._backend: DatabaseBackend = backend
-            self._owns_backend = False
-        else:
-            if pool is not None:
-                logger.warning(
-                    "MonitorDB: 'pool' parameter is deprecated and ignored; "
-                    "pass a DatabaseBackend via 'backend' instead."
-                )
-            self._backend = SqliteBackend(db_path)
-            self._owns_backend = True
-
+    def __init__(self, backend: DatabaseBackend) -> None:
+        self._backend = backend
         self._backend.execute_script(get_schema("monitor", self._backend.dialect))
-        logger.info("monitor db initialized: %s", self._db_path)
+        logger.info("monitor db initialized (dialect=%s)", self._backend.dialect)
 
     def close(self) -> None:
-        """Close the database connection (only when backend is owned internally)."""
-        if self._owns_backend:
-            self._backend.close()
+        pass  # Backend lifecycle is managed by the caller
 
-    # ── Quality history ──
+    # -- Quality history --
 
     def record_quality(
         self,
@@ -71,7 +40,7 @@ class MonitorDB:
         """Record a quality score snapshot."""
         ts = timestamp or datetime.now(timezone.utc).isoformat()
         self._backend.execute(
-            "INSERT INTO quality_history (address, timestamp, score, grade, components_json)"
+            "INSERT INTO timeseries.quality_history (address, timestamp, score, grade, components_json)"
             " VALUES (%s, %s, %s, %s, %s)",
             (address, ts, score, grade, json.dumps(components)),
         )
@@ -84,7 +53,7 @@ class MonitorDB:
         """Get quality history for a leader, newest first."""
         rows = self._backend.fetch_all(
             "SELECT address, timestamp, score, grade, components_json"
-            " FROM quality_history"
+            " FROM timeseries.quality_history"
             " WHERE address = %s"
             " ORDER BY timestamp DESC"
             " LIMIT %s",
@@ -96,12 +65,12 @@ class MonitorDB:
                 "timestamp": row["timestamp"],
                 "score": row["score"],
                 "grade": row["grade"],
-                "components": json.loads(row["components_json"]),
+                "components": json.loads(row["components_json"]) if isinstance(row["components_json"], str) else row["components_json"],
             }
             for row in rows
         ]
 
-    # ── Alerts ──
+    # -- Alerts --
 
     def record_alert(
         self,
@@ -114,7 +83,7 @@ class MonitorDB:
         """Record an alert. Returns the alert ID."""
         ts = timestamp or datetime.now(timezone.utc).isoformat()
         row = self._backend.fetch_one(
-            "INSERT INTO alerts (address, timestamp, alert_type, severity, message)"
+            "INSERT INTO timeseries.alerts (address, timestamp, alert_type, severity, message)"
             " VALUES (%s, %s, %s, %s, %s)"
             " RETURNING id",
             (address, ts, alert_type, severity, message),
@@ -132,7 +101,7 @@ class MonitorDB:
         """Get alerts, optionally filtered by address and/or timestamp."""
         query = (
             "SELECT id, address, timestamp, alert_type, severity, message, acknowledged"
-            " FROM alerts WHERE 1=1"
+            " FROM timeseries.alerts WHERE 1=1"
         )
         params: list[Any] = []
 
@@ -163,12 +132,12 @@ class MonitorDB:
     def acknowledge_alert(self, alert_id: int) -> bool:
         """Acknowledge an alert by ID. Returns True if updated."""
         affected = self._backend.execute(
-            "UPDATE alerts SET acknowledged = 1 WHERE id = %s",
+            "UPDATE timeseries.alerts SET acknowledged = TRUE WHERE id = %s",
             (alert_id,),
         )
         return affected > 0
 
-    # ── Analysis metadata ──
+    # -- Analysis metadata --
 
     def update_analysis_meta(
         self,
@@ -181,7 +150,7 @@ class MonitorDB:
     ) -> None:
         """Upsert analysis metadata for a leader."""
         self._backend.execute(
-            "INSERT INTO analysis_meta"
+            "INSERT INTO mentat.analysis_meta"
             " (address, last_analyzed_at, primary_family, primary_confidence, mean_edge, n_trades)"
             " VALUES (%s, %s, %s, %s, %s, %s)"
             " ON CONFLICT(address) DO UPDATE SET"
@@ -197,7 +166,7 @@ class MonitorDB:
         """Get analysis metadata for a leader. Returns None if not found."""
         row = self._backend.fetch_one(
             "SELECT address, last_analyzed_at, primary_family, primary_confidence, mean_edge, n_trades"
-            " FROM analysis_meta"
+            " FROM mentat.analysis_meta"
             " WHERE address = %s",
             (address,),
         )

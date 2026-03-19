@@ -10,10 +10,9 @@ Row = dict[str, Any]
 
 @runtime_checkable
 class DatabaseBackend(Protocol):
-    """Protocol for database backends (SQLite, PostgreSQL).
+    """Protocol for database backends.
 
-    All methods use parameterized queries with %s placeholders.
-    SQLite backends translate %s to ? internally.
+    All methods use parameterized queries with %s placeholders (psycopg style).
     """
 
     def execute(self, sql: str, params: tuple = ()) -> int:
@@ -42,7 +41,7 @@ class DatabaseBackend(Protocol):
 
     @property
     def dialect(self) -> str:
-        """Return 'sqlite' or 'postgresql'."""
+        """Return 'postgresql'."""
         ...
 
     @property
