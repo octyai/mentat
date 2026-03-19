@@ -285,10 +285,12 @@ class TestResearchSchedulerJob:
             assert job["enabled"] is True
 
     def test_research_backfill_callback_noop_without_deps(self):
-        """Backfill callback should not raise even without research deps."""
+        """Backfill callback completes without making real API calls."""
+        from unittest.mock import patch
         from mentat.api.scheduler import create_default_scheduler
         scheduler = create_default_scheduler()
-        # Trigger manually — should not raise
-        result = scheduler.trigger_job("research_backfill")
+        # Mock registry to prevent real network calls to Kalshi/Polymarket
+        with patch("mentat.research.indexers.registry.INDEXER_REGISTRY", {}):
+            result = scheduler.trigger_job("research_backfill")
         assert result is not None
         assert result["last_status"] == "ok"

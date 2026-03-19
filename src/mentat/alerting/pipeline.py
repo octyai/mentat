@@ -104,7 +104,9 @@ class AlertingPipeline:
         """Check if rule has passed its cooldown period."""
         now = time.monotonic()
         with self._lock:
-            last = self._cooldowns.get(rule.rule_id, 0)
+            last = self._cooldowns.get(rule.rule_id)
+        if last is None:
+            return True  # Never dispatched, not in cooldown
         return (now - last) >= rule.cooldown_seconds
 
     def _dispatch(self, rule: AlertRule, event_type: str, payload: dict) -> None:
