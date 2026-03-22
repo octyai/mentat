@@ -121,15 +121,22 @@ def test_subscription_iter() -> None:
     t.join(timeout=2)
 
 
-def test_subscription_overflow_drops() -> None:
-    sub = EventSubscription(sub_id="s1", maxsize=2)
-    e = Event("e1", EventType.TRADE_INGESTED, "ts", "", {})
-    sub.put(e)
-    sub.put(e)
-    sub.put(e)  # should be silently dropped
-    assert sub.get(timeout=0.1) is not None
-    assert sub.get(timeout=0.1) is not None
+def test_subscription_overflow_evicts_oldest() -> None:
+    sub = EventSubscription(sub_id="s1", maxsize=2, source="test")
+    e1 = Event("e1", EventType.TRADE_INGESTED, "ts", "", {})
+    e2 = Event("e2", EventType.TRADE_INGESTED, "ts", "", {})
+    e3 = Event("e3", EventType.TRADE_INGESTED, "ts", "", {})
+    sub.put(e1)
+    sub.put(e2)
+    sub.put(e3)  # evicts e1, enqueues e3
+    got1 = sub.get(timeout=0.1)
+    got2 = sub.get(timeout=0.1)
+    assert got1 is not None and got1.event_id == "e2"
+    assert got2 is not None and got2.event_id == "e3"
     assert sub.get(timeout=0.1) is None  # nothing left
+    stats = sub.get_stats()
+    assert stats["events_dropped"] == 1
+    assert stats["source"] == "test"
 
 
 def test_subscription_close_unblocks_get() -> None:
@@ -145,6 +152,25 @@ def test_subscription_close_unblocks_get() -> None:
     assert result is None
     assert sub.closed
     t.join(timeout=2)
+
+
+def test_bus_exposes_subscriber_stats() -> None:
+    bus = EventBus()
+    sub = bus.subscribe(
+        filter_types={EventType.DRIFT_ALERT},
+        source="debug",
+        metadata={"client_host": "127.0.0.1"},
+        maxsize=1,
+    )
+    bus.publish(EventType.DRIFT_ALERT, {"n": 1})
+    bus.publish(EventType.DRIFT_ALERT, {"n": 2})
+    stats = bus.get_subscriber_stats()
+    assert len(stats) == 1
+    assert stats[0]["source"] == "debug"
+    assert stats[0]["metadata"]["client_host"] == "127.0.0.1"
+    assert stats[0]["events_enqueued"] == 2
+    assert stats[0]["events_dropped"] == 1
+    bus.unsubscribe(sub)
 
 
 # ---------------------------------------------------------------------------

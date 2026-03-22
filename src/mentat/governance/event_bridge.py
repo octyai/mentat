@@ -72,7 +72,7 @@ class GovernanceEventBridge:
     def __init__(self, bus: EventBus, governance: GovernanceService) -> None:
         self._bus = bus
         self._governance = governance
-        self._sub = bus.subscribe()
+        self._sub = bus.subscribe(source="governance")
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._processed = 0

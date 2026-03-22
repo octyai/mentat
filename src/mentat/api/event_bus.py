@@ -8,7 +8,7 @@ import threading
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Iterator
+from typing import Any, Iterator
 from uuid import uuid4
 
 from mentat.api.middleware import request_id_var
@@ -91,23 +91,76 @@ class EventSubscription:
         self,
         sub_id: str,
         filter_types: set[EventType] | None = None,
-        maxsize: int = 1000,
+        maxsize: int = 10_000,
+        source: str = "anonymous",
+        metadata: dict[str, Any] | None = None,
     ) -> None:
         self.sub_id = sub_id
         self.filter_types = filter_types
+        self.source = source
+        self.metadata = dict(metadata or {})
+        self.created_at = datetime.now(timezone.utc).isoformat()
         self._queue: queue.Queue[Event | None] = queue.Queue(maxsize=maxsize)
         self._closed = False
+        self._stats_lock = threading.Lock()
+        self._events_enqueued = 0
+        self._events_consumed = 0
+        self._events_dropped = 0
+        self._last_enqueued_at: str | None = None
+        self._last_consumed_at: str | None = None
+        self._last_dropped_at: str | None = None
+        self._closed_at: str | None = None
+
+    @staticmethod
+    def _now_iso() -> str:
+        return datetime.now(timezone.utc).isoformat()
 
     def put(self, event: Event) -> None:
-        """Enqueue event if it passes the filter. Drops on overflow."""
+        """Enqueue event if it passes the filter. Evicts oldest on overflow."""
         if self._closed:
             return
         if self.filter_types and event.event_type not in self.filter_types:
             return
         try:
             self._queue.put_nowait(event)
+            with self._stats_lock:
+                self._events_enqueued += 1
+                self._last_enqueued_at = self._now_iso()
         except queue.Full:
-            logger.warning("subscriber %s queue full, dropping event %s", self.sub_id, event.event_id)
+            # Ring-buffer: discard oldest event to make room for the newest
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                pass
+            enqueued = False
+            try:
+                self._queue.put_nowait(event)
+                enqueued = True
+            except queue.Full:
+                pass  # lost race, acceptable
+            with self._stats_lock:
+                self._events_dropped += 1
+                self._last_dropped_at = self._now_iso()
+                if enqueued:
+                    self._events_enqueued += 1
+                    self._last_enqueued_at = self._now_iso()
+            try:
+                from mentat.api.prometheus import EVENT_BUS_DROPPED
+
+                EVENT_BUS_DROPPED.labels(
+                    source=self.source,
+                    event_type=event.event_type.value,
+                ).inc()
+            except Exception:
+                pass
+            if self._events_dropped % 100 == 1:
+                logger.warning(
+                    "subscriber %s (source=%s) queue full, evicting oldest "
+                    "(total_dropped=%d)",
+                    self.sub_id,
+                    self.source,
+                    self._events_dropped,
+                )
 
     def get(self, timeout: float | None = None) -> Event | None:
         """Get next event, blocking up to *timeout* seconds. Returns None on close/timeout."""
@@ -115,6 +168,12 @@ class EventSubscription:
             item = self._queue.get(timeout=timeout)
             if item is None:
                 self._closed = True
+                with self._stats_lock:
+                    self._closed_at = self._closed_at or self._now_iso()
+            else:
+                with self._stats_lock:
+                    self._events_consumed += 1
+                    self._last_consumed_at = self._now_iso()
             return item
         except queue.Empty:
             return None
@@ -122,6 +181,8 @@ class EventSubscription:
     def close(self) -> None:
         """Signal the subscriber to stop iterating."""
         self._closed = True
+        with self._stats_lock:
+            self._closed_at = self._closed_at or self._now_iso()
         try:
             self._queue.put_nowait(None)
         except queue.Full:
@@ -130,6 +191,31 @@ class EventSubscription:
     @property
     def closed(self) -> bool:
         return self._closed
+
+    def get_stats(self) -> dict[str, Any]:
+        with self._stats_lock:
+            filter_types = (
+                sorted(event_type.value for event_type in self.filter_types)
+                if self.filter_types
+                else None
+            )
+            return {
+                "sub_id": self.sub_id,
+                "source": self.source,
+                "metadata": dict(self.metadata),
+                "created_at": self.created_at,
+                "closed": self._closed,
+                "closed_at": self._closed_at,
+                "filter_types": filter_types,
+                "queue_size": self._queue.qsize(),
+                "maxsize": self._queue.maxsize,
+                "events_enqueued": self._events_enqueued,
+                "events_consumed": self._events_consumed,
+                "events_dropped": self._events_dropped,
+                "last_enqueued_at": self._last_enqueued_at,
+                "last_consumed_at": self._last_consumed_at,
+                "last_dropped_at": self._last_dropped_at,
+            }
 
     def __iter__(self) -> Iterator[Event]:
         while not self._closed:
@@ -162,6 +248,10 @@ class EventBus:
         )
         with self._lock:
             self._history.append(event)
+            # Reap closed subscribers
+            stale = [sid for sid, s in self._subscribers.items() if s.closed]
+            for sid in stale:
+                self._subscribers.pop(sid, None)
             subs = list(self._subscribers.values())
         try:
             from mentat.api.prometheus import EVENT_BUS_PUBLISHED
@@ -183,11 +273,19 @@ class EventBus:
     def subscribe(
         self,
         filter_types: set[EventType] | None = None,
-        maxsize: int = 1000,
+        maxsize: int = 10_000,
+        source: str = "anonymous",
+        metadata: dict[str, Any] | None = None,
     ) -> EventSubscription:
         """Create a new subscription, optionally filtering by event types."""
         sub_id = str(uuid4())
-        sub = EventSubscription(sub_id=sub_id, filter_types=filter_types, maxsize=maxsize)
+        sub = EventSubscription(
+            sub_id=sub_id,
+            filter_types=filter_types,
+            maxsize=maxsize,
+            source=source,
+            metadata=metadata,
+        )
         with self._lock:
             self._subscribers[sub_id] = sub
         try:
@@ -236,6 +334,11 @@ class EventBus:
     def subscriber_count(self) -> int:
         with self._lock:
             return len(self._subscribers)
+
+    def get_subscriber_stats(self) -> list[dict[str, Any]]:
+        with self._lock:
+            subscribers = list(self._subscribers.values())
+        return [sub.get_stats() for sub in subscribers]
 
     @property
     def history_size(self) -> int:

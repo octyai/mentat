@@ -153,22 +153,33 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
     scan_sources.append("leaderboard")
     logger.info("leaderboard seeds: %d unique wallets", len(seeds))
 
-    # Holders scan
+    # Holders scan (parallelized — fetch holders for multiple markets concurrently)
     holder_wallets: set[str] = set()
     if cfg.holders_scan_enabled:
         try:
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+
             crypto_markets = api.fetch_active_crypto_markets(limit=50)
-            for market in crypto_markets:
-                condition_id = market.get("condition_id", market.get("conditionId", ""))
-                if not condition_id:
-                    continue
+            condition_ids = [
+                m.get("condition_id", m.get("conditionId", ""))
+                for m in crypto_markets
+            ]
+            condition_ids = [cid for cid in condition_ids if cid]
+
+            def _fetch_holders(cid: str) -> list:
                 try:
-                    holders = api.fetch_holders(condition_id, limit=cfg.holders_top_n)
-                    for h in holders:
+                    return api.fetch_holders(cid, limit=cfg.holders_top_n)
+                except Exception as exc:
+                    logger.debug("holders fetch failed for %s: %s", cid, exc)
+                    return []
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                futures = {pool.submit(_fetch_holders, cid): cid for cid in condition_ids}
+                for future in as_completed(futures):
+                    for h in future.result():
                         if h.wallet and h.wallet not in seeds:
                             holder_wallets.add(h.wallet)
-                except Exception as exc:
-                    logger.debug("holders fetch failed for %s: %s", condition_id, exc)
+
             scan_sources.append("holders")
             logger.info("holder scan: %d new wallets from %d markets", len(holder_wallets), len(crypto_markets))
         except Exception as exc:
@@ -181,15 +192,16 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
     for wallet in holder_wallets:
         all_wallets.append((wallet, "", 0.0))
 
-    # Pre-filter: discard seeds whose leaderboard PnL is clearly below the floor.
-    # We do NOT pre-filter on the ceiling because leaderboard PnL (display metric)
-    # differs from sum(closed_positions.realized_pnl) (our scoring metric).
-    # Holder wallets (pnl_hint=0) always pass — we don't know their PnL yet.
+    # Pre-filter: discard seeds clearly outside the target PnL window.
+    # Leaderboard PnL (display metric) is a rough proxy — we use a generous
+    # 2x ceiling multiplier because sum(closed_positions.realized_pnl) often
+    # differs from the display value. Holder wallets (pnl_hint=0) always pass.
     pre_filter_count = len(all_wallets)
+    pnl_ceiling_prefilter = cfg.pnl_max_usd * 2
     all_wallets = [
         (w, h, pnl)
         for w, h, pnl in all_wallets
-        if pnl == 0.0 or pnl >= cfg.pnl_min_usd
+        if pnl == 0.0 or (pnl >= cfg.pnl_min_usd and pnl <= pnl_ceiling_prefilter)
     ]
     logger.info(
         "pre-filter: %d → %d seeds (removed %d below $%.0f)",
@@ -206,20 +218,39 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
     all_wallets = all_wallets[: cfg.max_candidates_per_cycle]
     logger.info("total seeds to evaluate: %d", len(all_wallets))
 
-    # ── Phase 2: Profile + Score each candidate ───────────────────────
+    # ── Phase 2: Profile + Score each candidate (parallelized) ────────
 
     now_secs = int(time.time())
     scored: list[ScoredCandidate] = []
     flag_results: list[RedFlagResult] = []
 
-    for wallet, handle, _pnl_hint in all_wallets:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    # Workers are I/O-bound (HTTP), so we can use more threads than cores.
+    # 12 workers × ~4 concurrent HTTP calls each = ~48 in-flight requests,
+    # well within Polymarket's 100 req/s limit at our 10 rps rate.
+    max_workers = min(12, len(all_wallets))
+
+    def _eval_wallet(wallet: str, handle: str) -> ScoredCandidate | None:
         try:
-            candidate = _evaluate_candidate(api, cfg, wallet, handle, now_secs)
-            if candidate is not None:
-                flag_results.append(candidate.red_flags)
-                scored.append(candidate)
+            return _evaluate_candidate(api, cfg, wallet, handle, now_secs)
         except Exception as exc:
             logger.warning("candidate evaluation failed: wallet=%s err=%s", wallet[:12], exc)
+            return None
+
+    if max_workers > 0:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = {
+                pool.submit(_eval_wallet, w, h): w
+                for w, h, _ in all_wallets
+            }
+            for i, future in enumerate(as_completed(futures), 1):
+                candidate = future.result()
+                if candidate is not None:
+                    flag_results.append(candidate.red_flags)
+                    scored.append(candidate)
+                if i % 25 == 0:
+                    logger.info("evaluated %d/%d wallets (%d passing so far)", i, len(all_wallets), len(scored))
 
     # ── Phase 3: Rank and summarize ───────────────────────────────────
 

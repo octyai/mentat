@@ -143,13 +143,16 @@ class RebalancingReactor:
                 logger.warning("event bus not available; reactor not started")
                 return
 
-            self._subscription = bus.subscribe(filter_types={
-                EventType.CRANK_REGIME_CHANGED,
-                EventType.DRIFT_ALERT,
-                EventType.CRANK_WALLET_INTEL,
-                EventType.TRADE_SETTLED,
-                EventType.LEADER_DISCOVERED,
-            })
+            self._subscription = bus.subscribe(
+                filter_types={
+                    EventType.CRANK_REGIME_CHANGED,
+                    EventType.DRIFT_ALERT,
+                    EventType.CRANK_WALLET_INTEL,
+                    EventType.TRADE_SETTLED,
+                    EventType.LEADER_DISCOVERED,
+                },
+                source="rebalancing",
+            )
         except Exception:
             logger.warning("failed to subscribe to event bus")
             return

@@ -47,6 +47,12 @@ EVENT_BUS_SUBSCRIBERS = Gauge(
     "Current number of event bus subscribers",
     registry=REGISTRY,
 )
+EVENT_BUS_DROPPED = Counter(
+    "mentat_event_bus_dropped_total",
+    "Total events dropped because a subscriber queue was full",
+    ["source", "event_type"],
+    registry=REGISTRY,
+)
 
 # -- Scheduler --
 SCHEDULER_JOB_DURATION = Histogram(
@@ -177,6 +183,7 @@ __all__ = [
     "ACTIVE_SSE_CONNECTIONS",
     "EVENT_BUS_PUBLISHED",
     "EVENT_BUS_SUBSCRIBERS",
+    "EVENT_BUS_DROPPED",
     "SCHEDULER_JOB_DURATION",
     "SCHEDULER_JOB_TOTAL",
     "TRAINING_DURATION",

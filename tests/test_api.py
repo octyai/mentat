@@ -185,6 +185,33 @@ def test_ml_health_alias(client: TestClient, _mock_shared_backend: Any) -> None:
     assert "version" in r.json()
 
 
+def test_readyz_ok(client: TestClient, _mock_shared_backend: Any) -> None:
+    """GET /api/readyz returns 200 when DB is reachable."""
+    r = client.get("/api/readyz")
+    assert r.status_code == 200
+    assert r.json()["status"] == "ready"
+
+
+def test_readyz_unavailable(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """GET /api/readyz returns 503 when DB is unreachable."""
+
+    def _fail_backend():
+        raise ConnectionError("PG connection refused")
+
+    monkeypatch.setattr(api_app_module, "_get_shared_backend", _fail_backend)
+    r = client.get("/api/readyz")
+    assert r.status_code == 503
+    assert r.json()["status"] == "unavailable"
+    assert "PG connection refused" in r.json()["detail"]
+
+
+def test_livez(client: TestClient) -> None:
+    """GET /api/livez always returns 200."""
+    r = client.get("/api/livez")
+    assert r.status_code == 200
+    assert r.json()["status"] == "alive"
+
+
 def test_metrics(client: TestClient) -> None:
     """GET /api/metrics returns uptime, request counts by path/status, and optional latency percentiles."""
     client.get("/api/health")

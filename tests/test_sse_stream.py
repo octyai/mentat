@@ -193,6 +193,32 @@ def test_event_stream_increments_sse_counter():
     assert len(dec_calls) == 1
 
 
+def test_event_stream_registers_sse_subscriber_metadata():
+    """_event_stream registers SSE subscribers with source and metadata."""
+    bus = EventBus()
+    seen_stats = []
+
+    async def _run():
+        with patch("mentat.api.sse.KEEPALIVE_INTERVAL", 0.05):
+            gen = _event_stream(
+                bus,
+                None,
+                None,
+                subscriber_metadata={"client_host": "127.0.0.1", "types": "drift.alert"},
+            )
+            try:
+                async for _chunk in gen:
+                    seen_stats.extend(bus.get_subscriber_stats())
+                    break
+            finally:
+                await gen.aclose()
+
+    asyncio.run(asyncio.wait_for(_run(), timeout=5.0))
+    assert len(seen_stats) == 1
+    assert seen_stats[0]["source"] == "sse"
+    assert seen_stats[0]["metadata"]["client_host"] == "127.0.0.1"
+
+
 # ---------------------------------------------------------------------------
 # create_stream_response
 # ---------------------------------------------------------------------------

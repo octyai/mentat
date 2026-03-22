@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import importlib
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -231,6 +233,52 @@ def test_scheduler_env_intervals(monkeypatch):
     assert job_map["leader_check"]["interval_seconds"] == 42
     assert job_map["execution_check"]["interval_seconds"] == 99
     assert job_map["retention_purge"]["interval_seconds"] == 7200
+
+
+def test_execution_check_uses_postgres_safe_recent_model_query(monkeypatch):
+    """Execution drift job queries recent distinct models without invalid DISTINCT ordering."""
+    from mentat.api import scheduler as scheduler_mod
+    from mentat.execution import drift_detector, retraining
+
+    captured: dict[str, str] = {}
+    checked_models: list[str] = []
+
+    class FakeBackend:
+        def fetch_all(self, query: str):
+            captured["query"] = query
+            return [{"model_id": "m1"}, {"model_id": "m2"}]
+
+    fake_app = SimpleNamespace(
+        _get_execution_db=lambda: SimpleNamespace(_backend=FakeBackend()),
+        _get_retraining_queue=lambda: object(),
+    )
+
+    real_import_module = importlib.import_module
+
+    def fake_import_module(name: str, package: str | None = None):
+        if name == "mentat.api.app":
+            return fake_app
+        return real_import_module(name, package)
+
+    monkeypatch.setattr(scheduler_mod.importlib, "import_module", fake_import_module)
+    monkeypatch.setattr(
+        drift_detector,
+        "run_execution_monitor_check",
+        lambda model_id, db, config: checked_models.append(model_id) or [],
+    )
+    monkeypatch.setattr(retraining, "maybe_trigger_retraining", lambda **kwargs: None)
+
+    sched = scheduler_mod.create_default_scheduler()
+    result = sched.trigger_job("execution_check")
+
+    assert result is not None
+    assert result["last_status"] == "ok"
+    assert checked_models == ["m1", "m2"]
+    assert captured["query"] == (
+        "SELECT model_id FROM execution_results "
+        "GROUP BY model_id "
+        "ORDER BY MAX(timestamp_ms) DESC LIMIT 50"
+    )
 
 
 def test_scheduler_thread_safety():

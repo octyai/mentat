@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 from starlette.responses import StreamingResponse
 
@@ -46,6 +46,7 @@ async def _event_stream(
     bus: EventBus,
     filter_types: set[EventType] | None,
     since_id: str | None,
+    subscriber_metadata: dict[str, Any] | None = None,
 ) -> AsyncIterator[str]:
     """Async generator that yields SSE-formatted events."""
     # Replay history first
@@ -53,7 +54,11 @@ async def _event_stream(
         for event in bus.get_history(event_types=filter_types, since_id=since_id, limit=1000):
             yield sse_format(event)
 
-    sub = bus.subscribe(filter_types=filter_types)
+    sub = bus.subscribe(
+        filter_types=filter_types,
+        source="sse",
+        metadata=subscriber_metadata,
+    )
     try:
         from mentat.api.prometheus import ACTIVE_SSE_CONNECTIONS
         ACTIVE_SSE_CONNECTIONS.inc()
@@ -82,6 +87,7 @@ async def _event_stream(
 def create_stream_response(
     types: str | None = None,
     since_id: str | None = None,
+    subscriber_metadata: dict[str, Any] | None = None,
 ) -> StreamingResponse:
     """Create an SSE StreamingResponse for the event stream."""
     bus = get_event_bus()
@@ -89,7 +95,7 @@ def create_stream_response(
         raise RuntimeError("Event bus not initialized")
     filter_types = _parse_filter_types(types)
     return StreamingResponse(
-        _event_stream(bus, filter_types, since_id),
+        _event_stream(bus, filter_types, since_id, subscriber_metadata),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

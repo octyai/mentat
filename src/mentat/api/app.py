@@ -68,6 +68,25 @@ def _base_dir() -> Path | None:
     return Path(raw).resolve()
 
 
+def _db_error_status(exc: Exception) -> int:
+    """Return HTTP status for a database exception.
+
+    Returns 503 (Service Unavailable) for operational/transient PG errors
+    (connection lost, I/O errors, pool exhaustion) so Crank's retry logic
+    can distinguish them from application bugs (500).
+    """
+    try:
+        import psycopg
+        if isinstance(exc, psycopg.OperationalError):
+            return 503
+    except ImportError:
+        pass
+    err_str = str(exc).lower()
+    if any(s in err_str for s in ("disk i/o error", "connection", "pool", "timeout")):
+        return 503
+    return 500
+
+
 def _get_shared_backend() -> "DatabaseBackend":
     """Return the global shared PostgreSQL backend.
 
@@ -470,6 +489,37 @@ def health() -> dict[str, Any]:
         "models_dir_accessible": models_accessible,
         "checks": checks,
     }
+
+
+@app.get("/api/readyz")
+def readyz() -> Response:
+    """Readiness probe for Docker/K8s healthchecks.
+
+    Returns 200 when the database is reachable, 503 otherwise.
+    Unlike /api/health (which always returns 200 for Crank Control),
+    this endpoint reflects actual operational readiness.
+    """
+    try:
+        backend = _get_shared_backend()
+        backend.fetch_one("SELECT 1 AS ok")
+    except Exception as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "unavailable", "detail": str(exc)},
+        )
+    return JSONResponse(
+        status_code=200,
+        content={"status": "ready"},
+    )
+
+
+@app.get("/api/livez")
+def livez() -> dict[str, str]:
+    """Liveness probe — confirms the process is running.
+
+    Always returns 200. Use /api/readyz for dependency checks.
+    """
+    return {"status": "alive"}
 
 
 @app.get("/api/metrics")
@@ -2347,7 +2397,8 @@ def ingest_execution_trade(req: ExecutionTradeRequest) -> dict[str, Any]:
     try:
         db.insert_execution(result)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to insert execution: {e}")
+        status = _db_error_status(e)
+        raise HTTPException(status_code=status, detail=f"Failed to insert execution: {e}")
     return {"trade_id": req.trade_id, "status": "ingested"}
 
 
@@ -3966,6 +4017,7 @@ def exec_algos_optimal_split(
 
 @app.get("/api/events/stream")
 async def events_stream(
+    request: Request,
     types: str | None = Query(None, description="Comma-separated event types to filter"),
     since_id: str | None = Query(None, description="Replay events after this event ID"),
 ) -> StreamingResponse:
@@ -3974,7 +4026,18 @@ async def events_stream(
     if get_event_bus() is None:
         raise HTTPException(status_code=503, detail="Event bus not initialized")
     from mentat.api.sse import create_stream_response
-    return create_stream_response(types=types, since_id=since_id)
+    subscriber_metadata = {
+        "client_host": request.client.host if request.client else None,
+        "user_agent": request.headers.get("user-agent", ""),
+        "types": types,
+        "since_id": since_id,
+        "path": request.url.path,
+    }
+    return create_stream_response(
+        types=types,
+        since_id=since_id,
+        subscriber_metadata=subscriber_metadata,
+    )
 
 
 @app.get("/api/events/history")
@@ -3991,6 +4054,21 @@ def events_history(
     filter_types = _parse_filter_types(types)
     events = bus.get_history(event_types=filter_types, limit=limit)
     return {"events": [e.to_dict() for e in events]}
+
+
+@app.get("/api/events/subscribers")
+def events_subscribers() -> dict[str, Any]:
+    """Debug snapshot of current event bus subscribers and queue health."""
+    from mentat.api.event_bus import get_event_bus
+
+    bus = get_event_bus()
+    if bus is None:
+        raise HTTPException(status_code=503, detail="Event bus not initialized")
+    subscribers = bus.get_subscriber_stats()
+    return {
+        "subscriber_count": len(subscribers),
+        "subscribers": subscribers,
+    }
 
 
 @app.get("/api/events/types")
