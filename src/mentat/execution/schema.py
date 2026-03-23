@@ -39,6 +39,9 @@ class ExecutionResult:
     # Prediction context
     model_predicted_score: float | None = None
     signal_ts_ms: int | None = None
+    # Attribution context
+    leader_address: str = ""  # Leader wallet address (for copy-trading attribution)
+    regime_label: str | None = None  # Volatility regime at trade time
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -59,6 +62,8 @@ class ExecutionResult:
             "realized_pnl": self.realized_pnl,
             "model_predicted_score": self.model_predicted_score,
             "signal_ts_ms": self.signal_ts_ms,
+            "leader_address": self.leader_address,
+            "regime_label": self.regime_label,
         }
 
     @classmethod
@@ -81,6 +86,8 @@ class ExecutionResult:
             realized_pnl=data.get("realized_pnl"),
             model_predicted_score=data.get("model_predicted_score"),
             signal_ts_ms=data.get("signal_ts_ms"),
+            leader_address=data.get("leader_address", ""),
+            regime_label=data.get("regime_label"),
         )
 
 

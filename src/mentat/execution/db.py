@@ -49,8 +49,9 @@ class ExecutionDB:
             """INSERT INTO timeseries.execution_results
                (trade_id, strategy_id, model_id, venue, side, price, size, fee,
                 timestamp_ms, market_id, slippage_bps, latency_ms, settled,
-                settlement_price, realized_pnl, model_predicted_score, signal_ts_ms)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                settlement_price, realized_pnl, model_predicted_score, signal_ts_ms,
+                leader_address, regime_label)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                ON CONFLICT (trade_id, timestamp_ms) DO UPDATE SET
                 strategy_id = EXCLUDED.strategy_id,
                 model_id = EXCLUDED.model_id,
@@ -66,13 +67,16 @@ class ExecutionDB:
                 settlement_price = EXCLUDED.settlement_price,
                 realized_pnl = EXCLUDED.realized_pnl,
                 model_predicted_score = EXCLUDED.model_predicted_score,
-                signal_ts_ms = EXCLUDED.signal_ts_ms""",
+                signal_ts_ms = EXCLUDED.signal_ts_ms,
+                leader_address = EXCLUDED.leader_address,
+                regime_label = EXCLUDED.regime_label""",
             (result.trade_id, result.strategy_id, result.model_id, result.venue,
              result.side, result.price, result.size, result.fee,
              result.timestamp_ms, result.market_id, result.slippage_bps,
              result.latency_ms, result.settled,
              result.settlement_price, result.realized_pnl,
-             result.model_predicted_score, result.signal_ts_ms),
+             result.model_predicted_score, result.signal_ts_ms,
+             result.leader_address, result.regime_label),
         )
         logger.debug("inserted execution trade_id=%s", result.trade_id)
         _try_emit("trade.ingested", {"trade_id": result.trade_id, "model_id": result.model_id, "side": result.side})

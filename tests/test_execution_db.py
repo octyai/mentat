@@ -40,7 +40,8 @@ class _ExecMockBackend:
             if "execution_results" in s and s.startswith("insert"):
                 (trade_id, strategy_id, model_id, venue, side, price, size, fee,
                  timestamp_ms, market_id, slippage_bps, latency_ms, settled,
-                 settlement_price, realized_pnl, model_predicted_score, signal_ts_ms) = params
+                 settlement_price, realized_pnl, model_predicted_score, signal_ts_ms,
+                 leader_address, regime_label) = params
                 self._executions[trade_id] = {
                     "trade_id": trade_id, "strategy_id": strategy_id, "model_id": model_id,
                     "venue": venue, "side": side, "price": float(price), "size": float(size),
@@ -51,6 +52,8 @@ class _ExecMockBackend:
                     "realized_pnl": float(realized_pnl) if realized_pnl is not None else None,
                     "model_predicted_score": model_predicted_score,
                     "signal_ts_ms": signal_ts_ms,
+                    "leader_address": leader_address or "",
+                    "regime_label": regime_label,
                 }
                 return 1
 

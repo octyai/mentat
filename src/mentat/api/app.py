@@ -1490,8 +1490,30 @@ def polymarket_analyze(req: PolymarketAnalyzeRequest) -> dict[str, Any]:
             except Exception:
                 pass
 
+            # Enrich with attribution data if available
+            attribution_alpha = None
+            execution_win_rate = None
+            try:
+                exec_db = _get_execution_db()
+                attrs = exec_db.list_attributions(leader_address=req.leader_address, limit=50)
+                if attrs:
+                    # Normalize mean leader_alpha to 0-100 scale.
+                    # leader_alpha is raw PnL-denominated; assume typical range -10 to +10,
+                    # map to 0-100 via: 50 + mean_alpha * 5
+                    mean_alpha = sum(float(a.get("leader_alpha", 0)) for a in attrs) / len(attrs)
+                    attribution_alpha = max(0.0, min(100.0, 50.0 + mean_alpha * 5))
+                    # Derive win rate from attribution realized_pnl (positive = win)
+                    wins = sum(1 for a in attrs if float(a.get("realized_pnl", 0)) > 0)
+                    execution_win_rate = wins / len(attrs)
+            except Exception:
+                pass
+
             engine = _get_reputation_engine()
-            rep = engine.update(req.leader_address, quality_score, regime=regime)
+            rep = engine.update(
+                req.leader_address, quality_score, regime=regime,
+                attribution_alpha=attribution_alpha,
+                execution_win_rate=execution_win_rate,
+            )
 
             try:
                 rep_db = _get_reputation_db()
@@ -1818,7 +1840,20 @@ def polymarket_leader_reputation(address: str) -> dict[str, Any]:
             status_code=404,
             detail=f"No reputation tracked for leader {address}. Run POST /api/polymarket/analyze first.",
         )
-    return rep.to_dict()
+    result = rep.to_dict()
+
+    # Staleness warning: flag scores not updated within 48 hours
+    try:
+        from datetime import datetime, timezone
+        last = datetime.fromisoformat(rep.last_updated)
+        age_hours = (datetime.now(timezone.utc) - last).total_seconds() / 3600
+        if age_hours > 48:
+            result["stale"] = True
+            result["stale_hours"] = round(age_hours, 1)
+    except Exception:
+        pass
+
+    return result
 
 
 @app.get("/api/polymarket/leaders/reputation")
@@ -1829,11 +1864,23 @@ def polymarket_list_reputations(
     engine = _get_reputation_engine()
     all_reps = engine.list_all()
 
+    from datetime import datetime, timezone as _tz
+    _now_utc = datetime.now(_tz.utc)
+
     results = []
     for rep in all_reps:
         d = rep.to_dict()
         # Omit full history in list view for performance
         d.pop("history", None)
+        # Staleness warning: flag scores not updated within 48 hours
+        try:
+            last = datetime.fromisoformat(rep.last_updated)
+            age_hours = (_now_utc - last).total_seconds() / 3600
+            if age_hours > 48:
+                d["stale"] = True
+                d["stale_hours"] = round(age_hours, 1)
+        except Exception:
+            pass
         results.append(d)
 
     if sort_by == "trend_slope":
@@ -1869,8 +1916,30 @@ def polymarket_update_reputation(address: str) -> dict[str, Any]:
     except Exception:
         pass
 
+    # Enrich with attribution data if available
+    attribution_alpha = None
+    execution_win_rate = None
+    try:
+        exec_db = _get_execution_db()
+        attrs = exec_db.list_attributions(leader_address=address, limit=50)
+        if attrs:
+            # Normalize mean leader_alpha to 0-100 scale.
+            # leader_alpha is raw PnL-denominated; assume typical range -10 to +10,
+            # map to 0-100 via: 50 + mean_alpha * 5
+            mean_alpha = sum(float(a.get("leader_alpha", 0)) for a in attrs) / len(attrs)
+            attribution_alpha = max(0.0, min(100.0, 50.0 + mean_alpha * 5))
+            # Derive win rate from attribution realized_pnl (positive = win)
+            wins = sum(1 for a in attrs if float(a.get("realized_pnl", 0)) > 0)
+            execution_win_rate = wins / len(attrs)
+    except Exception:
+        pass
+
     engine = _get_reputation_engine()
-    rep = engine.update(address, quality_score, regime=regime)
+    rep = engine.update(
+        address, quality_score, regime=regime,
+        attribution_alpha=attribution_alpha,
+        execution_win_rate=execution_win_rate,
+    )
 
     # Persist
     try:
@@ -2409,6 +2478,22 @@ def settle_execution_trade(trade_id: str, req: SettleRequest) -> dict[str, Any]:
     updated = db.settle_execution(trade_id, req.settlement_price, req.realized_pnl)
     if not updated:
         raise HTTPException(status_code=404, detail=f"Trade not found: {trade_id}")
+
+    # Auto-compute attribution
+    try:
+        trade = db.get_execution(trade_id)
+        if trade is not None:
+            regime_at_trade = trade.get("regime_label")
+            from mentat.execution.attribution import compute_trade_attribution
+            attribution = compute_trade_attribution(
+                trade,
+                leader_address=trade.get("leader_address", trade.get("strategy_id", "")),
+                regime_at_trade=regime_at_trade,
+            )
+            db.insert_attribution(attribution)
+    except Exception:
+        logger.warning("auto-attribution failed for trade %s", trade_id)
+
     return {"trade_id": trade_id, "status": "settled", "realized_pnl": req.realized_pnl}
 
 
@@ -2558,11 +2643,19 @@ def get_leader_attribution(
         )
 
     # Filter by window
-    import time
-    cutoff_ms = int((time.time() - window_days * 86400) * 1000)
-    attributions = []
-    for r in rows:
-        attributions.append(TradeAttribution.from_dict(r))
+    cutoff_iso = datetime.fromtimestamp(
+        time.time() - window_days * 86400, tz=timezone.utc
+    ).isoformat()
+    attributions = [
+        TradeAttribution.from_dict(r) for r in rows
+        if r.get("attribution_ts", "") >= cutoff_iso
+    ]
+
+    if not attributions:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No attributions found for leader {address} in last {window_days} days",
+        )
 
     leader_attr = compute_leader_attribution(attributions, address)
     return leader_attr.to_dict()
@@ -2698,7 +2791,15 @@ def _get_discovery_pipeline() -> Any:
     """Lazy-init discovery pipeline singleton."""
     if not hasattr(_get_discovery_pipeline, "_instance"):
         from mentat.polymarket.discovery import DiscoveryPipeline
-        _get_discovery_pipeline._instance = DiscoveryPipeline()  # type: ignore[attr-defined]
+        db = None
+        try:
+            from mentat.polymarket.discovery_db import DiscoveryDB
+            shared = _get_shared_backend()
+            db = DiscoveryDB(shared)
+            _ensure_shared_backend_shutdown()
+        except Exception:
+            logger.warning("discovery DB unavailable, using in-memory only")
+        _get_discovery_pipeline._instance = DiscoveryPipeline(db=db)  # type: ignore[attr-defined]
     return _get_discovery_pipeline._instance
 
 

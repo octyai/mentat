@@ -15,25 +15,27 @@ from mentat.db.backend import DatabaseBackend
 
 EXECUTION_SCHEMA = """\
 -- execution_results is a hypertable (time-series)
--- Financial columns use NUMERIC(18,8) to avoid IEEE 754 rounding errors.
+-- Financial columns use NUMERIC(18,9) to avoid IEEE 754 rounding errors.
 CREATE TABLE IF NOT EXISTS timeseries.execution_results (
     trade_id TEXT NOT NULL,
     strategy_id TEXT NOT NULL,
     model_id TEXT NOT NULL,
     venue TEXT NOT NULL,
     side TEXT NOT NULL,
-    price NUMERIC(18,8) NOT NULL,
-    size NUMERIC(18,8) NOT NULL,
-    fee NUMERIC(18,8) NOT NULL,
+    price NUMERIC(18,9) NOT NULL,
+    size NUMERIC(18,9) NOT NULL,
+    fee NUMERIC(18,9) NOT NULL,
     timestamp_ms BIGINT NOT NULL,
     market_id TEXT DEFAULT '',
-    slippage_bps NUMERIC(18,8) DEFAULT 0,
+    slippage_bps NUMERIC(18,9) DEFAULT 0,
     latency_ms DOUBLE PRECISION DEFAULT 0,
     settled BOOLEAN DEFAULT FALSE,
-    settlement_price NUMERIC(18,8),
-    realized_pnl NUMERIC(18,8),
+    settlement_price NUMERIC(18,9),
+    realized_pnl NUMERIC(18,9),
     model_predicted_score DOUBLE PRECISION,
     signal_ts_ms BIGINT,
+    leader_address TEXT NOT NULL DEFAULT '',
+    regime_label TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     PRIMARY KEY (trade_id, timestamp_ms)
 );
@@ -50,7 +52,7 @@ CREATE TABLE IF NOT EXISTS timeseries.prediction_records (
     predicted_score DOUBLE PRECISION NOT NULL,
     predicted_direction TEXT NOT NULL,
     actual_direction TEXT,
-    actual_pnl NUMERIC(18,8),
+    actual_pnl NUMERIC(18,9),
     correct BOOLEAN,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     PRIMARY KEY (prediction_id, created_at)
@@ -66,7 +68,7 @@ CREATE TABLE IF NOT EXISTS timeseries.model_snapshots (
     snapshot_at TIMESTAMPTZ NOT NULL,
     n_trades INTEGER DEFAULT 0,
     n_settled INTEGER DEFAULT 0,
-    total_pnl NUMERIC(18,8) DEFAULT 0,
+    total_pnl NUMERIC(18,9) DEFAULT 0,
     win_rate DOUBLE PRECISION DEFAULT 0,
     avg_latency_ms DOUBLE PRECISION DEFAULT 0,
     prediction_accuracy DOUBLE PRECISION DEFAULT 0,
@@ -81,12 +83,12 @@ CREATE TABLE IF NOT EXISTS timeseries.trade_attributions (
     trade_id TEXT NOT NULL,
     leader_address TEXT NOT NULL,
     venue TEXT NOT NULL,
-    realized_pnl NUMERIC(18,8) NOT NULL,
-    leader_alpha NUMERIC(18,8) NOT NULL,
-    timing_slippage NUMERIC(18,8) NOT NULL,
-    fee_drag NUMERIC(18,8) NOT NULL,
-    regime_mismatch NUMERIC(18,8) NOT NULL,
-    correlation_cost NUMERIC(18,8) NOT NULL,
+    realized_pnl NUMERIC(18,9) NOT NULL,
+    leader_alpha NUMERIC(18,9) NOT NULL,
+    timing_slippage NUMERIC(18,9) NOT NULL,
+    fee_drag NUMERIC(18,9) NOT NULL,
+    regime_mismatch NUMERIC(18,9) NOT NULL,
+    correlation_cost NUMERIC(18,9) NOT NULL,
     regime_at_trade TEXT,
     regime_at_training TEXT,
     attribution_ts TIMESTAMPTZ NOT NULL,
@@ -215,7 +217,7 @@ CREATE TABLE IF NOT EXISTS mentat.analysis_meta (
     last_analyzed_at TIMESTAMPTZ NOT NULL,
     primary_family TEXT,
     primary_confidence DOUBLE PRECISION,
-    mean_edge NUMERIC(18,8),
+    mean_edge NUMERIC(18,9),
     n_trades INTEGER
 );
 """
@@ -555,6 +557,50 @@ SELECT add_retention_policy('timeseries.reputation_history',
 
 
 # ---------------------------------------------------------------------------
+# Discovery tables
+# ---------------------------------------------------------------------------
+
+DISCOVERY_SCHEMA = """\
+CREATE SCHEMA IF NOT EXISTS mentat;
+CREATE SCHEMA IF NOT EXISTS timeseries;
+
+-- Discovered leaders audit trail
+CREATE TABLE IF NOT EXISTS mentat.discovered_leaders (
+    discovery_id TEXT PRIMARY KEY,
+    leader_address TEXT NOT NULL,
+    venue TEXT NOT NULL,
+    quality_score DOUBLE PRECISION NOT NULL,
+    win_rate DOUBLE PRECISION,
+    n_trades INTEGER,
+    total_pnl NUMERIC(18,9),
+    avg_trade_size NUMERIC(18,9),
+    crawler_source TEXT NOT NULL DEFAULT 'polymarket_leaderboard',
+    discovered_at_ms BIGINT NOT NULL,
+    discovery_confidence DOUBLE PRECISION,
+    reputation_initialized BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(leader_address, venue)
+);
+CREATE INDEX IF NOT EXISTS idx_discovered_venue ON mentat.discovered_leaders(venue);
+CREATE INDEX IF NOT EXISTS idx_discovered_ts ON mentat.discovered_leaders(discovered_at_ms DESC);
+
+-- Discovery run log
+CREATE TABLE IF NOT EXISTS timeseries.discovery_run_log (
+    run_id TEXT NOT NULL,
+    run_at TIMESTAMPTZ NOT NULL,
+    duration_ms DOUBLE PRECISION NOT NULL,
+    venues_scanned JSONB NOT NULL DEFAULT '[]',
+    candidates_found INTEGER NOT NULL DEFAULT 0,
+    new_leaders_count INTEGER NOT NULL DEFAULT 0,
+    errors_json JSONB,
+    PRIMARY KEY (run_id, run_at)
+);
+
+SELECT create_hypertable('timeseries.discovery_run_log', 'run_at', if_not_exists => TRUE);
+"""
+
+
+# ---------------------------------------------------------------------------
 # Schema initialization helpers
 # ---------------------------------------------------------------------------
 
@@ -568,6 +614,7 @@ _SCHEMAS: dict[str, str] = {
     "retraining": RETRAINING_SCHEMA,
     "portfolio_tracker": PORTFOLIO_TRACKER_SCHEMA,
     "rebalancing": REBALANCING_SCHEMA,
+    "discovery": DISCOVERY_SCHEMA,
     "continuous_aggregates": CONTINUOUS_AGGREGATES,
     "compression_retention": COMPRESSION_RETENTION,
 }

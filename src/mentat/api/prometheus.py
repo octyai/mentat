@@ -141,6 +141,11 @@ DISCOVERY_CANDIDATES = Counter(
     "Total leader candidates discovered",
     registry=REGISTRY,
 )
+DISCOVERY_NEW_LEADERS = Counter(
+    "mentat_discovery_new_leaders_total",
+    "Total new leaders discovered and registered",
+    registry=REGISTRY,
+)
 
 # -- Reputation --
 LEADER_REPUTATION_SCORE = Gauge(
@@ -197,6 +202,7 @@ __all__ = [
     "REBALANCE_TOTAL",
     "REBALANCE_COOLDOWN_SKIPPED",
     "DISCOVERY_CANDIDATES",
+    "DISCOVERY_NEW_LEADERS",
     "LEADER_REPUTATION_SCORE",
     "RESEARCH_ANALYSIS_DURATION",
     "RESEARCH_ANALYSIS_TOTAL",
