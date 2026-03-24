@@ -552,3 +552,37 @@ class TestGetAndList:
         engine.update("0x1", quality_score=80.0)
         engine.update("0x2", quality_score=60.0)
         assert len(engine.list_all()) == 2
+
+
+# ---------------------------------------------------------------------------
+# Staleness and attribution blending
+# ---------------------------------------------------------------------------
+
+
+class TestStalenessWarning:
+    def test_fresh_reputation_not_stale(self):
+        """A reputation just created should have an age well under 1 hour."""
+        engine = ReputationEngine()
+        rep = engine.update("0x1", quality_score=75.0)
+        from datetime import datetime, timezone
+        last = datetime.fromisoformat(rep.last_updated)
+        age_hours = (datetime.now(timezone.utc) - last).total_seconds() / 3600
+        assert age_hours < 1
+
+    def test_observation_blending_in_update(self):
+        """Verify attribution data flows through to EWMA when provided."""
+        engine = ReputationEngine()
+
+        # First update with quality only — initialises reputation to 80.0
+        rep1 = engine.update("0x1", quality_score=80.0)
+        assert rep1.reputation_score == 80.0
+
+        # Second update with attribution + execution data.
+        # Blended observation = 0.50*80 + 0.30*60 + 0.20*(0.7*100)
+        #                     = 40 + 18 + 14 = 72
+        # EWMA (alpha_transition=0.10): 0.10*72 + 0.90*80 = 7.2 + 72.0 = 79.2
+        rep2 = engine.update(
+            "0x1", quality_score=80.0,
+            attribution_alpha=60.0, execution_win_rate=0.7,
+        )
+        assert rep2.reputation_score == 79.2

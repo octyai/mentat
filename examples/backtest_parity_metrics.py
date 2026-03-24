@@ -44,8 +44,8 @@ def main() -> int:
     parser.add_argument("--sell-threshold", type=float, default=0.0)
     parser.add_argument("--latency-snapshots", type=int, default=0)
     parser.add_argument("--starting-equity", type=float, default=100_000.0)
-    parser.add_argument("--slippage-bps", type=float, default=0.0)
-    parser.add_argument("--taker-fee-bps", type=float, default=10.0)
+    parser.add_argument("--slippage-ticks", type=float, default=0.0)
+    parser.add_argument("--taker-fee-rate", type=float, default=0.02)
     parser.add_argument("--size", type=float, default=1.0)
     args = parser.parse_args()
 
@@ -70,8 +70,8 @@ def main() -> int:
             sell_threshold=args.sell_threshold,
             latency_snapshots=args.latency_snapshots,
             starting_equity=args.starting_equity,
-            slippage_bps=args.slippage_bps,
-            taker_fee_bps=args.taker_fee_bps,
+            slippage_ticks=args.slippage_ticks,
+            taker_fee_rate=args.taker_fee_rate,
             size=args.size,
         )
     except Exception as e:

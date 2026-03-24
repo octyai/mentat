@@ -49,6 +49,56 @@ class TestDataclassSerialization:
         assert ta.trade_id == "t2"
         assert ta.realized_pnl == -5.0
 
+    def test_trade_attribution_roundtrip_with_regime_fields(self):
+        """from_dict → to_dict roundtrip preserves regime_at_trade and regime_at_training."""
+        original = {
+            "trade_id": "t_roundtrip",
+            "leader_address": "0xabc",
+            "venue": "polymarket",
+            "realized_pnl": 7.5,
+            "leader_alpha": 6.0,
+            "timing_slippage": -0.3,
+            "fee_drag": -0.2,
+            "regime_mismatch": 0.0,
+            "correlation_cost": 2.0,
+            "attribution_ts": "2026-03-15T12:00:00+00:00",
+            "regime_at_trade": "crisis",
+            "regime_at_training": "calm",
+        }
+        ta = TradeAttribution.from_dict(original)
+        assert ta.regime_at_trade == "crisis"
+        assert ta.regime_at_training == "calm"
+
+        roundtripped = ta.to_dict()
+        assert roundtripped["trade_id"] == original["trade_id"]
+        assert roundtripped["leader_address"] == original["leader_address"]
+        assert roundtripped["realized_pnl"] == original["realized_pnl"]
+        assert roundtripped["regime_at_trade"] == "crisis"
+        assert roundtripped["regime_at_training"] == "calm"
+        assert roundtripped["attribution_ts"] == original["attribution_ts"]
+
+    def test_trade_attribution_roundtrip_defaults(self):
+        """from_dict → to_dict roundtrip with optional fields absent uses safe defaults."""
+        minimal = {
+            "trade_id": "t_minimal",
+            "leader_address": "",
+            "venue": "kalshi",
+            "realized_pnl": 0.0,
+            "leader_alpha": 0.0,
+            "timing_slippage": 0.0,
+            "fee_drag": 0.0,
+            "regime_mismatch": 0.0,
+            "correlation_cost": 0.0,
+            "attribution_ts": "2026-03-15T00:00:00+00:00",
+        }
+        ta = TradeAttribution.from_dict(minimal)
+        assert ta.regime_at_trade is None
+        assert ta.regime_at_training is None
+
+        roundtripped = ta.to_dict()
+        assert roundtripped["regime_at_trade"] is None
+        assert roundtripped["regime_at_training"] is None
+
     def test_leader_attribution_to_dict(self):
         la = LeaderAttribution(
             leader_address="0x1", window_start_ms=0, window_end_ms=1000,

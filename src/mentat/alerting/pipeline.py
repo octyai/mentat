@@ -67,7 +67,7 @@ class AlertingPipeline:
                 self._running = False
                 return
 
-            sub = bus.subscribe()
+            sub = bus.subscribe(source="alerting")
             try:
                 while not self._stop_event.is_set():
                     event = sub.get(timeout=1.0)

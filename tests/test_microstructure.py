@@ -94,17 +94,17 @@ def test_slippage_prediction():
         coefficients={
             "intercept": 1.0,
             "log_size": 0.5,
-            "spread_bps": 0.3,
+            "spread_ticks": 0.3,
             "inv_depth": 100.0,
             "volatility": 50.0,
         },
         r_squared=0.8,
-        mae_bps=2.0,
+        mae_ticks=2.0,
         n_observations=100,
     )
 
-    pred = predict_slippage(model, order_size=500, spread_bps=5.0, depth=5000, volatility=0.02)
-    assert pred.predicted_slippage_bps > 0
+    pred = predict_slippage(model, order_size=500, spread_ticks=5.0, depth=5000, volatility=0.02)
+    assert pred.predicted_slippage_ticks > 0
     assert pred.confidence_interval[0] < pred.confidence_interval[1]
     assert pred.risk_level in ("low", "medium", "high")
 
@@ -130,7 +130,7 @@ def test_liquidity_score_high():
     from mentat.microstructure.liquidity import compute_liquidity_score
 
     result = compute_liquidity_score(
-        spread_bps=1.0,
+        spread_ticks=1.0,
         bid_depth_5=15000,
         ask_depth_5=14000,
     )
@@ -143,7 +143,7 @@ def test_liquidity_score_low():
     from mentat.microstructure.liquidity import compute_liquidity_score
 
     result = compute_liquidity_score(
-        spread_bps=25.0,
+        spread_ticks=25.0,
         bid_depth_5=100,
         ask_depth_5=50,
     )
@@ -155,8 +155,8 @@ def test_liquidity_score_balanced():
     """Test imbalance component rewards balance."""
     from mentat.microstructure.liquidity import compute_liquidity_score
 
-    balanced = compute_liquidity_score(spread_bps=5.0, bid_depth_5=5000, ask_depth_5=5000)
-    imbalanced = compute_liquidity_score(spread_bps=5.0, bid_depth_5=9000, ask_depth_5=1000)
+    balanced = compute_liquidity_score(spread_ticks=5.0, bid_depth_5=5000, ask_depth_5=5000)
+    imbalanced = compute_liquidity_score(spread_ticks=5.0, bid_depth_5=9000, ask_depth_5=1000)
     assert balanced.imbalance_component > imbalanced.imbalance_component
 
 
@@ -207,7 +207,7 @@ def test_liquidity_score_api():
     client = TestClient(app)
     resp = client.post(
         "/api/microstructure/liquidity-score",
-        json={"spread_bps": 5.0, "bid_depth_5": 5000, "ask_depth_5": 5000},
+        json={"spread_ticks": 5.0, "bid_depth_5": 5000, "ask_depth_5": 5000},
     )
     assert resp.status_code == 200
     data = resp.json()
@@ -225,13 +225,13 @@ def test_slippage_predict_api():
         "/api/microstructure/slippage-predict",
         json={
             "order_size": 500,
-            "spread_bps": 5.0,
+            "spread_ticks": 5.0,
             "depth": 5000,
             "volatility": 0.02,
             "model_coefficients": {
                 "intercept": 1.0,
                 "log_size": 0.5,
-                "spread_bps": 0.3,
+                "spread_ticks": 0.3,
                 "inv_depth": 100.0,
                 "volatility": 50.0,
             },
@@ -239,7 +239,7 @@ def test_slippage_predict_api():
     )
     assert resp.status_code == 200
     data = resp.json()
-    assert "predicted_slippage_bps" in data
+    assert "predicted_slippage_ticks" in data
     assert "risk_level" in data
 
 
@@ -263,17 +263,17 @@ def test_slippage_calibrate_api():
         "/api/microstructure/slippage-calibrate",
         json={
             "order_sizes": sizes.tolist(),
-            "spreads_bps": spreads.tolist(),
+            "spreads_ticks": spreads.tolist(),
             "depths": depths.tolist(),
             "volatilities": vols.tolist(),
-            "actual_slippage_bps": slippage.tolist(),
+            "actual_slippage_ticks": slippage.tolist(),
         },
     )
     assert resp.status_code == 200
     data = resp.json()
     assert "coefficients" in data
     assert "r_squared" in data
-    assert "mae_bps" in data
+    assert "mae_ticks" in data
     assert "n_observations" in data
     assert "feature_names" in data
 
@@ -288,10 +288,10 @@ def test_slippage_calibrate_insufficient():
         "/api/microstructure/slippage-calibrate",
         json={
             "order_sizes": [1.0] * 5,
-            "spreads_bps": [1.0] * 5,
+            "spreads_ticks": [1.0] * 5,
             "depths": [1.0] * 5,
             "volatilities": [1.0] * 5,
-            "actual_slippage_bps": [1.0] * 5,
+            "actual_slippage_ticks": [1.0] * 5,
         },
     )
     assert resp.status_code == 422
@@ -307,10 +307,10 @@ def test_slippage_calibrate_length_mismatch():
         "/api/microstructure/slippage-calibrate",
         json={
             "order_sizes": [1.0] * 25,
-            "spreads_bps": [1.0] * 25,
+            "spreads_ticks": [1.0] * 25,
             "depths": [1.0] * 25,
             "volatilities": [1.0] * 25,
-            "actual_slippage_bps": [1.0] * 20,
+            "actual_slippage_ticks": [1.0] * 20,
         },
     )
     assert resp.status_code == 400

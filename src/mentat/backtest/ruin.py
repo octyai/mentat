@@ -325,7 +325,7 @@ def build_ruin_bundle(
         block_length: Block bootstrap block length.
         ruin_threshold: Equity fraction below which = ruin (default 0.5 = 50% loss).
         fractions: Position fractions to sweep.
-        scenarios: Optional list of scenario dicts with keys: name, trade_pnls (or slippage_bps modifications).
+        scenarios: Optional list of scenario dicts with keys: name, trade_pnls (or slippage_ticks modifications).
         name: Bundle name.
         artifacts_index_path: Path to artifacts index.
         seed: Random seed.

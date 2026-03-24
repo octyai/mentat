@@ -147,6 +147,20 @@ def test_events_history_empty() -> None:
     reset_event_bus()
 
 
+def test_events_subscribers_endpoint() -> None:
+    app, bus = _get_app()
+    sub = bus.subscribe(source="test_suite", metadata={"client_host": "127.0.0.1"})
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.get("/api/events/subscribers")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["subscriber_count"] == 1
+    assert data["subscribers"][0]["source"] == "test_suite"
+    assert data["subscribers"][0]["metadata"]["client_host"] == "127.0.0.1"
+    bus.unsubscribe(sub)
+    reset_event_bus()
+
+
 # ---------------------------------------------------------------------------
 # SSE stream — unit test approach (test the generator directly)
 # ---------------------------------------------------------------------------

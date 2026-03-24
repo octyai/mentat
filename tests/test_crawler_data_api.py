@@ -225,3 +225,84 @@ def test_none_values_coercion():
     e = LeaderboardEntry.from_api(raw)
     assert e.pnl == 0.0
     assert e.vol == 0.0
+
+
+# ── fetch_active_crypto_markets flattening ────────────────────────────
+
+
+def test_fetch_active_crypto_markets_flattens_events():
+    """Gamma /events returns events with nested markets[]; we flatten."""
+    from unittest.mock import patch, MagicMock
+    from mentat.polymarket.data_api import PolymarketDataApi
+
+    gamma_response = [
+        {
+            "id": "1",
+            "title": "Bitcoin event",
+            "markets": [
+                {"id": "m1", "conditionId": "0xaaa"},
+                {"id": "m2", "conditionId": "0xbbb"},
+            ],
+        },
+        {
+            "id": "2",
+            "title": "Ethereum event",
+            "markets": [
+                {"id": "m3", "conditionId": "0xccc"},
+            ],
+        },
+    ]
+
+    api = PolymarketDataApi.__new__(PolymarketDataApi)
+    api._gamma_url = "https://gamma-api.polymarket.com"
+    api._min_interval = 0
+    api._timeout = 5.0
+    api._last_request_time = 0.0
+
+    with patch.object(api, "_get", return_value=gamma_response):
+        markets = api.fetch_active_crypto_markets(limit=10)
+
+    assert len(markets) == 3
+    assert markets[0]["conditionId"] == "0xaaa"
+    assert markets[1]["conditionId"] == "0xbbb"
+    assert markets[2]["conditionId"] == "0xccc"
+
+
+def test_fetch_active_crypto_markets_no_markets_key():
+    """Events without a markets key are skipped."""
+    from unittest.mock import patch
+    from mentat.polymarket.data_api import PolymarketDataApi
+
+    gamma_response = [
+        {"id": "1", "title": "No markets"},
+        {"id": "2", "title": "Has markets", "markets": [{"conditionId": "0xddd"}]},
+    ]
+
+    api = PolymarketDataApi.__new__(PolymarketDataApi)
+    api._gamma_url = "https://gamma-api.polymarket.com"
+    api._min_interval = 0
+    api._timeout = 5.0
+    api._last_request_time = 0.0
+
+    with patch.object(api, "_get", return_value=gamma_response):
+        markets = api.fetch_active_crypto_markets(limit=10)
+
+    assert len(markets) == 1
+    assert markets[0]["conditionId"] == "0xddd"
+
+
+def test_fetch_active_crypto_markets_empty_response():
+    """Non-list response returns empty."""
+    from unittest.mock import patch
+    from mentat.polymarket.data_api import PolymarketDataApi
+
+    api = PolymarketDataApi.__new__(PolymarketDataApi)
+    api._gamma_url = "https://gamma-api.polymarket.com"
+    api._min_interval = 0
+    api._timeout = 5.0
+    api._last_request_time = 0.0
+
+    with patch.object(api, "_get", return_value={}):
+        markets = api.fetch_active_crypto_markets(limit=10)
+
+    assert markets == []

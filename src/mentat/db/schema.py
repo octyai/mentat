@@ -15,25 +15,27 @@ from mentat.db.backend import DatabaseBackend
 
 EXECUTION_SCHEMA = """\
 -- execution_results is a hypertable (time-series)
--- Financial columns use NUMERIC(18,8) to avoid IEEE 754 rounding errors.
+-- Financial columns use NUMERIC(18,9) to avoid IEEE 754 rounding errors.
 CREATE TABLE IF NOT EXISTS timeseries.execution_results (
     trade_id TEXT NOT NULL,
     strategy_id TEXT NOT NULL,
     model_id TEXT NOT NULL,
     venue TEXT NOT NULL,
     side TEXT NOT NULL,
-    price NUMERIC(18,8) NOT NULL,
-    size NUMERIC(18,8) NOT NULL,
-    fee NUMERIC(18,8) NOT NULL,
+    price NUMERIC(18,9) NOT NULL,
+    size NUMERIC(18,9) NOT NULL,
+    fee NUMERIC(18,9) NOT NULL,
     timestamp_ms BIGINT NOT NULL,
     market_id TEXT DEFAULT '',
-    slippage_bps NUMERIC(18,8) DEFAULT 0,
+    slippage_ticks NUMERIC(18,9) DEFAULT 0,
     latency_ms DOUBLE PRECISION DEFAULT 0,
     settled BOOLEAN DEFAULT FALSE,
-    settlement_price NUMERIC(18,8),
-    realized_pnl NUMERIC(18,8),
+    settlement_price NUMERIC(18,9),
+    realized_pnl NUMERIC(18,9),
     model_predicted_score DOUBLE PRECISION,
     signal_ts_ms BIGINT,
+    leader_address TEXT NOT NULL DEFAULT '',
+    regime_label TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     PRIMARY KEY (trade_id, timestamp_ms)
 );
@@ -50,7 +52,7 @@ CREATE TABLE IF NOT EXISTS timeseries.prediction_records (
     predicted_score DOUBLE PRECISION NOT NULL,
     predicted_direction TEXT NOT NULL,
     actual_direction TEXT,
-    actual_pnl NUMERIC(18,8),
+    actual_pnl NUMERIC(18,9),
     correct BOOLEAN,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     PRIMARY KEY (prediction_id, created_at)
@@ -66,7 +68,7 @@ CREATE TABLE IF NOT EXISTS timeseries.model_snapshots (
     snapshot_at TIMESTAMPTZ NOT NULL,
     n_trades INTEGER DEFAULT 0,
     n_settled INTEGER DEFAULT 0,
-    total_pnl NUMERIC(18,8) DEFAULT 0,
+    total_pnl NUMERIC(18,9) DEFAULT 0,
     win_rate DOUBLE PRECISION DEFAULT 0,
     avg_latency_ms DOUBLE PRECISION DEFAULT 0,
     prediction_accuracy DOUBLE PRECISION DEFAULT 0,
@@ -81,12 +83,12 @@ CREATE TABLE IF NOT EXISTS timeseries.trade_attributions (
     trade_id TEXT NOT NULL,
     leader_address TEXT NOT NULL,
     venue TEXT NOT NULL,
-    realized_pnl NUMERIC(18,8) NOT NULL,
-    leader_alpha NUMERIC(18,8) NOT NULL,
-    timing_slippage NUMERIC(18,8) NOT NULL,
-    fee_drag NUMERIC(18,8) NOT NULL,
-    regime_mismatch NUMERIC(18,8) NOT NULL,
-    correlation_cost NUMERIC(18,8) NOT NULL,
+    realized_pnl NUMERIC(18,9) NOT NULL,
+    leader_alpha NUMERIC(18,9) NOT NULL,
+    timing_slippage NUMERIC(18,9) NOT NULL,
+    fee_drag NUMERIC(18,9) NOT NULL,
+    regime_mismatch NUMERIC(18,9) NOT NULL,
+    correlation_cost NUMERIC(18,9) NOT NULL,
     regime_at_trade TEXT,
     regime_at_training TEXT,
     attribution_ts TIMESTAMPTZ NOT NULL,
@@ -215,7 +217,7 @@ CREATE TABLE IF NOT EXISTS mentat.analysis_meta (
     last_analyzed_at TIMESTAMPTZ NOT NULL,
     primary_family TEXT,
     primary_confidence DOUBLE PRECISION,
-    mean_edge NUMERIC(18,8),
+    mean_edge NUMERIC(18,9),
     n_trades INTEGER
 );
 """
@@ -555,6 +557,121 @@ SELECT add_retention_policy('timeseries.reputation_history',
 
 
 # ---------------------------------------------------------------------------
+# Discovery tables
+# ---------------------------------------------------------------------------
+
+DISCOVERY_SCHEMA = """\
+CREATE SCHEMA IF NOT EXISTS mentat;
+CREATE SCHEMA IF NOT EXISTS timeseries;
+
+-- Discovered leaders audit trail
+CREATE TABLE IF NOT EXISTS mentat.discovered_leaders (
+    discovery_id TEXT PRIMARY KEY,
+    leader_address TEXT NOT NULL,
+    venue TEXT NOT NULL,
+    quality_score DOUBLE PRECISION NOT NULL,
+    win_rate DOUBLE PRECISION,
+    n_trades INTEGER,
+    total_pnl NUMERIC(18,9),
+    avg_trade_size NUMERIC(18,9),
+    crawler_source TEXT NOT NULL DEFAULT 'polymarket_leaderboard',
+    discovered_at_ms BIGINT NOT NULL,
+    discovery_confidence DOUBLE PRECISION,
+    reputation_initialized BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(leader_address, venue)
+);
+CREATE INDEX IF NOT EXISTS idx_discovered_venue ON mentat.discovered_leaders(venue);
+CREATE INDEX IF NOT EXISTS idx_discovered_ts ON mentat.discovered_leaders(discovered_at_ms DESC);
+
+-- Discovery run log
+CREATE TABLE IF NOT EXISTS timeseries.discovery_run_log (
+    run_id TEXT NOT NULL,
+    run_at TIMESTAMPTZ NOT NULL,
+    duration_ms DOUBLE PRECISION NOT NULL,
+    venues_scanned JSONB NOT NULL DEFAULT '[]',
+    candidates_found INTEGER NOT NULL DEFAULT 0,
+    new_leaders_count INTEGER NOT NULL DEFAULT 0,
+    errors_json JSONB,
+    PRIMARY KEY (run_id, run_at)
+);
+
+SELECT create_hypertable('timeseries.discovery_run_log', 'run_at', if_not_exists => TRUE);
+"""
+
+
+# ---------------------------------------------------------------------------
+# Migration tracker tables
+# ---------------------------------------------------------------------------
+
+MIGRATION_TRACKER_SCHEMA = """\
+CREATE SCHEMA IF NOT EXISTS mentat;
+CREATE SCHEMA IF NOT EXISTS timeseries;
+
+-- Leader aliases: links addresses believed to belong to the same trader.
+-- Source = known leader, destination = suspected new account.
+CREATE TABLE IF NOT EXISTS mentat.leader_aliases (
+    alias_id TEXT PRIMARY KEY,
+    source_address TEXT NOT NULL,
+    destination_address TEXT NOT NULL,
+    relation TEXT NOT NULL,           -- migrated | sister | possible | funding_source
+    confidence DOUBLE PRECISION NOT NULL,
+    total_transferred_usd DOUBLE PRECISION NOT NULL,
+    transfer_count INTEGER NOT NULL,
+    asset_types JSONB NOT NULL DEFAULT '[]',  -- ["usdc_e", "conditional_token", ...]
+    first_transfer_ts BIGINT NOT NULL DEFAULT 0,
+    last_transfer_ts BIGINT NOT NULL DEFAULT 0,
+    is_polymarket_proxy BOOLEAN,
+    destination_has_trades BOOLEAN,
+    hop_depth INTEGER NOT NULL DEFAULT 1,
+    intermediaries JSONB NOT NULL DEFAULT '[]',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(source_address, destination_address)
+);
+CREATE INDEX IF NOT EXISTS idx_alias_source ON mentat.leader_aliases(source_address);
+CREATE INDEX IF NOT EXISTS idx_alias_dest ON mentat.leader_aliases(destination_address);
+CREATE INDEX IF NOT EXISTS idx_alias_confidence ON mentat.leader_aliases(confidence DESC);
+
+-- Fund transfer log: on-chain transfers from tracked leader wallets.
+-- Covers USDC.e (ERC20), native USDC, conditional tokens (ERC1155), and bridge ops.
+CREATE TABLE IF NOT EXISTS timeseries.fund_transfer_log (
+    transfer_id TEXT NOT NULL,
+    tx_hash TEXT NOT NULL,
+    block_number BIGINT NOT NULL,
+    transfer_ts TIMESTAMPTZ NOT NULL,
+    from_address TEXT NOT NULL,
+    to_address TEXT NOT NULL,
+    asset_type TEXT NOT NULL,         -- usdc_e | native_usdc | conditional_token | pol | bridge_withdrawal
+    token_address TEXT NOT NULL,
+    amount_raw TEXT NOT NULL,         -- raw token units (TEXT to avoid int overflow)
+    amount_usd DOUBLE PRECISION NOT NULL,
+    token_id BIGINT,                  -- ERC1155 token ID (null for ERC20)
+    fee_amount_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+    PRIMARY KEY (transfer_id, transfer_ts)
+);
+SELECT create_hypertable('timeseries.fund_transfer_log', 'transfer_ts', if_not_exists => TRUE);
+CREATE INDEX IF NOT EXISTS idx_xfer_from ON timeseries.fund_transfer_log(from_address, transfer_ts DESC);
+CREATE INDEX IF NOT EXISTS idx_xfer_to ON timeseries.fund_transfer_log(to_address, transfer_ts DESC);
+CREATE INDEX IF NOT EXISTS idx_xfer_tx ON timeseries.fund_transfer_log(tx_hash);
+
+-- Migration scan log: audit trail for migration detection runs.
+CREATE TABLE IF NOT EXISTS timeseries.migration_scan_log (
+    scan_id TEXT NOT NULL,
+    leader_address TEXT NOT NULL,
+    scan_ts TIMESTAMPTZ NOT NULL,
+    duration_secs DOUBLE PRECISION NOT NULL,
+    transfers_found INTEGER NOT NULL DEFAULT 0,
+    candidates_found INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    PRIMARY KEY (scan_id, scan_ts)
+);
+SELECT create_hypertable('timeseries.migration_scan_log', 'scan_ts', if_not_exists => TRUE);
+CREATE INDEX IF NOT EXISTS idx_mscan_leader ON timeseries.migration_scan_log(leader_address, scan_ts DESC);
+"""
+
+
+# ---------------------------------------------------------------------------
 # Schema initialization helpers
 # ---------------------------------------------------------------------------
 
@@ -568,6 +685,8 @@ _SCHEMAS: dict[str, str] = {
     "retraining": RETRAINING_SCHEMA,
     "portfolio_tracker": PORTFOLIO_TRACKER_SCHEMA,
     "rebalancing": REBALANCING_SCHEMA,
+    "discovery": DISCOVERY_SCHEMA,
+    "migration_tracker": MIGRATION_TRACKER_SCHEMA,
     "continuous_aggregates": CONTINUOUS_AGGREGATES,
     "compression_retention": COMPRESSION_RETENTION,
 }

@@ -274,7 +274,9 @@ def create_default_scheduler() -> MentatScheduler:
             config = MonitorConfig()
             # Get distinct model_ids from recent executions
             rows = db._backend.fetch_all(
-                "SELECT DISTINCT model_id FROM execution_results ORDER BY timestamp_ms DESC LIMIT 50"
+                "SELECT model_id FROM execution_results "
+                "GROUP BY model_id "
+                "ORDER BY MAX(timestamp_ms) DESC LIMIT 50"
             )
             model_ids = [r["model_id"] for r in rows]
             for mid in model_ids:
@@ -390,6 +392,43 @@ def create_default_scheduler() -> MentatScheduler:
 
     scheduler.add_job(
         "discovery_scan", "Leader Discovery Scan", _run_discovery_scan, discovery_interval
+    )
+
+    # Migration scan job — scan active leaders for fund migrations / alias detection
+    migration_interval = _env_int("MENTAT_SCHED_MIGRATION_SCAN_SECONDS", 7200)
+
+    def _run_migration_scan() -> None:
+        """Scan monitored leaders for wallet migrations and fleet patterns."""
+        try:
+            _app = importlib.import_module("mentat.api.app")
+            tracker = _app._get_migration_tracker()
+
+            # Gather active leader addresses from the discovery pipeline
+            pipeline = _app._get_discovery_pipeline()
+            candidates = pipeline.candidates
+            if not candidates:
+                logger.debug("migration scan: no discovered leaders to scan")
+                return
+
+            leaders = [
+                {"address": c.address, "portfolio_usd": None}
+                for c in candidates
+            ]
+            results = tracker.scan_all_leaders(leaders, max_workers=2)
+            total_aliases = sum(len(r.candidates) for r in results)
+            logger.info(
+                "migration scan completed: %d leaders scanned, %d aliases found",
+                len(results), total_aliases,
+            )
+        except Exception as e:
+            logger.warning("migration scan failed: %s", e)
+
+    scheduler.add_job(
+        "migration_scan",
+        "Leader Migration Scan",
+        _run_migration_scan,
+        migration_interval,
+        enabled=os.environ.get("MENTAT_MIGRATION_SCAN_ENABLED", "0") == "1",
     )
 
     # Research data backfill job

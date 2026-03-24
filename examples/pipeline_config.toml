@@ -35,8 +35,8 @@ random_state = 42
 buy_threshold = 0.0
 sell_threshold = 0.0
 backtest_size = 1.0
-taker_fee_bps = 10.0
-# slippage_bps = 0.0
+taker_fee_rate = 0.02
+# slippage_ticks = 0.0
 # starting_equity = 100_000.0
 # latency_snapshots = 0  # Fill N snapshots after signal (0 = same bar; Crank parity)
 

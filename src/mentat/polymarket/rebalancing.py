@@ -41,6 +41,16 @@ class RebalanceConfig:
     min_weight_shift: float = 0.05
     """Minimum aggregate weight shift to trigger actual rebalance."""
 
+    dedup_window_seconds: float = 60.0
+    """Minimum seconds before the same trigger type can fire again."""
+
+    trigger_thresholds: dict[str, float] = field(default_factory=lambda: {
+        "settled_trade_pnl_ticks": 1.0,
+        "new_leader_min_confidence": 0.75,
+        "drift_alert_quality_delta": 0.10,
+    })
+    """Per-trigger filtering thresholds."""
+
 
 @dataclass
 class RebalanceRecord:
@@ -84,6 +94,7 @@ class RebalancingReactor:
         self.config = config or RebalanceConfig()
         self._lock = threading.Lock()
         self._last_rebalance_time: float = 0.0
+        self._last_trigger_times: dict[str, float] = {}
         self._subscription = None
         self._running = False
         self._thread: threading.Thread | None = None
@@ -107,12 +118,31 @@ class RebalancingReactor:
                 "last_rebalance_time": self._last_rebalance_time,
             }
 
-    def get_history(self, limit: int = 50) -> list[dict[str, Any]]:
-        """Get recent rebalance history."""
-        rows = self._backend.fetch_all(
-            "SELECT * FROM timeseries.rebalance_history ORDER BY timestamp DESC LIMIT %s",
-            (limit,),
-        )
+    def get_history(
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        trigger_type: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Get recent rebalance history.
+
+        Args:
+            limit: Maximum rows to return (1–500).
+            offset: Row offset for pagination.
+            trigger_type: Optional trigger name to filter by.
+        """
+        if trigger_type:
+            rows = self._backend.fetch_all(
+                "SELECT * FROM timeseries.rebalance_history"
+                " WHERE trigger = %s ORDER BY timestamp DESC LIMIT %s OFFSET %s",
+                (trigger_type, limit, offset),
+            )
+        else:
+            rows = self._backend.fetch_all(
+                "SELECT * FROM timeseries.rebalance_history"
+                " ORDER BY timestamp DESC LIMIT %s OFFSET %s",
+                (limit, offset),
+            )
         result = []
         for d in rows:
             ow = d["old_weights"]
@@ -143,13 +173,16 @@ class RebalancingReactor:
                 logger.warning("event bus not available; reactor not started")
                 return
 
-            self._subscription = bus.subscribe(filter_types={
-                EventType.CRANK_REGIME_CHANGED,
-                EventType.DRIFT_ALERT,
-                EventType.CRANK_WALLET_INTEL,
-                EventType.TRADE_SETTLED,
-                EventType.LEADER_DISCOVERED,
-            })
+            self._subscription = bus.subscribe(
+                filter_types={
+                    EventType.CRANK_REGIME_CHANGED,
+                    EventType.DRIFT_ALERT,
+                    EventType.CRANK_WALLET_INTEL,
+                    EventType.TRADE_SETTLED,
+                    EventType.LEADER_DISCOVERED,
+                },
+                source="rebalancing",
+            )
         except Exception:
             logger.warning("failed to subscribe to event bus")
             return
@@ -199,6 +232,52 @@ class RebalancingReactor:
         }
 
         trigger = trigger_map.get(event.event_type, "unknown")
+
+        # --- Deduplication: skip if same trigger fired within dedup_window_seconds ---
+        now_mono = time.monotonic()
+        with self._lock:
+            last_time = self._last_trigger_times.get(trigger, 0.0)
+            if now_mono - last_time < self.config.dedup_window_seconds and last_time > 0:
+                logger.debug(
+                    "rebalance trigger deduplicated: trigger=%s elapsed=%.1f < %.1f",
+                    trigger, now_mono - last_time, self.config.dedup_window_seconds,
+                )
+                return
+            self._last_trigger_times[trigger] = now_mono
+
+        # --- Threshold filtering ---
+        data = getattr(event, "data", {}) or {}
+        thresholds = self.config.trigger_thresholds
+
+        if event.event_type == EventType.TRADE_SETTLED:
+            pnl_ticks = abs(data.get("pnl_ticks", 0))
+            threshold = thresholds.get("settled_trade_pnl_ticks", 1.0)
+            if pnl_ticks < threshold:
+                logger.debug(
+                    "rebalance trigger filtered (low pnl): pnl_ticks=%.2f < %.2f",
+                    pnl_ticks, threshold,
+                )
+                return
+        elif event.event_type == EventType.LEADER_DISCOVERED:
+            confidence = data.get("confidence", 0)
+            threshold = thresholds.get("new_leader_min_confidence", 0.75)
+            if confidence < threshold:
+                logger.debug(
+                    "rebalance trigger filtered (low confidence): confidence=%.3f < %.3f",
+                    confidence, threshold,
+                )
+                return
+        elif event.event_type == EventType.DRIFT_ALERT:
+            quality_delta = abs(data.get("quality_delta", 0))
+            threshold = thresholds.get("drift_alert_quality_delta", 0.10)
+            if quality_delta < threshold:
+                logger.debug(
+                    "rebalance trigger filtered (low quality_delta): delta=%.3f < %.3f",
+                    quality_delta, threshold,
+                )
+                return
+        # CRANK_REGIME_CHANGED and CRANK_WALLET_INTEL always pass
+
         self._evaluate_rebalance(trigger, event.event_id)
 
     def _evaluate_rebalance(self, trigger: str, event_id: str) -> None:
@@ -227,14 +306,12 @@ class RebalancingReactor:
                 )
                 return
 
-        # Get current portfolio
+        # Get current portfolio and compute new weights — timed for the histogram.
+        _t0 = time.monotonic()
         old_weights = self._get_current_weights()
-
-        # Compute new portfolio
         new_weights = self._compute_new_weights()
-
-        # Calculate aggregate shift
         weight_shift = self._compute_weight_shift(old_weights, new_weights)
+        _duration_ms = (time.monotonic() - _t0) * 1000.0
 
         # Determine if execution threshold is met
         should_execute = (
@@ -277,10 +354,25 @@ class RebalancingReactor:
 
         # Prometheus
         try:
-            from mentat.api.prometheus import REBALANCE_TOTAL
+            from mentat.api.prometheus import (
+                REBALANCE_DURATION_MS,
+                REBALANCE_TOTAL,
+                REBALANCE_WEIGHT_DELTA_AVG,
+            )
             REBALANCE_TOTAL.labels(trigger=trigger).inc()
+            REBALANCE_DURATION_MS.observe(_duration_ms)
+            all_keys = set(old_weights) | set(new_weights)
+            avg_delta = weight_shift / max(len(all_keys), 1)
+            REBALANCE_WEIGHT_DELTA_AVG.set(avg_delta)
         except Exception:
             pass
+
+        # Propagate to _PORTFOLIO_CURRENT so Crank's polling sees updated weights
+        if should_execute and new_weights:
+            try:
+                self._update_portfolio_current(new_weights, record.record_id)
+            except Exception:
+                logger.debug("failed to update _PORTFOLIO_CURRENT", exc_info=True)
 
         # Emit events
         try:
@@ -349,6 +441,68 @@ class RebalancingReactor:
         except Exception:
             logger.debug("failed to compute new weights", exc_info=True)
             return {}
+
+    @staticmethod
+    def _update_portfolio_current(
+        new_weights: dict[str, float],
+        rebalance_record_id: str,
+    ) -> None:
+        """Push rebalanced weights into _PORTFOLIO_CURRENT so Crank sees them.
+
+        Crank polls GET /api/polymarket/portfolio/current every ~300s.
+        Without this, the reactor computes new weights but never propagates
+        them to the endpoint Crank actually reads.
+
+        Also injects an ``allocations`` array matching Crank's expected
+        deserialization schema (LeaderAllocationEntry per leader).
+        """
+        import sys
+        mod = sys.modules.get("mentat.api.app")
+        if mod is None:
+            return
+
+        current = getattr(mod, "_PORTFOLIO_CURRENT", None)
+        if current is None:
+            # No prior optimization — build a minimal allocation response
+            current = {}
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        # Merge new weights into the existing portfolio state
+        updated = dict(current)
+        updated["weights"] = new_weights
+        updated["_optimized_at"] = now_iso
+        updated["_rebalanced_by"] = rebalance_record_id
+        updated["rebalance_needed"] = False
+
+        # Build Crank-compatible ``allocations`` array
+        excluded = updated.get("excluded", [])
+        allocations = []
+        for addr, weight in new_weights.items():
+            allocations.append({
+                "address": addr,
+                "weight": weight,
+                "expected_edge": None,
+                "excluded": addr in excluded,
+            })
+        # Include explicitly excluded leaders with weight 0
+        for addr in excluded:
+            if addr not in new_weights:
+                allocations.append({
+                    "address": addr,
+                    "weight": 0.0,
+                    "expected_edge": None,
+                    "excluded": True,
+                })
+        updated["allocations"] = allocations
+        updated["total_leaders"] = len(new_weights)
+        updated["generated_at"] = now_iso
+
+        mod._PORTFOLIO_CURRENT = updated  # type: ignore[attr-defined]
+        logger.info(
+            "updated _PORTFOLIO_CURRENT: %d leaders, rebalance_id=%s",
+            len(new_weights), rebalance_record_id,
+        )
 
     @staticmethod
     def _compute_weight_shift(

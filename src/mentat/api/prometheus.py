@@ -47,6 +47,12 @@ EVENT_BUS_SUBSCRIBERS = Gauge(
     "Current number of event bus subscribers",
     registry=REGISTRY,
 )
+EVENT_BUS_DROPPED = Counter(
+    "mentat_event_bus_dropped_total",
+    "Total events dropped because a subscriber queue was full",
+    ["source", "event_type"],
+    registry=REGISTRY,
+)
 
 # -- Scheduler --
 SCHEDULER_JOB_DURATION = Histogram(
@@ -130,9 +136,24 @@ REBALANCE_COOLDOWN_SKIPPED = Counter(
     "Rebalance requests skipped due to cooldown",
     registry=REGISTRY,
 )
+REBALANCE_DURATION_MS = Histogram(
+    "mentat_rebalance_duration_ms",
+    "Rebalance optimization duration in milliseconds",
+    registry=REGISTRY,
+)
+REBALANCE_WEIGHT_DELTA_AVG = Gauge(
+    "mentat_rebalance_weight_delta_avg",
+    "Average absolute weight delta from last rebalance",
+    registry=REGISTRY,
+)
 DISCOVERY_CANDIDATES = Counter(
     "mentat_discovery_candidates_total",
     "Total leader candidates discovered",
+    registry=REGISTRY,
+)
+DISCOVERY_NEW_LEADERS = Counter(
+    "mentat_discovery_new_leaders_total",
+    "Total new leaders discovered and registered",
     registry=REGISTRY,
 )
 
@@ -177,6 +198,7 @@ __all__ = [
     "ACTIVE_SSE_CONNECTIONS",
     "EVENT_BUS_PUBLISHED",
     "EVENT_BUS_SUBSCRIBERS",
+    "EVENT_BUS_DROPPED",
     "SCHEDULER_JOB_DURATION",
     "SCHEDULER_JOB_TOTAL",
     "TRAINING_DURATION",
@@ -189,7 +211,10 @@ __all__ = [
     "ATTRIBUTION_COMPUTED",
     "REBALANCE_TOTAL",
     "REBALANCE_COOLDOWN_SKIPPED",
+    "REBALANCE_DURATION_MS",
+    "REBALANCE_WEIGHT_DELTA_AVG",
     "DISCOVERY_CANDIDATES",
+    "DISCOVERY_NEW_LEADERS",
     "LEADER_REPUTATION_SCORE",
     "RESEARCH_ANALYSIS_DURATION",
     "RESEARCH_ANALYSIS_TOTAL",

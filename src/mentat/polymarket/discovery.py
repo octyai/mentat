@@ -79,13 +79,25 @@ class DiscoveryPipeline:
     - Prometheus: tracks candidates_total counter
     """
 
-    def __init__(self, min_quality: float = 40.0, max_candidates: int = 200):
+    def __init__(self, min_quality: float = 40.0, max_candidates: int = 200, db: Any = None):
         self._lock = threading.Lock()
         self._status = DiscoveryStatus()
         self._candidates: list[DiscoveryCandidate] = []
         self._known_addresses: set[str] = set()
         self.min_quality = min_quality
         self.max_candidates = max_candidates
+        self._db = db
+        # Bootstrap known addresses from DB to survive restarts
+        if db is not None:
+            try:
+                for row in db.list_candidates(limit=10000):
+                    self._known_addresses.add(row["leader_address"])
+                logger.info(
+                    "discovery pipeline loaded %d known addresses from DB",
+                    len(self._known_addresses),
+                )
+            except Exception:
+                logger.warning("failed to load known addresses from discovery DB", exc_info=True)
 
     @property
     def status(self) -> DiscoveryStatus:
@@ -162,8 +174,42 @@ class DiscoveryPipeline:
                     scan_source=result.scan_source,
                 )
 
+            # Persist candidates to DB
+            if self._db is not None:
+                import time as _time
+                now_ms = int(_time.time() * 1000)
+                for c in new_candidates:
+                    try:
+                        self._db.upsert_candidate(
+                            leader_address=c.address,
+                            venue=c.venue,
+                            quality_score=c.quality_score,
+                            win_rate=c.win_rate,
+                            n_trades=c.n_trades,
+                            total_pnl=c.pnl_usd,
+                            crawler_source="polymarket_leaderboard",
+                            discovered_at_ms=now_ms,
+                            reputation_initialized=c.recommendation in ("strong_copy", "copy"),
+                        )
+                    except Exception as exc:
+                        logger.warning("failed to persist candidate %s: %s", c.address, exc)
+
             # Emit events and init reputation for new candidates
             self._process_new_candidates(newly_discovered)
+
+            # Record run in DB
+            if self._db is not None:
+                import uuid as _uuid
+                try:
+                    self._db.record_run(
+                        run_id=f"run-{_uuid.uuid4().hex[:12]}",
+                        duration_ms=elapsed * 1000,
+                        venues_scanned=["polymarket"],
+                        candidates_found=result.total_evaluated,
+                        new_leaders_count=len(newly_discovered),
+                    )
+                except Exception as exc:
+                    logger.warning("failed to record discovery run: %s", exc)
 
             # Publish results to Dragonfly
             try:
@@ -227,3 +273,11 @@ class DiscoveryPipeline:
                     )
                 except Exception:
                     pass
+
+        # Prometheus: count newly discovered leaders
+        if candidates:
+            try:
+                from mentat.api.prometheus import DISCOVERY_NEW_LEADERS
+                DISCOVERY_NEW_LEADERS.inc(len(candidates))
+            except Exception:
+                pass

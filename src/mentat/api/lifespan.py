@@ -10,6 +10,8 @@ from typing import Any, AsyncGenerator
 
 from fastapi import FastAPI
 
+from mentat.db.factory import get_backend
+
 logger = logging.getLogger(__name__)
 
 # Registry of resources to close on shutdown
@@ -19,6 +21,40 @@ _shutdown_callbacks: list[Any] = []
 def register_shutdown(callback: Any) -> None:
     """Register a callable to be invoked on shutdown (close/flush)."""
     _shutdown_callbacks.append(callback)
+
+
+def _wait_for_database(max_retries: int = 10, base_delay: float = 1.0) -> bool:
+    """Wait for PostgreSQL to become reachable with exponential backoff.
+
+    Returns True if the database is reachable, False if all retries exhausted.
+    """
+    import time as _time
+
+    url = os.environ.get("DATABASE_URL", "")
+    if not url:
+        logger.warning("DATABASE_URL not set — skipping DB readiness check")
+        return False
+
+    for attempt in range(1, max_retries + 1):
+        try:
+            backend = get_backend()
+            backend.fetch_one("SELECT 1 AS ok")
+            logger.info("database ready (attempt %d/%d)", attempt, max_retries)
+            return True
+        except Exception as exc:
+            delay = min(base_delay * (2 ** (attempt - 1)), 30.0)
+            logger.warning(
+                "database not ready (attempt %d/%d): %s — retrying in %.1fs",
+                attempt, max_retries, exc, delay,
+            )
+            if attempt < max_retries:
+                _time.sleep(delay)
+
+    logger.error(
+        "database not reachable after %d attempts — starting in degraded mode",
+        max_retries,
+    )
+    return False
 
 
 @asynccontextmanager
@@ -42,6 +78,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         signal.signal(signal.SIGTERM, _signal_handler)
     except (OSError, ValueError):
         pass  # Not main thread or unsupported
+
+    # Wait for PostgreSQL with exponential backoff before initializing stores.
+    # This prevents crashes when Mentat starts before TimescaleDB is ready.
+    db_ready = _wait_for_database()
+
+    # Run pending migrations
+    if db_ready:
+        try:
+            from mentat.migrations.runner import get_all_runners
+            backend = get_backend()
+            runners = get_all_runners()
+            for name, runner in runners.items():
+                results = runner.run(backend)
+                for r in results:
+                    logger.info("migration %s: %s", name, r)
+        except Exception as e:
+            logger.error("migration runner failed: %s", e)
 
     # Initialize in-process event bus (required for SSE and all subsystem publishers)
     from mentat.api.event_bus import init_event_bus, reset_event_bus

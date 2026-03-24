@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from datetime import datetime, timezone
 
 import pytest
 
@@ -148,3 +149,50 @@ class TestGetPortfolioAttribution:
         data = resp.json()
         assert data["n_leaders"] == 2
         assert data["n_trades"] == 3
+
+
+class TestAutoAttributionOnSettle:
+    def test_settle_triggers_attribution(self, client, db):
+        from mentat.execution.schema import ExecutionResult
+        db.insert_execution(ExecutionResult(
+            trade_id="auto1", strategy_id="s1", model_id="m1",
+            venue="polymarket", side="buy", price=0.55, size=100,
+            fee=1.0, timestamp_ms=1700000000000,
+            leader_address="0xleader1",
+        ))
+        # Settle
+        resp = client.patch(
+            "/api/execution/trades/auto1/settle",
+            json={"settlement_price": 0.60, "realized_pnl": 4.0},
+        )
+        assert resp.status_code == 200
+
+        # Attribution should now exist
+        attr = db.get_attribution("auto1")
+        assert attr is not None
+        assert attr["leader_address"] == "0xleader1"
+        total = (
+            attr["leader_alpha"] + attr["timing_slippage"] + attr["fee_drag"]
+            + attr["regime_mismatch"] + attr["correlation_cost"]
+        )
+        assert abs(total - 4.0) < 1e-6
+
+
+class TestLeaderAttributionWindow:
+    def test_window_filters_old(self, client, db):
+        from mentat.execution.attribution import TradeAttribution
+
+        # Insert a recent attribution
+        db.insert_attribution(TradeAttribution(
+            trade_id="recent1", leader_address="0xwindow",
+            venue="polymarket", realized_pnl=2.0,
+            leader_alpha=1.5, timing_slippage=-0.2,
+            fee_drag=-0.1, regime_mismatch=0.0,
+            correlation_cost=0.8,
+            attribution_ts=datetime.now(timezone.utc).isoformat(),
+        ))
+
+        resp = client.get("/api/execution/attribution/leader/0xwindow?window_days=7")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["n_trades"] == 1

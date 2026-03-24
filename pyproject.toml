@@ -26,6 +26,7 @@ dependencies = [
     "lightgbm>=4.0,<5.0",
     "prometheus-client>=0.20,<1.0",
     "psycopg[binary,pool]>=3.1",
+    "httpx[http2]>=0.27",
 ]
 
 [project.optional-dependencies]

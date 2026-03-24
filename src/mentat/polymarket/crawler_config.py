@@ -62,8 +62,8 @@ class CrawlerConfig:
     leaderboard_time_periods: list[str] = field(
         default_factory=lambda: ["ALL", "MONTH"]
     )
-    leaderboard_limit: int = 50
-    leaderboard_max_offset: int = 1000
+    leaderboard_limit: int = 100
+    leaderboard_max_offset: int = 2000
     holders_scan_enabled: bool = True
     holders_top_n: int = 100
     max_candidates_per_cycle: int = 200

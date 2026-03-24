@@ -97,15 +97,15 @@ def _make_price_df(n=100, seed=42):
 
 def test_economic_impact_returns_two_floats():
     df = _make_price_df()
-    sharpe, net_pnl = economic_impact(df, label_col="regime_label", price_col="close", fee_bps=10.0)
+    sharpe, net_pnl = economic_impact(df, label_col="regime_label", price_col="close", fee_rate=0.001)
     assert isinstance(sharpe, float)
     assert isinstance(net_pnl, float)
 
 
 def test_economic_impact_zero_fee():
     df = _make_price_df()
-    sharpe_no_fee, pnl_no_fee = economic_impact(df, fee_bps=0.0)
-    sharpe_with_fee, pnl_with_fee = economic_impact(df, fee_bps=20.0)
+    sharpe_no_fee, pnl_no_fee = economic_impact(df, fee_rate=0.0)
+    sharpe_with_fee, pnl_with_fee = economic_impact(df, fee_rate=0.002)
     assert pnl_no_fee >= pnl_with_fee
 
 
@@ -115,7 +115,7 @@ def test_economic_impact_zero_std_returns_zero_sharpe():
         "close": [100.0] * 50,
         "regime_label": [1] * 50,
     })
-    sharpe, _ = economic_impact(df, label_col="regime_label", price_col="close", fee_bps=0.0)
+    sharpe, _ = economic_impact(df, label_col="regime_label", price_col="close", fee_rate=0.0)
     assert sharpe == pytest.approx(0.0)
 
 
@@ -135,6 +135,6 @@ def test_economic_impact_custom_columns():
         "px": prices,
         "lbl": np.where(rng.randn(40) > 0, 1, 0),
     })
-    sharpe, net_pnl = economic_impact(df, label_col="lbl", price_col="px", fee_bps=5.0)
+    sharpe, net_pnl = economic_impact(df, label_col="lbl", price_col="px", fee_rate=0.0005)
     assert isinstance(sharpe, float)
     assert isinstance(net_pnl, float)

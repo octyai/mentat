@@ -20,13 +20,13 @@ def _dummy_df(n: int = 5) -> pd.DataFrame:
 
 def test_apply_scenario_overrides_config() -> None:
     """apply_scenario returns config with scenario overrides (e.g. high_slippage)."""
-    base = BacktestConfig(slippage_bps=0.0, taker_fee_bps=10.0)
+    base = BacktestConfig(slippage_ticks=0.0, taker_fee_rate=0.02)
     out = apply_scenario(base, "high_slippage")
-    assert out.slippage_bps == 50.0
-    assert out.taker_fee_bps == 15.0
+    assert out.slippage_ticks == 5.0
+    assert out.taker_fee_rate == 0.03
     # Unknown scenario returns base unchanged
     out2 = apply_scenario(base, "unknown")
-    assert out2.slippage_bps == base.slippage_bps
+    assert out2.slippage_ticks == base.slippage_ticks
 
 
 def test_backtest_result_has_all_crank_fields() -> None:
@@ -107,7 +107,7 @@ def test_backtest_with_trades() -> None:
     result = run_backtest(
         df,
         DummyModel(),
-        config=BacktestConfig(size=0.5, taker_fee_bps=0),
+        config=BacktestConfig(size=0.5, taker_fee_rate=0),
         buy_threshold=0.3,
         sell_threshold=-0.3,
     )
@@ -134,14 +134,14 @@ def test_backtest_latency_snapshots() -> None:
     result0 = run_backtest(
         df,
         DummyModel(),
-        config=BacktestConfig(size=0.5, taker_fee_bps=0, latency_snapshots=0),
+        config=BacktestConfig(size=0.5, taker_fee_rate=0, latency_snapshots=0),
         buy_threshold=0.3,
         sell_threshold=-0.3,
     )
     result1 = run_backtest(
         df,
         DummyModel(),
-        config=BacktestConfig(size=0.5, taker_fee_bps=0, latency_snapshots=1),
+        config=BacktestConfig(size=0.5, taker_fee_rate=0, latency_snapshots=1),
         buy_threshold=0.3,
         sell_threshold=-0.3,
     )

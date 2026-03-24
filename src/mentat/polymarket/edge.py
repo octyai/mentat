@@ -52,7 +52,7 @@ def compute_trade_edges(
         fee_rate: Taker fee fraction.
 
     Returns:
-        DataFrame with added edge, edge_bps, and favorable columns.
+        DataFrame with added edge, edge_ticks, and favorable columns.
     """
     out = df.copy()
 
@@ -62,7 +62,7 @@ def compute_trade_edges(
     ])
 
     out["edge"] = edges
-    out["edge_bps"] = edges * 10_000  # basis points
+    out["edge_ticks"] = edges * 100  # ticks (cents)
     out["favorable"] = edges > 0
 
     return out

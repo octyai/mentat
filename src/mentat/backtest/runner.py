@@ -19,8 +19,8 @@ class BacktestConfig:
     """Backtest parameters; align with Crank's BacktestConfig where relevant."""
 
     starting_equity: float = 100_000.0
-    taker_fee_bps: float = 10.0
-    slippage_bps: float = 0.0
+    taker_fee_rate: float = 0.02  # fraction (e.g. 0.02 = 2% Polymarket taker fee)
+    slippage_ticks: float = 0.0  # additive slippage in ticks (1 tick = 1 cent = $0.01)
     size: float = 1.0  # Fixed size per trade (base units); used when position_size_mode == "fixed".
     position_size_mode: Literal["fixed", "fixed_fraction", "kelly", "regime_aware"] = "fixed"
     position_fraction: float = 0.1  # Fraction of current equity per trade when position_size_mode == "fixed_fraction".
@@ -72,9 +72,9 @@ def _fill_at_book(
     if not bp or not ap:
         return None
     if signal == -1:
-        fill_price = float(bp[0]) * (1.0 - cfg.slippage_bps / 10_000.0)
+        fill_price = float(bp[0]) - cfg.slippage_ticks * 0.01
     else:
-        fill_price = float(ap[0]) * (1.0 + cfg.slippage_bps / 10_000.0)
+        fill_price = float(ap[0]) + cfg.slippage_ticks * 0.01
     book_available = float(aq[0]) if signal == 1 else float(bq[0])
     if book_available <= 0 or fill_price <= 0:
         return None
@@ -129,8 +129,8 @@ def run_backtest(
     """
     cfg = config or BacktestConfig()
     logger.info(
-        "backtest start rows=%d buy_thresh=%.4f sell_thresh=%.4f fee_bps=%.1f slippage_bps=%.1f",
-        len(df), buy_threshold, sell_threshold, cfg.taker_fee_bps, cfg.slippage_bps,
+        "backtest start rows=%d buy_thresh=%.4f sell_thresh=%.4f fee_rate=%.4f slippage_ticks=%.1f",
+        len(df), buy_threshold, sell_threshold, cfg.taker_fee_rate, cfg.slippage_ticks,
     )
     if predict_fn is None:
         def predict_fn(X: np.ndarray) -> np.ndarray:
@@ -197,7 +197,7 @@ def run_backtest(
             if res is None:
                 continue
             fill_price, fill_qty = res
-            fee = fill_price * fill_qty * (cfg.taker_fee_bps / 10_000.0)
+            fee = fill_price * fill_qty * (cfg.taker_fee_rate)
             apply_fill(fill_price, fill_qty, fee, sig)
             applied_this_step = True
         for j in reversed(to_remove):
@@ -230,7 +230,7 @@ def run_backtest(
             res = _fill_at_book(row, signal, cfg, current_equity=current_equity)
             if res is not None:
                 fill_price, fill_qty = res
-                fee = fill_price * fill_qty * (cfg.taker_fee_bps / 10_000.0)
+                fee = fill_price * fill_qty * (cfg.taker_fee_rate)
                 apply_fill(fill_price, fill_qty, fee, signal)
             else:
                 equity_curve.append(equity_curve[-1])

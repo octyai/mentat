@@ -68,6 +68,25 @@ def _base_dir() -> Path | None:
     return Path(raw).resolve()
 
 
+def _db_error_status(exc: Exception) -> int:
+    """Return HTTP status for a database exception.
+
+    Returns 503 (Service Unavailable) for operational/transient PG errors
+    (connection lost, I/O errors, pool exhaustion) so Crank's retry logic
+    can distinguish them from application bugs (500).
+    """
+    try:
+        import psycopg
+        if isinstance(exc, psycopg.OperationalError):
+            return 503
+    except ImportError:
+        pass
+    err_str = str(exc).lower()
+    if any(s in err_str for s in ("disk i/o error", "connection", "pool", "timeout")):
+        return 503
+    return 500
+
+
 def _get_shared_backend() -> "DatabaseBackend":
     """Return the global shared PostgreSQL backend.
 
@@ -472,6 +491,37 @@ def health() -> dict[str, Any]:
     }
 
 
+@app.get("/api/readyz")
+def readyz() -> Response:
+    """Readiness probe for Docker/K8s healthchecks.
+
+    Returns 200 when the database is reachable, 503 otherwise.
+    Unlike /api/health (which always returns 200 for Crank Control),
+    this endpoint reflects actual operational readiness.
+    """
+    try:
+        backend = _get_shared_backend()
+        backend.fetch_one("SELECT 1 AS ok")
+    except Exception as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "unavailable", "detail": str(exc)},
+        )
+    return JSONResponse(
+        status_code=200,
+        content={"status": "ready"},
+    )
+
+
+@app.get("/api/livez")
+def livez() -> dict[str, str]:
+    """Liveness probe — confirms the process is running.
+
+    Always returns 200. Use /api/readyz for dependency checks.
+    """
+    return {"status": "alive"}
+
+
 @app.get("/api/metrics")
 def metrics() -> dict[str, Any]:
     """Observability: uptime, request counts by path and status, and latency percentiles (p50, p95).
@@ -547,8 +597,11 @@ def list_models(
     offset: int | None = Query(None, ge=0, description="Number of models to skip (default: 0)."),
 ) -> JSONResponse:
     """List exported models (ONNX + feature_config + short_doc). Optional limit/offset for pagination; X-Total-Count header set to total."""
+    from mentat.api.prometheus import MODEL_COUNT
+
     raw = _list_models_raw()
     total = len(raw)
+    MODEL_COUNT.set(total)
     if limit is not None or offset is not None:
         off = offset if offset is not None else 0
         lim = limit if limit is not None else total
@@ -1440,8 +1493,30 @@ def polymarket_analyze(req: PolymarketAnalyzeRequest) -> dict[str, Any]:
             except Exception:
                 pass
 
+            # Enrich with attribution data if available
+            attribution_alpha = None
+            execution_win_rate = None
+            try:
+                exec_db = _get_execution_db()
+                attrs = exec_db.list_attributions(leader_address=req.leader_address, limit=50)
+                if attrs:
+                    # Normalize mean leader_alpha to 0-100 scale.
+                    # leader_alpha is raw PnL-denominated; assume typical range -10 to +10,
+                    # map to 0-100 via: 50 + mean_alpha * 5
+                    mean_alpha = sum(float(a.get("leader_alpha", 0)) for a in attrs) / len(attrs)
+                    attribution_alpha = max(0.0, min(100.0, 50.0 + mean_alpha * 5))
+                    # Derive win rate from attribution realized_pnl (positive = win)
+                    wins = sum(1 for a in attrs if float(a.get("realized_pnl", 0)) > 0)
+                    execution_win_rate = wins / len(attrs)
+            except Exception:
+                pass
+
             engine = _get_reputation_engine()
-            rep = engine.update(req.leader_address, quality_score, regime=regime)
+            rep = engine.update(
+                req.leader_address, quality_score, regime=regime,
+                attribution_alpha=attribution_alpha,
+                execution_win_rate=execution_win_rate,
+            )
 
             try:
                 rep_db = _get_reputation_db()
@@ -1652,7 +1727,32 @@ def polymarket_portfolio_optimize(req: PortfolioOptimizeRequest) -> dict[str, An
         allocation = build_portfolio_bundle(sub_cache, constraints, Path(tmpdir) / "portfolio")
 
     result = allocation.to_dict()
-    result["_optimized_at"] = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    result["_optimized_at"] = now_iso
+
+    # Build Crank-compatible ``allocations`` array (LeaderAllocationEntry schema)
+    weights = result.get("weights", {})
+    excluded = result.get("excluded", [])
+    allocations = []
+    for addr, weight in weights.items():
+        allocations.append({
+            "address": addr,
+            "weight": weight,
+            "expected_edge": result.get("expected_edge"),
+            "excluded": addr in excluded,
+        })
+    for addr in excluded:
+        if addr not in weights:
+            allocations.append({
+                "address": addr,
+                "weight": 0.0,
+                "expected_edge": None,
+                "excluded": True,
+            })
+    result["allocations"] = allocations
+    result["total_leaders"] = len(weights)
+    result["generated_at"] = now_iso
+
     _PORTFOLIO_CURRENT = result
     return result
 
@@ -1768,7 +1868,20 @@ def polymarket_leader_reputation(address: str) -> dict[str, Any]:
             status_code=404,
             detail=f"No reputation tracked for leader {address}. Run POST /api/polymarket/analyze first.",
         )
-    return rep.to_dict()
+    result = rep.to_dict()
+
+    # Staleness warning: flag scores not updated within 48 hours
+    try:
+        from datetime import datetime, timezone
+        last = datetime.fromisoformat(rep.last_updated)
+        age_hours = (datetime.now(timezone.utc) - last).total_seconds() / 3600
+        if age_hours > 48:
+            result["stale"] = True
+            result["stale_hours"] = round(age_hours, 1)
+    except Exception:
+        pass
+
+    return result
 
 
 @app.get("/api/polymarket/leaders/reputation")
@@ -1779,11 +1892,23 @@ def polymarket_list_reputations(
     engine = _get_reputation_engine()
     all_reps = engine.list_all()
 
+    from datetime import datetime, timezone as _tz
+    _now_utc = datetime.now(_tz.utc)
+
     results = []
     for rep in all_reps:
         d = rep.to_dict()
         # Omit full history in list view for performance
         d.pop("history", None)
+        # Staleness warning: flag scores not updated within 48 hours
+        try:
+            last = datetime.fromisoformat(rep.last_updated)
+            age_hours = (_now_utc - last).total_seconds() / 3600
+            if age_hours > 48:
+                d["stale"] = True
+                d["stale_hours"] = round(age_hours, 1)
+        except Exception:
+            pass
         results.append(d)
 
     if sort_by == "trend_slope":
@@ -1819,8 +1944,30 @@ def polymarket_update_reputation(address: str) -> dict[str, Any]:
     except Exception:
         pass
 
+    # Enrich with attribution data if available
+    attribution_alpha = None
+    execution_win_rate = None
+    try:
+        exec_db = _get_execution_db()
+        attrs = exec_db.list_attributions(leader_address=address, limit=50)
+        if attrs:
+            # Normalize mean leader_alpha to 0-100 scale.
+            # leader_alpha is raw PnL-denominated; assume typical range -10 to +10,
+            # map to 0-100 via: 50 + mean_alpha * 5
+            mean_alpha = sum(float(a.get("leader_alpha", 0)) for a in attrs) / len(attrs)
+            attribution_alpha = max(0.0, min(100.0, 50.0 + mean_alpha * 5))
+            # Derive win rate from attribution realized_pnl (positive = win)
+            wins = sum(1 for a in attrs if float(a.get("realized_pnl", 0)) > 0)
+            execution_win_rate = wins / len(attrs)
+    except Exception:
+        pass
+
     engine = _get_reputation_engine()
-    rep = engine.update(address, quality_score, regime=regime)
+    rep = engine.update(
+        address, quality_score, regime=regime,
+        attribution_alpha=attribution_alpha,
+        execution_win_rate=execution_win_rate,
+    )
 
     # Persist
     try:
@@ -2252,7 +2399,7 @@ class ExecutionTradeRequest(BaseModel):
 
     Accepts both Mentat-native field names and Crank's naming conventions:
       Crank ``quantity`` → ``size``, Crank ``fill_price`` → used as ``price``
-      when ``price`` is 0, Crank ``slippage`` → ``slippage_bps``,
+      when ``price`` is 0, Crank ``slippage`` → ``slippage_ticks``,
       Crank ``timestamp`` (ISO string) → parsed to ``timestamp_ms``.
     Extra Crank fields (``leader_address``, ``condition_id``, ``is_shadow``)
     are preserved in ``extra_fields`` for audit but not stored in ExecutionDB.
@@ -2270,7 +2417,7 @@ class ExecutionTradeRequest(BaseModel):
     fee: float = 0.0
     timestamp_ms: int = 0
     market_id: str = ""
-    slippage_bps: float = 0.0
+    slippage_ticks: float = 0.0
     latency_ms: float = 0.0
     settled: bool = False
     settlement_price: float | None = None
@@ -2296,9 +2443,9 @@ class ExecutionTradeRequest(BaseModel):
         # fill_price → price (if price wasn't explicitly provided)
         if self.price == 0.0 and self.fill_price is not None and self.fill_price != 0.0:
             self.price = self.fill_price
-        # slippage → slippage_bps
-        if self.slippage_bps == 0.0 and self.slippage is not None and self.slippage != 0.0:
-            self.slippage_bps = self.slippage
+        # slippage → slippage_ticks
+        if self.slippage_ticks == 0.0 and self.slippage is not None and self.slippage != 0.0:
+            self.slippage_ticks = self.slippage
         # timestamp (ISO string) → timestamp_ms
         if self.timestamp_ms == 0 and self.timestamp:
             try:
@@ -2336,7 +2483,7 @@ def ingest_execution_trade(req: ExecutionTradeRequest) -> dict[str, Any]:
         fee=req.fee,
         timestamp_ms=req.timestamp_ms,
         market_id=req.market_id,
-        slippage_bps=req.slippage_bps,
+        slippage_ticks=req.slippage_ticks,
         latency_ms=req.latency_ms,
         settled=req.settled,
         settlement_price=req.settlement_price,
@@ -2347,7 +2494,8 @@ def ingest_execution_trade(req: ExecutionTradeRequest) -> dict[str, Any]:
     try:
         db.insert_execution(result)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to insert execution: {e}")
+        status = _db_error_status(e)
+        raise HTTPException(status_code=status, detail=f"Failed to insert execution: {e}")
     return {"trade_id": req.trade_id, "status": "ingested"}
 
 
@@ -2358,6 +2506,22 @@ def settle_execution_trade(trade_id: str, req: SettleRequest) -> dict[str, Any]:
     updated = db.settle_execution(trade_id, req.settlement_price, req.realized_pnl)
     if not updated:
         raise HTTPException(status_code=404, detail=f"Trade not found: {trade_id}")
+
+    # Auto-compute attribution
+    try:
+        trade = db.get_execution(trade_id)
+        if trade is not None:
+            regime_at_trade = trade.get("regime_label")
+            from mentat.execution.attribution import compute_trade_attribution
+            attribution = compute_trade_attribution(
+                trade,
+                leader_address=trade.get("leader_address", trade.get("strategy_id", "")),
+                regime_at_trade=regime_at_trade,
+            )
+            db.insert_attribution(attribution)
+    except Exception:
+        logger.warning("auto-attribution failed for trade %s", trade_id)
+
     return {"trade_id": trade_id, "status": "settled", "realized_pnl": req.realized_pnl}
 
 
@@ -2507,11 +2671,19 @@ def get_leader_attribution(
         )
 
     # Filter by window
-    import time
-    cutoff_ms = int((time.time() - window_days * 86400) * 1000)
-    attributions = []
-    for r in rows:
-        attributions.append(TradeAttribution.from_dict(r))
+    cutoff_iso = datetime.fromtimestamp(
+        time.time() - window_days * 86400, tz=timezone.utc
+    ).isoformat()
+    attributions = [
+        TradeAttribution.from_dict(r) for r in rows
+        if r.get("attribution_ts", "") >= cutoff_iso
+    ]
+
+    if not attributions:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No attributions found for leader {address} in last {window_days} days",
+        )
 
     leader_attr = compute_leader_attribution(attributions, address)
     return leader_attr.to_dict()
@@ -2647,7 +2819,15 @@ def _get_discovery_pipeline() -> Any:
     """Lazy-init discovery pipeline singleton."""
     if not hasattr(_get_discovery_pipeline, "_instance"):
         from mentat.polymarket.discovery import DiscoveryPipeline
-        _get_discovery_pipeline._instance = DiscoveryPipeline()  # type: ignore[attr-defined]
+        db = None
+        try:
+            from mentat.polymarket.discovery_db import DiscoveryDB
+            shared = _get_shared_backend()
+            db = DiscoveryDB(shared)
+            _ensure_shared_backend_shutdown()
+        except Exception:
+            logger.warning("discovery DB unavailable, using in-memory only")
+        _get_discovery_pipeline._instance = DiscoveryPipeline(db=db)  # type: ignore[attr-defined]
     return _get_discovery_pipeline._instance
 
 
@@ -2680,6 +2860,53 @@ def discovery_candidates(
 
 
 # ---------------------------------------------------------------------------
+# Migration tracker
+# ---------------------------------------------------------------------------
+
+
+def _get_migration_tracker() -> Any:
+    """Lazy-init migration tracker singleton."""
+    if not hasattr(_get_migration_tracker, "_instance"):
+        from mentat.polymarket.migration_tracker import MigrationDB, MigrationTracker
+        db = None
+        try:
+            shared = _get_shared_backend()
+            db = MigrationDB(shared)
+            _ensure_shared_backend_shutdown()
+        except Exception:
+            logger.warning("migration DB unavailable, scanning without persistence")
+        _get_migration_tracker._instance = MigrationTracker(db=db)  # type: ignore[attr-defined]
+    return _get_migration_tracker._instance
+
+
+@app.post("/api/migration/scan")
+def migration_scan(
+    address: str = Query(..., description="Leader wallet address to scan"),
+    portfolio_usd: float | None = Query(None, description="Known portfolio value in USD"),
+    fleet: bool = Query(False, description="Enable recursive fleet detection"),
+) -> dict[str, Any]:
+    """Scan a leader wallet for fund migrations and alias detection."""
+    tracker = _get_migration_tracker()
+    if fleet:
+        result = tracker.scan_fleet(address, portfolio_usd=portfolio_usd)
+        return result.to_dict()
+    result = tracker.scan_leader(address, portfolio_usd=portfolio_usd)
+    return result.to_dict()
+
+
+@app.get("/api/migration/aliases")
+def migration_aliases(
+    address: str = Query(..., description="Leader address to look up aliases for"),
+) -> list[dict[str, Any]]:
+    """Get known aliases for a leader address."""
+    tracker = _get_migration_tracker()
+    if tracker._db is None:
+        return []
+    aliases = tracker._db.get_aliases(address)
+    return [a.to_dict() for a in aliases]
+
+
+# ---------------------------------------------------------------------------
 # Rebalancing reactor
 # ---------------------------------------------------------------------------
 
@@ -2706,10 +2933,16 @@ def rebalancing_status() -> dict[str, Any]:
 @app.get("/api/rebalancing/history")
 def rebalancing_history(
     limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    trigger_type: str | None = Query(None),
 ) -> list[dict[str, Any]]:
-    """Get recent rebalance history."""
+    """Get recent rebalance history.
+
+    Supports pagination via ``limit``/``offset`` and optional filtering by
+    ``trigger_type`` (e.g. ``regime_change``, ``drift_alert``).
+    """
     reactor = _get_rebalancing_reactor()
-    return reactor.get_history(limit=limit)
+    return reactor.get_history(limit=limit, offset=offset, trigger_type=trigger_type)
 
 
 class RebalanceConfigUpdate(BaseModel):
@@ -2790,8 +3023,18 @@ class CopyTradingBacktestRequest(BaseModel):
     min_quality: float = 40.0
     min_trades_per_leader: int = 10
     max_venue_pct: float = 0.60
+    max_weight_per_leader: float = 0.15
     fee_adjusted: bool = True
+    include_slippage: bool = True
     allocation_method: str = "edge_weighted"
+    # Execution friction modeling
+    gate_rejection_rate: float = 0.0
+    latency_decay_enabled: bool = False
+    regime_sizing_enabled: bool = False
+    drawdown_throttle_enabled: bool = False
+    drawdown_threshold_pct: float = 0.05
+    drawdown_floor_pct: float = 0.10
+    drawdown_max_pct: float = 0.30
 
 
 @app.post("/api/backtest/copy-trading")
@@ -2815,6 +3058,7 @@ def backtest_copy_trading(req: CopyTradingBacktestRequest) -> dict[str, Any]:
             trades=ls_data.get("trades", []),
             quality_score=ls_data.get("quality_score", 50.0),
             fee_rate=ls_data.get("fee_rate", 0.02),
+            temporal_arb_class=ls_data.get("temporal_arb_class", "robust"),
         ))
 
     config = CopyTradingBacktestConfig(
@@ -2823,8 +3067,17 @@ def backtest_copy_trading(req: CopyTradingBacktestRequest) -> dict[str, Any]:
         min_quality=req.min_quality,
         min_trades_per_leader=req.min_trades_per_leader,
         max_venue_pct=req.max_venue_pct,
+        max_weight_per_leader=req.max_weight_per_leader,
         fee_adjusted=req.fee_adjusted,
+        include_slippage=req.include_slippage,
         allocation_method=req.allocation_method,
+        gate_rejection_rate=req.gate_rejection_rate,
+        latency_decay_enabled=req.latency_decay_enabled,
+        regime_sizing_enabled=req.regime_sizing_enabled,
+        drawdown_throttle_enabled=req.drawdown_throttle_enabled,
+        drawdown_threshold_pct=req.drawdown_threshold_pct,
+        drawdown_floor_pct=req.drawdown_floor_pct,
+        drawdown_max_pct=req.drawdown_max_pct,
     )
 
     result = run_copy_trading_backtest(streams, config)
@@ -3081,10 +3334,10 @@ def estimate_kyle_lambda_endpoint(req: KyleLambdaRequest) -> dict[str, Any]:
 class LiquidityScoreRequest(BaseModel):
     """Request to compute a composite liquidity score."""
 
-    spread_bps: float = Field(..., description="Current bid-ask spread in basis points")
+    spread_ticks: float = Field(..., description="Current bid-ask spread in ticks (cents)")
     bid_depth_5: float = Field(..., description="Total bid depth at top 5 levels")
     ask_depth_5: float = Field(..., description="Total ask depth at top 5 levels")
-    spread_benchmark_bps: float = Field(10.0, description="Benchmark spread for scoring")
+    spread_benchmark_ticks: float = Field(2.0, description="Benchmark spread for scoring in ticks")
     depth_benchmark: float = Field(10000.0, description="Benchmark depth for scoring")
 
 
@@ -3094,10 +3347,10 @@ def compute_liquidity_score_endpoint(req: LiquidityScoreRequest) -> dict[str, An
     from mentat.microstructure.liquidity import compute_liquidity_score
 
     result = compute_liquidity_score(
-        req.spread_bps,
+        req.spread_ticks,
         req.bid_depth_5,
         req.ask_depth_5,
-        spread_benchmark_bps=req.spread_benchmark_bps,
+        spread_benchmark_ticks=req.spread_benchmark_ticks,
         depth_benchmark=req.depth_benchmark,
     )
 
@@ -3115,11 +3368,11 @@ class SlippagePredictRequest(BaseModel):
     """Request to predict slippage for a trade."""
 
     order_size: float = Field(..., description="Size of the order")
-    spread_bps: float = Field(..., description="Current bid-ask spread in bps")
+    spread_ticks: float = Field(..., description="Current bid-ask spread in ticks (cents)")
     depth: float = Field(..., description="Current market depth")
     volatility: float = Field(..., description="Current realized volatility")
     model_coefficients: dict[str, float] = Field(..., description="Calibrated model coefficients")
-    model_mae_bps: float = Field(5.0, description="Model MAE in bps (for CI)")
+    model_mae_ticks: float = Field(0.5, description="Model MAE in ticks (for CI)")
 
 
 @app.post("/api/microstructure/slippage-predict")
@@ -3130,20 +3383,20 @@ def predict_slippage_endpoint(req: SlippagePredictRequest) -> dict[str, Any]:
     model = SlippageModelResult(
         coefficients=req.model_coefficients,
         r_squared=0.0,
-        mae_bps=req.model_mae_bps,
+        mae_ticks=req.model_mae_ticks,
         n_observations=0,
     )
 
     result = predict_slippage(
         model,
         req.order_size,
-        req.spread_bps,
+        req.spread_ticks,
         req.depth,
         req.volatility,
     )
 
     return {
-        "predicted_slippage_bps": result.predicted_slippage_bps,
+        "predicted_slippage_ticks": result.predicted_slippage_ticks,
         "confidence_interval": list(result.confidence_interval),
         "risk_level": result.risk_level,
     }
@@ -3157,10 +3410,10 @@ class SlippageCalibrateRequest(BaseModel):
     """Request to calibrate a slippage model from observed data."""
 
     order_sizes: list[float] = Field(..., min_length=20, description="Observed order sizes")
-    spreads_bps: list[float] = Field(..., min_length=20, description="Bid-ask spread in bps")
+    spreads_ticks: list[float] = Field(..., min_length=20, description="Bid-ask spread in ticks (cents)")
     depths: list[float] = Field(..., min_length=20, description="Market depth at time of trade")
     volatilities: list[float] = Field(..., min_length=20, description="Realized volatility")
-    actual_slippage_bps: list[float] = Field(..., min_length=20, description="Observed slippage in bps")
+    actual_slippage_ticks: list[float] = Field(..., min_length=20, description="Observed slippage in ticks (cents)")
 
 
 @app.post("/api/microstructure/slippage-calibrate")
@@ -3170,7 +3423,7 @@ def slippage_calibrate_endpoint(req: SlippageCalibrateRequest) -> dict[str, Any]
 
     from mentat.microstructure.slippage import calibrate_slippage_model
 
-    arrays = [req.order_sizes, req.spreads_bps, req.depths, req.volatilities, req.actual_slippage_bps]
+    arrays = [req.order_sizes, req.spreads_ticks, req.depths, req.volatilities, req.actual_slippage_ticks]
     lengths = [len(a) for a in arrays]
     if len(set(lengths)) != 1:
         raise HTTPException(status_code=400, detail=f"All arrays must have the same length, got {lengths}")
@@ -3178,10 +3431,10 @@ def slippage_calibrate_endpoint(req: SlippageCalibrateRequest) -> dict[str, Any]
     try:
         result = calibrate_slippage_model(
             np.array(req.order_sizes),
-            np.array(req.spreads_bps),
+            np.array(req.spreads_ticks),
             np.array(req.depths),
             np.array(req.volatilities),
-            np.array(req.actual_slippage_bps),
+            np.array(req.actual_slippage_ticks),
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -3189,7 +3442,7 @@ def slippage_calibrate_endpoint(req: SlippageCalibrateRequest) -> dict[str, Any]
     return {
         "coefficients": result.coefficients,
         "r_squared": result.r_squared,
-        "mae_bps": result.mae_bps,
+        "mae_ticks": result.mae_ticks,
         "n_observations": result.n_observations,
         "feature_names": result.feature_names,
     }
@@ -3256,7 +3509,12 @@ class InferenceJobRequest(BaseModel):
 @app.post("/api/inference/jobs")
 def submit_inference_job(req: InferenceJobRequest) -> dict[str, Any]:
     """Submit a strategy inference job: runs build_strategy_inference_bundle synchronously."""
+    import time as _time
+    from mentat.api.prometheus import INFERENCE_COUNT, TRAINING_DURATION
     from mentat.inference.bundle import build_strategy_inference_bundle
+
+    INFERENCE_COUNT.inc()
+    _t0 = _time.monotonic()
 
     # Validate path exists
     base = _base_dir()
@@ -3314,6 +3572,7 @@ def submit_inference_job(req: InferenceJobRequest) -> dict[str, Any]:
         job["error"] = str(e)
         logger.exception("Inference job %s failed", job_id)
 
+    TRAINING_DURATION.labels(stage="inference_bundle").observe(_time.monotonic() - _t0)
     _inference_store.insert(job_id, job)
     return job
 
@@ -3953,11 +4212,10 @@ def exec_algos_optimal_split(
     total_size: float = Query(..., gt=0, description="Total order size"),
     kyle_lambda: float = Query(..., ge=0, description="Kyle's lambda"),
     n_slices: int = Query(10, ge=1, description="Number of slices"),
-    reference_price: float = Query(1.0, gt=0, description="Reference price for bps calc"),
 ) -> dict[str, Any]:
     """Compute optimal order splitting using Kyle's lambda."""
     from mentat.analytics.exec_algos import compute_optimal_split
-    result = compute_optimal_split(total_size, kyle_lambda, n_slices, reference_price)
+    result = compute_optimal_split(total_size, kyle_lambda, n_slices)
     return result.to_dict()
 
 
@@ -3966,6 +4224,7 @@ def exec_algos_optimal_split(
 
 @app.get("/api/events/stream")
 async def events_stream(
+    request: Request,
     types: str | None = Query(None, description="Comma-separated event types to filter"),
     since_id: str | None = Query(None, description="Replay events after this event ID"),
 ) -> StreamingResponse:
@@ -3974,7 +4233,19 @@ async def events_stream(
     if get_event_bus() is None:
         raise HTTPException(status_code=503, detail="Event bus not initialized")
     from mentat.api.sse import create_stream_response
-    return create_stream_response(types=types, since_id=since_id)
+    subscriber_metadata = {
+        "client_host": request.client.host if request.client else None,
+        "user_agent": request.headers.get("user-agent", ""),
+        "types": types,
+        "since_id": since_id,
+        "path": request.url.path,
+    }
+    return create_stream_response(
+        types=types,
+        since_id=since_id,
+        subscriber_metadata=subscriber_metadata,
+        request=request,
+    )
 
 
 @app.get("/api/events/history")
@@ -3991,6 +4262,21 @@ def events_history(
     filter_types = _parse_filter_types(types)
     events = bus.get_history(event_types=filter_types, limit=limit)
     return {"events": [e.to_dict() for e in events]}
+
+
+@app.get("/api/events/subscribers")
+def events_subscribers() -> dict[str, Any]:
+    """Debug snapshot of current event bus subscribers and queue health."""
+    from mentat.api.event_bus import get_event_bus
+
+    bus = get_event_bus()
+    if bus is None:
+        raise HTTPException(status_code=503, detail="Event bus not initialized")
+    subscribers = bus.get_subscriber_stats()
+    return {
+        "subscriber_count": len(subscribers),
+        "subscribers": subscribers,
+    }
 
 
 @app.get("/api/events/types")

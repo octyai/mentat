@@ -11,6 +11,7 @@ from fastapi import FastAPI
 
 from mentat.api.lifespan import (
     _shutdown_callbacks,
+    _wait_for_database,
     lifespan,
     register_shutdown,
 )
@@ -197,3 +198,57 @@ def test_lifespan_empty_callbacks():
     """lifespan works with no registered callbacks."""
     _run_lifespan(FastAPI())
     assert len(_shutdown_callbacks) == 0
+
+
+# ---------------------------------------------------------------------------
+# _wait_for_database: startup retry loop
+# ---------------------------------------------------------------------------
+
+
+def test_wait_for_database_no_url(monkeypatch):
+    """Returns False when DATABASE_URL is not set."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert _wait_for_database(max_retries=1) is False
+
+
+def test_wait_for_database_succeeds_first_try(monkeypatch):
+    """Returns True immediately when DB is reachable."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test:test@localhost:5432/test")
+
+    mock_backend = MagicMock()
+    mock_backend.fetch_one.return_value = {"ok": 1}
+
+    with patch("mentat.api.lifespan.get_backend", return_value=mock_backend):
+        assert _wait_for_database(max_retries=3) is True
+
+    mock_backend.fetch_one.assert_called_once_with("SELECT 1 AS ok")
+
+
+def test_wait_for_database_retries_then_succeeds(monkeypatch):
+    """Retries on failure then succeeds."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test:test@localhost:5432/test")
+
+    mock_backend = MagicMock()
+    mock_backend.fetch_one.side_effect = [
+        ConnectionError("refused"),
+        ConnectionError("refused"),
+        {"ok": 1},
+    ]
+
+    with patch("mentat.api.lifespan.get_backend", return_value=mock_backend):
+        assert _wait_for_database(max_retries=3, base_delay=0.01) is True
+
+    assert mock_backend.fetch_one.call_count == 3
+
+
+def test_wait_for_database_exhausts_retries(monkeypatch):
+    """Returns False after exhausting all retries."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test:test@localhost:5432/test")
+
+    mock_backend = MagicMock()
+    mock_backend.fetch_one.side_effect = ConnectionError("refused")
+
+    with patch("mentat.api.lifespan.get_backend", return_value=mock_backend):
+        assert _wait_for_database(max_retries=2, base_delay=0.01) is False
+
+    assert mock_backend.fetch_one.call_count == 2

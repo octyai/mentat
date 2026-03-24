@@ -48,9 +48,10 @@ class ExecutionDB:
         self._backend.execute(
             """INSERT INTO timeseries.execution_results
                (trade_id, strategy_id, model_id, venue, side, price, size, fee,
-                timestamp_ms, market_id, slippage_bps, latency_ms, settled,
-                settlement_price, realized_pnl, model_predicted_score, signal_ts_ms)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                timestamp_ms, market_id, slippage_ticks, latency_ms, settled,
+                settlement_price, realized_pnl, model_predicted_score, signal_ts_ms,
+                leader_address, regime_label)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                ON CONFLICT (trade_id, timestamp_ms) DO UPDATE SET
                 strategy_id = EXCLUDED.strategy_id,
                 model_id = EXCLUDED.model_id,
@@ -60,19 +61,22 @@ class ExecutionDB:
                 size = EXCLUDED.size,
                 fee = EXCLUDED.fee,
                 market_id = EXCLUDED.market_id,
-                slippage_bps = EXCLUDED.slippage_bps,
+                slippage_ticks = EXCLUDED.slippage_ticks,
                 latency_ms = EXCLUDED.latency_ms,
                 settled = EXCLUDED.settled,
                 settlement_price = EXCLUDED.settlement_price,
                 realized_pnl = EXCLUDED.realized_pnl,
                 model_predicted_score = EXCLUDED.model_predicted_score,
-                signal_ts_ms = EXCLUDED.signal_ts_ms""",
+                signal_ts_ms = EXCLUDED.signal_ts_ms,
+                leader_address = EXCLUDED.leader_address,
+                regime_label = EXCLUDED.regime_label""",
             (result.trade_id, result.strategy_id, result.model_id, result.venue,
              result.side, result.price, result.size, result.fee,
-             result.timestamp_ms, result.market_id, result.slippage_bps,
+             result.timestamp_ms, result.market_id, result.slippage_ticks,
              result.latency_ms, result.settled,
              result.settlement_price, result.realized_pnl,
-             result.model_predicted_score, result.signal_ts_ms),
+             result.model_predicted_score, result.signal_ts_ms,
+             result.leader_address, result.regime_label),
         )
         logger.debug("inserted execution trade_id=%s", result.trade_id)
         _try_emit("trade.ingested", {"trade_id": result.trade_id, "model_id": result.model_id, "side": result.side})
@@ -127,7 +131,7 @@ class ExecutionDB:
                       SUM(CASE WHEN settled=TRUE THEN 1 ELSE 0 END) as n_settled,
                       COALESCE(SUM(CASE WHEN settled=TRUE THEN realized_pnl ELSE 0 END), 0) as total_pnl,
                       AVG(latency_ms) as avg_latency_ms,
-                      AVG(slippage_bps) as avg_slippage_bps,
+                      AVG(slippage_ticks) as avg_slippage_ticks,
                       SUM(fee) as total_fees
                FROM timeseries.execution_results WHERE model_id=%s""",
             (model_id,),

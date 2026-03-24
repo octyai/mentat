@@ -177,6 +177,100 @@ def _cmd_tune(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_migration(args: argparse.Namespace) -> int:
+    """Handle migration subcommands: scan, aliases."""
+    import json as _json
+
+    from mentat.log_config import configure_logging
+    configure_logging()
+
+    sub = getattr(args, "migration_command", None)
+    if not sub:
+        print("Usage: mentat migration {scan,aliases} [OPTIONS]", file=sys.stderr)
+        return 1
+
+    if sub == "scan":
+        from mentat.polymarket.migration_tracker import MigrationTracker
+
+        tracker = MigrationTracker()
+        addr = args.address.lower()
+        print(f"Scanning {addr}...")
+
+        if args.fleet:
+            result = tracker.scan_fleet(
+                addr,
+                portfolio_usd=args.portfolio_usd,
+                max_depth=args.max_depth,
+            )
+            if args.json_output:
+                print(_json.dumps(result.to_dict(), indent=2))
+            else:
+                print(f"\nFleet: {addr[:12]}...")
+                print(f"  Members: {len(result.members)} ({result.active_members} active)")
+                print(f"  Total transferred: ${result.total_transferred_usd:,.0f}")
+                print(f"  Fleet value: ${result.total_fleet_value_usd:,.0f}")
+                for m in result.members:
+                    print(
+                        f"  → {m.destination_address[:12]}... "
+                        f"rel={m.relation.value} conf={m.confidence:.2f} "
+                        f"${m.total_transferred_usd:,.0f} "
+                        f"({'trading' if m.destination_has_trades else 'idle'})"
+                    )
+        else:
+            result = tracker.scan_leader(
+                addr,
+                portfolio_usd=args.portfolio_usd,
+            )
+            if args.json_output:
+                print(_json.dumps(result.to_dict(), indent=2))
+            else:
+                print(f"\nScan complete in {result.duration_secs:.1f}s")
+                print(f"  Transfers found: {result.transfers_found}")
+                print(f"  Candidates: {len(result.candidates)}")
+                for c in result.candidates:
+                    print(
+                        f"  → {c.destination_address[:12]}... "
+                        f"rel={c.relation.value} conf={c.confidence:.2f} "
+                        f"${c.total_transferred_usd:,.0f} "
+                        f"hop={c.hop_depth} "
+                        f"({'trading' if c.destination_has_trades else 'idle'})"
+                    )
+                if result.error:
+                    print(f"  Warning: {result.error}", file=sys.stderr)
+        return 0
+
+    if sub == "aliases":
+        from mentat.polymarket.migration_tracker import MigrationDB
+
+        try:
+            from mentat.db.backend import DatabaseBackend
+            backend = DatabaseBackend()
+            db = MigrationDB(backend)
+        except Exception as e:
+            print(f"Database unavailable: {e}", file=sys.stderr)
+            return 1
+
+        addr = args.address.lower()
+        aliases = db.get_aliases(addr)
+        if args.json_output:
+            print(_json.dumps([a.to_dict() for a in aliases], indent=2))
+        else:
+            if not aliases:
+                print(f"No known aliases for {addr}")
+            else:
+                print(f"Aliases for {addr[:12]}...:")
+                for a in aliases:
+                    print(
+                        f"  → {a.destination_address[:12]}... "
+                        f"rel={a.relation.value} conf={a.confidence:.2f} "
+                        f"${a.total_transferred_usd:,.0f}"
+                    )
+        return 0
+
+    print(f"Unknown migration subcommand: {sub}", file=sys.stderr)
+    return 1
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     """Start HTTP API server for Crank Control."""
     import os
@@ -227,8 +321,8 @@ def _cmd_run_backtest_only(args: argparse.Namespace) -> int:
             sell_threshold=args.sell_threshold,
             latency_snapshots=args.latency_snapshots,
             starting_equity=args.starting_equity,
-            slippage_bps=args.slippage_bps,
-            taker_fee_bps=args.taker_fee_bps,
+            slippage_ticks=args.slippage_ticks,
+            taker_fee_rate=args.taker_fee_rate,
             size=args.size,
             position_size_mode=args.position_size_mode,
             position_fraction=args.position_fraction,
@@ -412,11 +506,11 @@ def main() -> int:
         help="Backtest fill delay in snapshots (0 = same bar; default 0).",
     )
     parser.add_argument(
-        "--slippage-bps",
+        "--slippage-ticks",
         type=float,
         default=0.0,
-        metavar="BPS",
-        help="Backtest slippage in basis points (default 0).",
+        metavar="TICKS",
+        help="Backtest slippage in ticks/cents (default 0).",
     )
     parser.add_argument(
         "--starting-equity",
@@ -531,8 +625,8 @@ def main() -> int:
     bp.add_argument("--sell-threshold", type=float, default=0.0)
     bp.add_argument("--latency-snapshots", type=int, default=0)
     bp.add_argument("--starting-equity", type=float, default=100_000.0)
-    bp.add_argument("--slippage-bps", type=float, default=0.0)
-    bp.add_argument("--taker-fee-bps", type=float, default=10.0)
+    bp.add_argument("--slippage-ticks", type=float, default=0.0)
+    bp.add_argument("--taker-fee-rate", type=float, default=0.02)
     bp.add_argument("--size", type=float, default=1.0)
     bp.add_argument("--position-size-mode", choices=["fixed", "fixed_fraction"], default="fixed", help="Position sizing: fixed size or fixed_fraction of equity.")
     bp.add_argument("--position-fraction", type=float, default=0.1, help="Fraction of equity per trade when --position-size-mode=fixed_fraction.")
@@ -628,7 +722,7 @@ def main() -> int:
     xv_parser = subparsers.add_parser("run-cross-venue", help="Run cross-venue evaluation and produce a validated bundle.")
     xv_parser.add_argument("--predictions", type=Path, required=True, help="JSON file with predictions array.")
     xv_parser.add_argument("--prices", type=Path, required=True, help="JSON file with prices array.")
-    xv_parser.add_argument("--venues", type=Path, required=True, help="JSON file with venues array [{name, taker_fee_bps, maker_fee_bps, latency_ms}].")
+    xv_parser.add_argument("--venues", type=Path, required=True, help="JSON file with venues array [{name, taker_fee_rate, maker_fee_rate, latency_ms}].")
     xv_parser.add_argument("--output", type=Path, default=Path("artifacts/cross_venue"), help="Output bundle directory.")
     xv_parser.add_argument("--max-staleness", type=int, default=10, help="Max staleness steps for sensitivity sweep.")
     xv_parser.add_argument("--name", default=None, help="Bundle name.")
@@ -677,6 +771,20 @@ def main() -> int:
     cr_parser.add_argument("--dry-run", action="store_true", help="Run without publishing results to Dragonfly.")
     cr_parser.add_argument("--max-candidates", type=int, default=None, help="Override max candidates per cycle.")
     cr_parser.add_argument("--categories", type=str, default=None, help="Comma-separated leaderboard categories (e.g. CRYPTO,OVERALL).")
+
+    # Migration tracking — on-chain fund tracing for leader alias/fleet detection
+    mig_parser = subparsers.add_parser("migration", help="Leader wallet migration tracking and alias detection.")
+    mig_sub = mig_parser.add_subparsers(dest="migration_command", help="Migration subcommand")
+    scan_parser = mig_sub.add_parser("scan", help="Scan a leader wallet for fund migrations.")
+    scan_parser.add_argument("address", help="Leader wallet address (0x...).")
+    scan_parser.add_argument("--portfolio-usd", type=float, default=None, help="Known portfolio value for confidence scoring.")
+    scan_parser.add_argument("--fleet", action="store_true", help="Enable recursive fleet detection (multi-hop, fan-out).")
+    scan_parser.add_argument("--max-depth", type=int, default=3, help="Max hop depth for fleet scan (default: 3).")
+    scan_parser.add_argument("--json", action="store_true", dest="json_output", help="Output raw JSON instead of formatted text.")
+
+    aliases_parser = mig_sub.add_parser("aliases", help="List known aliases for a leader address.")
+    aliases_parser.add_argument("address", help="Leader wallet address (0x...).")
+    aliases_parser.add_argument("--json", action="store_true", dest="json_output", help="Output raw JSON.")
 
     args = parser.parse_args()
 
@@ -952,6 +1060,8 @@ def main() -> int:
         else:
             print(f"Dry run: {len(result.candidates)} candidates (not published).")
         return 0
+    if args.command == "migration":
+        return _cmd_migration(args)
     if args.command == "validate-artifact":
         from mentat.export.bundle_validator import BundleValidationError, validate_bundle
         try:
@@ -1034,8 +1144,8 @@ def main() -> int:
             config.max_drawdown_pct_for_export = args.max_drawdown_pct
         if args.latency_snapshots != 0:
             config.latency_snapshots = args.latency_snapshots
-        if args.slippage_bps != 0.0:
-            config.slippage_bps = args.slippage_bps
+        if args.slippage_ticks != 0.0:
+            config.slippage_ticks = args.slippage_ticks
         if args.starting_equity != 100_000.0:
             config.starting_equity = args.starting_equity
         if getattr(args, "position_size_mode", "fixed") != "fixed":
@@ -1083,7 +1193,7 @@ def main() -> int:
             min_sharpe_for_export=args.min_sharpe,
             max_drawdown_pct_for_export=args.max_drawdown_pct,
             latency_snapshots=args.latency_snapshots,
-            slippage_bps=args.slippage_bps,
+            slippage_ticks=args.slippage_ticks,
             starting_equity=args.starting_equity,
             position_size_mode=getattr(args, "position_size_mode", "fixed"),
             position_fraction=getattr(args, "position_fraction", 0.1),
