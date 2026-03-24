@@ -2858,10 +2858,16 @@ def rebalancing_status() -> dict[str, Any]:
 @app.get("/api/rebalancing/history")
 def rebalancing_history(
     limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    trigger_type: str | None = Query(None),
 ) -> list[dict[str, Any]]:
-    """Get recent rebalance history."""
+    """Get recent rebalance history.
+
+    Supports pagination via ``limit``/``offset`` and optional filtering by
+    ``trigger_type`` (e.g. ``regime_change``, ``drift_alert``).
+    """
     reactor = _get_rebalancing_reactor()
-    return reactor.get_history(limit=limit)
+    return reactor.get_history(limit=limit, offset=offset, trigger_type=trigger_type)
 
 
 class RebalanceConfigUpdate(BaseModel):

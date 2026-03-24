@@ -136,6 +136,16 @@ REBALANCE_COOLDOWN_SKIPPED = Counter(
     "Rebalance requests skipped due to cooldown",
     registry=REGISTRY,
 )
+REBALANCE_DURATION_MS = Histogram(
+    "mentat_rebalance_duration_ms",
+    "Rebalance optimization duration in milliseconds",
+    registry=REGISTRY,
+)
+REBALANCE_WEIGHT_DELTA_AVG = Gauge(
+    "mentat_rebalance_weight_delta_avg",
+    "Average absolute weight delta from last rebalance",
+    registry=REGISTRY,
+)
 DISCOVERY_CANDIDATES = Counter(
     "mentat_discovery_candidates_total",
     "Total leader candidates discovered",
@@ -201,6 +211,8 @@ __all__ = [
     "ATTRIBUTION_COMPUTED",
     "REBALANCE_TOTAL",
     "REBALANCE_COOLDOWN_SKIPPED",
+    "REBALANCE_DURATION_MS",
+    "REBALANCE_WEIGHT_DELTA_AVG",
     "DISCOVERY_CANDIDATES",
     "DISCOVERY_NEW_LEADERS",
     "LEADER_REPUTATION_SCORE",
