@@ -23,13 +23,13 @@ def transition_matrix_similarity(mat_a: np.ndarray, mat_b: np.ndarray) -> float:
     # Normalize by size
     return float(frob / np.linalg.norm(mat_a, ord='fro'))
 
-def economic_impact(df: pd.DataFrame, label_col: str = "regime_label", price_col: str = "close", fee_bps: float = 10.0) -> Tuple[float, float]:
+def economic_impact(df: pd.DataFrame, label_col: str = "regime_label", price_col: str = "close", fee_rate: float = 0.02) -> Tuple[float, float]:
     """Simple backtest: go long when label is 1, short when -1, flat otherwise.
     Returns (sharpe, net_pnl).
     """
     positions = df[label_col].replace({0: 0})
     returns = df[price_col].pct_change().fillna(0)
-    pnl = positions.shift(1) * returns - fee_bps / 10_000 * np.abs(positions.shift(1))
+    pnl = positions.shift(1) * returns - fee_rate * np.abs(positions.shift(1))
     net_pnl = pnl.sum()
     if pnl.std() == 0:
         sharpe = 0.0

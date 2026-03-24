@@ -27,15 +27,15 @@ def _make_data(n: int = 300, seed: int = 42):
 
 
 VENUES = [
-    {"name": "binance", "taker_fee_bps": 10.0, "maker_fee_bps": 5.0, "latency_ms": 50.0},
-    {"name": "dydx", "taker_fee_bps": 5.0, "maker_fee_bps": 2.0, "latency_ms": 200.0},
+    {"name": "binance", "taker_fee_rate": 0.001, "maker_fee_rate": 0.0005, "latency_ms": 50.0},
+    {"name": "dydx", "taker_fee_rate": 0.0005, "maker_fee_rate": 0.0002, "latency_ms": 200.0},
 ]
 
 
 def test_evaluate_venue_returns_metrics() -> None:
     """Evaluate returns dict with expected keys."""
     preds, px = _make_data()
-    vc = VenueConfig(name="test", taker_fee_bps=10.0)
+    vc = VenueConfig(name="test", taker_fee_rate=0.02)
     metrics = evaluate_venue(preds, px, vc)
     assert "venue" in metrics
     assert "net_pnl" in metrics
@@ -46,7 +46,7 @@ def test_evaluate_venue_returns_metrics() -> None:
 def test_evaluate_venue_staleness_degrades() -> None:
     """Higher staleness should generally reduce performance (or not improve it)."""
     preds, px = _make_data()
-    vc = VenueConfig(name="test", taker_fee_bps=10.0)
+    vc = VenueConfig(name="test", taker_fee_rate=0.02)
     m0 = evaluate_venue(preds, px, vc, staleness_steps=0)
     m5 = evaluate_venue(preds, px, vc, staleness_steps=5)
     # Allow some noise, but extreme staleness shouldn't help much
@@ -58,7 +58,7 @@ def test_evaluate_venue_staleness_degrades() -> None:
 def test_staleness_sensitivity_length() -> None:
     """Staleness sweep returns max_staleness + 1 entries."""
     preds, px = _make_data()
-    vc = VenueConfig(name="test", taker_fee_bps=10.0)
+    vc = VenueConfig(name="test", taker_fee_rate=0.02)
     results = staleness_sensitivity(preds, px, vc, max_staleness=5)
     assert len(results) == 6  # 0 through 5
 
@@ -66,7 +66,7 @@ def test_staleness_sensitivity_length() -> None:
 def test_staleness_sensitivity_steps() -> None:
     """Each entry has correct staleness_steps value."""
     preds, px = _make_data()
-    vc = VenueConfig(name="test", taker_fee_bps=10.0)
+    vc = VenueConfig(name="test", taker_fee_rate=0.02)
     results = staleness_sensitivity(preds, px, vc, max_staleness=3)
     steps = [r["staleness_steps"] for r in results]
     assert steps == [0, 1, 2, 3]

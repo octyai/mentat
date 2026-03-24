@@ -39,14 +39,14 @@ class _ExecMockBackend:
         with self._lock:
             if "execution_results" in s and s.startswith("insert"):
                 (trade_id, strategy_id, model_id, venue, side, price, size, fee,
-                 timestamp_ms, market_id, slippage_bps, latency_ms, settled,
+                 timestamp_ms, market_id, slippage_ticks, latency_ms, settled,
                  settlement_price, realized_pnl, model_predicted_score, signal_ts_ms,
                  leader_address, regime_label) = params
                 self._executions[trade_id] = {
                     "trade_id": trade_id, "strategy_id": strategy_id, "model_id": model_id,
                     "venue": venue, "side": side, "price": float(price), "size": float(size),
                     "fee": float(fee), "timestamp_ms": timestamp_ms, "market_id": market_id,
-                    "slippage_bps": slippage_bps, "latency_ms": latency_ms,
+                    "slippage_ticks": slippage_ticks, "latency_ms": latency_ms,
                     "settled": bool(settled) if settled else False,
                     "settlement_price": settlement_price,
                     "realized_pnl": float(realized_pnl) if realized_pnl is not None else None,
@@ -154,13 +154,13 @@ class _ExecMockBackend:
                 total_pnl = sum(r.get("realized_pnl") or 0.0 for r in rows if r.get("settled"))
                 latencies = [r["latency_ms"] for r in rows if r.get("latency_ms") is not None]
                 avg_latency = sum(latencies) / len(latencies) if latencies else None
-                slippages = [r["slippage_bps"] for r in rows if r.get("slippage_bps") is not None]
+                slippages = [r["slippage_ticks"] for r in rows if r.get("slippage_ticks") is not None]
                 avg_slippage = sum(slippages) / len(slippages) if slippages else None
                 total_fees = sum(r.get("fee") or 0.0 for r in rows)
                 return {
                     "n_trades": n_trades, "n_settled": n_settled,
                     "total_pnl": total_pnl, "avg_latency_ms": avg_latency,
-                    "avg_slippage_bps": avg_slippage, "total_fees": total_fees,
+                    "avg_slippage_ticks": avg_slippage, "total_fees": total_fees,
                 }
 
             # win count

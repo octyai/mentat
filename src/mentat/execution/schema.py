@@ -30,7 +30,7 @@ class ExecutionResult:
     fee: float
     timestamp_ms: int
     market_id: str = ""
-    slippage_bps: float = 0.0
+    slippage_ticks: float = 0.0
     latency_ms: float = 0.0
     # Optional: set by Crank when event settles
     settled: bool = False
@@ -55,7 +55,7 @@ class ExecutionResult:
             "fee": self.fee,
             "timestamp_ms": self.timestamp_ms,
             "market_id": self.market_id,
-            "slippage_bps": self.slippage_bps,
+            "slippage_ticks": self.slippage_ticks,
             "latency_ms": self.latency_ms,
             "settled": self.settled,
             "settlement_price": self.settlement_price,
@@ -79,7 +79,7 @@ class ExecutionResult:
             fee=float(data.get("fee", 0)),
             timestamp_ms=int(data.get("timestamp_ms", 0)),
             market_id=data.get("market_id", ""),
-            slippage_bps=float(data.get("slippage_bps", 0)),
+            slippage_ticks=float(data.get("slippage_ticks", data.get("slippage_bps", 0))),
             latency_ms=float(data.get("latency_ms", 0)),
             settled=bool(data.get("settled", False)),
             settlement_price=data.get("settlement_price"),

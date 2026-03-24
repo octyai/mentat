@@ -80,7 +80,7 @@ def compare_live_vs_backtest(
         "live_n_settled": live.get("n_settled", 0),
         "prediction_accuracy": prediction_acc.get("accuracy", 0),
         "avg_latency_ms": live.get("avg_latency_ms", 0),
-        "avg_slippage_bps": live.get("avg_slippage_bps", 0),
+        "avg_slippage_ticks": live.get("avg_slippage_ticks", 0),
     }
 
     result = LiveVsBacktestComparison(
@@ -130,7 +130,7 @@ def build_performance_snapshot(
         "prediction_accuracy": pred_acc.get("accuracy", 0),
         "data": {
             "total_fees": metrics.get("total_fees", 0),
-            "avg_slippage_bps": metrics.get("avg_slippage_bps", 0),
+            "avg_slippage_ticks": metrics.get("avg_slippage_ticks", 0),
             "pred_total": pred_acc.get("total", 0),
             "pred_correct": pred_acc.get("correct_count", 0),
         },

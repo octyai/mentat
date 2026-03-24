@@ -44,7 +44,7 @@ def compute_kalshi_trade_edges(
     out = df.copy()
     if "fair_prob" not in out.columns:
         out["edge"] = 0.0
-        out["edge_bps"] = 0.0
+        out["edge_ticks"] = 0.0
         out["favorable"] = False
         return out
 
@@ -54,7 +54,7 @@ def compute_kalshi_trade_edges(
     ])
 
     out["edge"] = edges
-    out["edge_bps"] = edges * 10_000
+    out["edge_ticks"] = edges * 100  # ticks (cents)
     out["favorable"] = edges > 0
 
     return out

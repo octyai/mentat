@@ -101,11 +101,11 @@ def compute_depth_profile(
 
 
 def compute_liquidity_score(
-    spread_bps: float,
+    spread_ticks: float,
     bid_depth_5: float,
     ask_depth_5: float,
     *,
-    spread_benchmark_bps: float = 10.0,
+    spread_benchmark_ticks: float = 2.0,
     depth_benchmark: float = 10000.0,
     resilience_ratio: float | None = None,
 ) -> LiquidityScore:
@@ -118,10 +118,10 @@ def compute_liquidity_score(
     - Resilience: provided externally or defaults to 50
 
     Args:
-        spread_bps: Current bid-ask spread in basis points.
+        spread_ticks: Current bid-ask spread in ticks (cents).
         bid_depth_5: Total bid depth at top 5 levels.
         ask_depth_5: Total ask depth at top 5 levels.
-        spread_benchmark_bps: Benchmark spread for scoring (lower = more stringent).
+        spread_benchmark_ticks: Benchmark spread for scoring (lower = more stringent).
         depth_benchmark: Benchmark depth for scoring.
         resilience_ratio: Optional resilience metric (0-1). If None, defaults to 0.5.
 
@@ -129,7 +129,7 @@ def compute_liquidity_score(
         LiquidityScore with composite score and grade.
     """
     # Spread component: tighter is better
-    spread_score = max(0.0, 1.0 - spread_bps / spread_benchmark_bps) * 100
+    spread_score = max(0.0, 1.0 - spread_ticks / spread_benchmark_ticks) * 100
 
     # Depth component: deeper is better
     avg_depth = (bid_depth_5 + ask_depth_5) / 2.0

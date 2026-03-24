@@ -23,7 +23,7 @@ class ExecutionSlice:
     size_fraction: float  # Fraction of total order for this slice
     cumulative_fraction: float  # Cumulative fraction executed
     expected_price: float
-    expected_slippage_bps: float
+    expected_slippage_ticks: float
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -32,7 +32,7 @@ class ExecutionSlice:
             "size_fraction": round(self.size_fraction, 6),
             "cumulative_fraction": round(self.cumulative_fraction, 6),
             "expected_price": round(self.expected_price, 8),
-            "expected_slippage_bps": round(self.expected_slippage_bps, 4),
+            "expected_slippage_ticks": round(self.expected_slippage_ticks, 4),
         }
 
 
@@ -44,10 +44,10 @@ class ExecAlgoResult:
     n_slices: int
     avg_price: float
     vwap_price: float  # Market VWAP for comparison
-    total_slippage_bps: float
-    market_impact_bps: float
+    total_slippage_ticks: float
+    market_impact_ticks: float
     timing_risk: float  # Std dev of per-slice execution prices
-    implementation_shortfall_bps: float
+    implementation_shortfall_ticks: float
     slices: list[ExecutionSlice] = field(default_factory=list)
     details: dict[str, Any] = field(default_factory=dict)
 
@@ -58,10 +58,10 @@ class ExecAlgoResult:
             "n_slices": self.n_slices,
             "avg_price": round(self.avg_price, 8),
             "vwap_price": round(self.vwap_price, 8),
-            "total_slippage_bps": round(self.total_slippage_bps, 4),
-            "market_impact_bps": round(self.market_impact_bps, 4),
+            "total_slippage_ticks": round(self.total_slippage_ticks, 4),
+            "market_impact_ticks": round(self.market_impact_ticks, 4),
             "timing_risk": round(self.timing_risk, 8),
-            "implementation_shortfall_bps": round(self.implementation_shortfall_bps, 4),
+            "implementation_shortfall_ticks": round(self.implementation_shortfall_ticks, 4),
             "slices": [s.to_dict() for s in self.slices],
             "details": self.details,
         }
@@ -89,9 +89,9 @@ class OptimalSplitResult:
     n_slices: int
     kyle_lambda: float
     optimal_slice_sizes: list[float]
-    expected_total_impact_bps: float
-    naive_impact_bps: float  # Impact if executed all at once
-    impact_savings_bps: float
+    expected_total_impact_ticks: float
+    naive_impact_ticks: float  # Impact if executed all at once
+    impact_savings_ticks: float
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -99,9 +99,9 @@ class OptimalSplitResult:
             "n_slices": self.n_slices,
             "kyle_lambda": round(self.kyle_lambda, 8),
             "optimal_slice_sizes": [round(s, 4) for s in self.optimal_slice_sizes],
-            "expected_total_impact_bps": round(self.expected_total_impact_bps, 4),
-            "naive_impact_bps": round(self.naive_impact_bps, 4),
-            "impact_savings_bps": round(self.impact_savings_bps, 4),
+            "expected_total_impact_ticks": round(self.expected_total_impact_ticks, 4),
+            "naive_impact_ticks": round(self.naive_impact_ticks, 4),
+            "impact_savings_ticks": round(self.impact_savings_ticks, 4),
         }
 
 
@@ -162,9 +162,9 @@ class ExecAlgoSimulator:
             price = float(self._prices[idx])
             # Simple linear impact model: impact proportional to slice_size / volume
             vol_at_idx = float(self._volumes[idx]) if self._volumes[idx] > 0 else 1.0
-            impact_bps = (slice_size / vol_at_idx) * 100  # Simplified impact
-            impact_bps = min(impact_bps, 50.0)  # Cap at 50 bps
-            exec_price = price * (1 + impact_bps / 10000)
+            impact_ticks = (slice_size / vol_at_idx)  # participation rate as ticks
+            impact_ticks = min(impact_ticks, 5.0)  # cap at 5 ticks
+            exec_price = price + impact_ticks * 0.01  # additive
 
             cumulative += size_fraction
             slices.append(ExecutionSlice(
@@ -173,15 +173,15 @@ class ExecAlgoSimulator:
                 size_fraction=size_fraction,
                 cumulative_fraction=min(cumulative, 1.0),
                 expected_price=exec_price,
-                expected_slippage_bps=impact_bps,
+                expected_slippage_ticks=impact_ticks,
             ))
             exec_prices.append(exec_price)
 
         avg_price = float(np.mean(exec_prices))
         timing_risk = float(np.std(exec_prices))
-        total_slippage = (avg_price / self._ref_price - 1) * 10000
-        market_impact = float(np.mean([s.expected_slippage_bps for s in slices]))
-        impl_shortfall = (avg_price - self._ref_price) / self._ref_price * 10000
+        total_slippage = (avg_price - self._ref_price) * 100  # ticks
+        market_impact = float(np.mean([s.expected_slippage_ticks for s in slices]))
+        impl_shortfall = (avg_price - self._ref_price) * 100  # ticks
 
         return ExecAlgoResult(
             algorithm="TWAP",
@@ -189,10 +189,10 @@ class ExecAlgoSimulator:
             n_slices=n_slices,
             avg_price=avg_price,
             vwap_price=self._vwap,
-            total_slippage_bps=total_slippage,
-            market_impact_bps=market_impact,
+            total_slippage_ticks=total_slippage,
+            market_impact_ticks=market_impact,
             timing_risk=timing_risk,
-            implementation_shortfall_bps=impl_shortfall,
+            implementation_shortfall_ticks=impl_shortfall,
             slices=slices,
         )
 
@@ -227,9 +227,9 @@ class ExecAlgoSimulator:
             slice_size = self._total_size * size_frac
 
             vol_at_idx = float(self._volumes[idx]) if self._volumes[idx] > 0 else 1.0
-            impact_bps = (slice_size / vol_at_idx) * 100
-            impact_bps = min(impact_bps, 50.0)
-            exec_price = price * (1 + impact_bps / 10000)
+            impact_ticks = (slice_size / vol_at_idx)  # participation rate as ticks
+            impact_ticks = min(impact_ticks, 5.0)  # cap at 5 ticks
+            exec_price = price + impact_ticks * 0.01  # additive
 
             cumulative += size_frac
             slices.append(ExecutionSlice(
@@ -238,7 +238,7 @@ class ExecAlgoSimulator:
                 size_fraction=size_frac,
                 cumulative_fraction=min(cumulative, 1.0),
                 expected_price=exec_price,
-                expected_slippage_bps=impact_bps,
+                expected_slippage_ticks=impact_ticks,
             ))
             exec_prices.append(exec_price)
 
@@ -246,9 +246,9 @@ class ExecAlgoSimulator:
         weights = np.array([s.size_fraction for s in slices])
         avg_price = float(np.average(exec_prices, weights=weights)) if np.sum(weights) > 0 else float(np.mean(exec_prices))
         timing_risk = float(np.std(exec_prices))
-        total_slippage = (avg_price / self._ref_price - 1) * 10000
-        market_impact = float(np.average([s.expected_slippage_bps for s in slices], weights=weights))
-        impl_shortfall = (avg_price - self._ref_price) / self._ref_price * 10000
+        total_slippage = (avg_price - self._ref_price) * 100  # ticks
+        market_impact = float(np.average([s.expected_slippage_ticks for s in slices], weights=weights))
+        impl_shortfall = (avg_price - self._ref_price) * 100  # ticks
 
         return ExecAlgoResult(
             algorithm="VWAP",
@@ -256,10 +256,10 @@ class ExecAlgoSimulator:
             n_slices=n_slices,
             avg_price=avg_price,
             vwap_price=self._vwap,
-            total_slippage_bps=total_slippage,
-            market_impact_bps=market_impact,
+            total_slippage_ticks=total_slippage,
+            market_impact_ticks=market_impact,
             timing_risk=timing_risk,
-            implementation_shortfall_bps=impl_shortfall,
+            implementation_shortfall_ticks=impl_shortfall,
             slices=slices,
         )
 
@@ -301,7 +301,7 @@ class ExecAlgoSimulator:
 
             # Kyle's lambda impact: dP = lambda * order_flow
             impact = kyle_lambda * slice_size
-            impact_bps = (impact / price) * 10000 if price > 0 else 0
+            impact_ticks = impact * 100  # convert to ticks
             cumulative_impact += impact
 
             exec_price = price + cumulative_impact
@@ -313,16 +313,16 @@ class ExecAlgoSimulator:
                 size_fraction=size_frac,
                 cumulative_fraction=min(cumulative, 1.0),
                 expected_price=exec_price,
-                expected_slippage_bps=impact_bps,
+                expected_slippage_ticks=impact_ticks,
             ))
             exec_prices.append(exec_price)
 
         weights = np.array([s.size_fraction for s in slices])
         avg_price = float(np.average(exec_prices, weights=weights))
         timing_risk = float(np.std(exec_prices))
-        total_slippage = (avg_price / self._ref_price - 1) * 10000
-        market_impact = cumulative_impact / self._ref_price * 10000
-        impl_shortfall = (avg_price - self._ref_price) / self._ref_price * 10000
+        total_slippage = (avg_price - self._ref_price) * 100  # ticks
+        market_impact = cumulative_impact * 100  # ticks
+        impl_shortfall = (avg_price - self._ref_price) * 100  # ticks
 
         return ExecAlgoResult(
             algorithm="optimal_split",
@@ -330,10 +330,10 @@ class ExecAlgoSimulator:
             n_slices=n_slices,
             avg_price=avg_price,
             vwap_price=self._vwap,
-            total_slippage_bps=total_slippage,
-            market_impact_bps=market_impact,
+            total_slippage_ticks=total_slippage,
+            market_impact_ticks=market_impact,
             timing_risk=timing_risk,
-            implementation_shortfall_bps=impl_shortfall,
+            implementation_shortfall_ticks=impl_shortfall,
             slices=slices,
             details={"kyle_lambda": kyle_lambda},
         )
@@ -352,7 +352,7 @@ class ExecAlgoSimulator:
         algorithms = [twap, vwap, optimal]
 
         # Rank by implementation shortfall (lowest is best)
-        ranked = sorted(algorithms, key=lambda a: a.implementation_shortfall_bps)
+        ranked = sorted(algorithms, key=lambda a: a.implementation_shortfall_ticks)
         ranking = [a.algorithm for a in ranked]
 
         return ComparisonResult(
@@ -366,7 +366,6 @@ def compute_optimal_split(
     total_size: float,
     kyle_lambda: float,
     n_slices: int = 10,
-    reference_price: float = 1.0,
 ) -> OptimalSplitResult:
     """Compute optimal order splitting using Kyle's lambda.
 
@@ -375,11 +374,12 @@ def compute_optimal_split(
     (because impact is linear: total_impact = lambda * sum(sizes) = lambda * total_size).
     However, with temporary impact decay, slight front-loading helps.
 
+    Impact is expressed in ticks (cents, additive).
+
     Args:
         total_size: Total order size to split.
         kyle_lambda: Kyle's lambda (price impact coefficient).
         n_slices: Number of time slices.
-        reference_price: Reference price for bps calculation.
     """
     if total_size <= 0:
         raise ValueError(f"total_size must be > 0, got {total_size}")
@@ -397,20 +397,20 @@ def compute_optimal_split(
     # Total cost = sum over i of (lambda * i * slice_size) * slice_size
     #            = lambda * slice_size^2 * n*(n-1)/2
     total_impact = kyle_lambda * slice_size * slice_size * n_slices * (n_slices - 1) / 2
-    total_impact_bps = (total_impact / reference_price) * 10000 if reference_price > 0 else 0
+    total_impact_ticks = total_impact * 100  # convert to ticks (cents)
 
     # Naive (single execution) impact
-    naive_impact = kyle_lambda * total_size * total_size / 2  # Simplified
-    naive_impact_bps = (naive_impact / reference_price) * 10000 if reference_price > 0 else 0
+    naive_impact = kyle_lambda * total_size * total_size / 2
+    naive_impact_ticks = naive_impact * 100  # convert to ticks (cents)
 
-    savings = naive_impact_bps - total_impact_bps
+    savings = naive_impact_ticks - total_impact_ticks
 
     return OptimalSplitResult(
         total_size=total_size,
         n_slices=n_slices,
         kyle_lambda=kyle_lambda,
         optimal_slice_sizes=optimal_sizes,
-        expected_total_impact_bps=total_impact_bps,
-        naive_impact_bps=naive_impact_bps,
-        impact_savings_bps=max(0, savings),
+        expected_total_impact_ticks=total_impact_ticks,
+        naive_impact_ticks=naive_impact_ticks,
+        impact_savings_ticks=max(0, savings),
     )

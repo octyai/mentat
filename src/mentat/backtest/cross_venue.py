@@ -18,8 +18,8 @@ logger = logging.getLogger(__name__)
 class VenueConfig:
     """Configuration for a single venue evaluation."""
     name: str
-    taker_fee_bps: float = 10.0
-    maker_fee_bps: float = 5.0
+    taker_fee_rate: float = 0.02  # fraction (e.g. 0.02 = 2%)
+    maker_fee_rate: float = 0.01  # fraction (e.g. 0.01 = 1%)
     latency_ms: float = 0.0  # Signal staleness in ms
 
 
@@ -48,7 +48,7 @@ def evaluate_venue(
     if n < 10:
         return {
             "venue": venue.name, "net_pnl": 0.0, "sharpe": 0.0,
-            "hit_rate": 0.0, "n_trades": 0, "avg_cost_bps": 0.0,
+            "hit_rate": 0.0, "n_trades": 0, "avg_cost_ticks": 0.0,
         }
 
     # Apply staleness
@@ -62,8 +62,7 @@ def evaluate_venue(
     signals = signals[:-1]  # align
 
     # Apply fees
-    fee_bps = venue.taker_fee_bps
-    trade_cost = fee_bps / 10_000.0
+    trade_cost = venue.taker_fee_rate
     trades = np.diff(signals)
     n_trades = int(np.count_nonzero(trades))
 
@@ -85,8 +84,8 @@ def evaluate_venue(
         "sharpe": round(sharpe, 4),
         "hit_rate": round(hit_rate, 4),
         "n_trades": n_trades,
-        "avg_cost_bps": round(avg_cost * 10_000, 2),
-        "fee_bps": venue.taker_fee_bps,
+        "avg_cost_ticks": round(avg_cost * 100, 2),
+        "fee_rate": venue.taker_fee_rate,
         "latency_ms": venue.latency_ms,
         "staleness_steps": staleness_steps,
     }
@@ -122,7 +121,7 @@ def build_cross_venue_bundle(
     Args:
         predictions: Model prediction scores.
         prices: Price series.
-        venues: List of venue config dicts with name, taker_fee_bps, maker_fee_bps, latency_ms.
+        venues: List of venue config dicts with name, taker_fee_rate, maker_fee_rate, latency_ms.
         output_dir: Bundle output directory.
         max_staleness: Max staleness steps for sensitivity sweep.
         name: Bundle name.
@@ -176,13 +175,13 @@ def build_cross_venue_bundle(
     # Report
     lines = ["# Cross-Venue Evaluation Report\n"]
     lines.append("## Venue Comparison\n")
-    lines.append("| Venue | Net PnL | Sharpe | Hit Rate | Trades | Fee (bps) | Latency (ms) |")
-    lines.append("|-------|---------|--------|----------|--------|-----------|--------------|")
+    lines.append("| Venue | Net PnL | Sharpe | Hit Rate | Trades | Fee Rate | Latency (ms) |")
+    lines.append("|-------|---------|--------|----------|--------|----------|--------------|")
     for m in venue_metrics:
         lines.append(
             f"| {m['venue']} | {m['net_pnl']:.4f} | {m['sharpe']:.4f} "
             f"| {m['hit_rate']:.4f} | {m['n_trades']} "
-            f"| {m['fee_bps']} | {m['latency_ms']} |"
+            f"| {m['fee_rate']} | {m['latency_ms']} |"
         )
     lines.append("")
     lines.append("## Staleness Sensitivity\n")
@@ -248,13 +247,13 @@ def compare_venue_strategies(
     worst = sorted_venues[-1]
 
     sharpe_delta = best.get("sharpe", 0) - worst.get("sharpe", 0)
-    fee_drag_delta = worst.get("avg_cost_bps", 0) - best.get("avg_cost_bps", 0)
+    fee_drag_delta = worst.get("avg_cost_ticks", 0) - best.get("avg_cost_ticks", 0)
 
     summary_lines = ["Cross-Venue Comparison:"]
     for v in sorted_venues:
         summary_lines.append(
             f"  {v.get('venue', '?')}: sharpe={v.get('sharpe', 0):.4f} "
-            f"pnl={v.get('net_pnl', 0):.4f} fee_bps={v.get('fee_bps', 0)}"
+            f"pnl={v.get('net_pnl', 0):.4f} fee_rate={v.get('fee_rate', 0)}"
         )
     summary_lines.append(f"  best={best.get('venue', '?')} sharpe_delta={sharpe_delta:.4f}")
 

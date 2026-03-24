@@ -166,8 +166,8 @@ class TestCrossVenueComparison:
     def test_basic_comparison(self):
         from mentat.backtest.cross_venue import compare_venue_strategies
         metrics = [
-            {"venue": "polymarket", "sharpe": 1.5, "net_pnl": 100, "avg_cost_bps": 20, "fee_bps": 200},
-            {"venue": "kalshi", "sharpe": 1.2, "net_pnl": 80, "avg_cost_bps": 10, "fee_bps": 70},
+            {"venue": "polymarket", "sharpe": 1.5, "net_pnl": 100, "avg_cost_ticks": 2.0, "fee_rate": 0.02},
+            {"venue": "kalshi", "sharpe": 1.2, "net_pnl": 80, "avg_cost_ticks": 1.0, "fee_rate": 0.07},
         ]
         result = compare_venue_strategies(metrics)
         assert result.best_venue == "polymarket"
@@ -180,7 +180,7 @@ class TestCrossVenueComparison:
 
     def test_to_dict(self):
         from mentat.backtest.cross_venue import compare_venue_strategies
-        metrics = [{"venue": "a", "sharpe": 1.0, "net_pnl": 50, "avg_cost_bps": 5, "fee_bps": 10}]
+        metrics = [{"venue": "a", "sharpe": 1.0, "net_pnl": 50, "avg_cost_ticks": 0.5, "fee_rate": 0.01}]
         result = compare_venue_strategies(metrics)
         d = result.to_dict()
         assert "venues" in d

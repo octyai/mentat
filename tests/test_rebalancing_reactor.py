@@ -90,7 +90,7 @@ class TestRebalanceConfig:
         assert cfg.auto_execute is False
         assert cfg.min_weight_shift == 0.05
         assert cfg.dedup_window_seconds == 60.0
-        assert "settled_trade_pnl_bps" in cfg.trigger_thresholds
+        assert "settled_trade_pnl_ticks" in cfg.trigger_thresholds
         assert "new_leader_min_confidence" in cfg.trigger_thresholds
         assert "drift_alert_quality_delta" in cfg.trigger_thresholds
 
@@ -321,40 +321,40 @@ class TestTriggerDeduplication:
 
 class TestTriggerThresholds:
     def test_trigger_threshold_filters_low_pnl(self):
-        """TRADE_SETTLED with pnl_bps below threshold is filtered."""
+        """TRADE_SETTLED with pnl_ticks below threshold is filtered."""
         from mentat.polymarket.rebalancing import RebalanceConfig, RebalancingReactor
         from mentat.api.event_bus import EventType
 
         cfg = RebalanceConfig(
             cooldown_seconds=0,
             dedup_window_seconds=0,
-            trigger_thresholds={"settled_trade_pnl_bps": 100.0},
+            trigger_thresholds={"settled_trade_pnl_ticks": 1.0},
         )
         reactor = RebalancingReactor(backend=_RebMockBackend(), config=cfg)
 
-        ev = _make_fake_event(EventType.TRADE_SETTLED, "e1", {"pnl_bps": 50.0})
+        ev = _make_fake_event(EventType.TRADE_SETTLED, "e1", {"pnl_ticks": 0.5})
         reactor._handle_event(ev)
 
-        assert reactor.get_history() == [], "low pnl_bps should be filtered out"
+        assert reactor.get_history() == [], "low pnl_ticks should be filtered out"
         reactor.close()
 
     def test_trigger_threshold_passes_high_pnl(self):
-        """TRADE_SETTLED with pnl_bps above threshold reaches evaluate."""
+        """TRADE_SETTLED with pnl_ticks above threshold reaches evaluate."""
         from mentat.polymarket.rebalancing import RebalanceConfig, RebalancingReactor
         from mentat.api.event_bus import EventType
 
         cfg = RebalanceConfig(
             cooldown_seconds=0,
             dedup_window_seconds=0,
-            trigger_thresholds={"settled_trade_pnl_bps": 100.0},
+            trigger_thresholds={"settled_trade_pnl_ticks": 1.0},
         )
         reactor = RebalancingReactor(backend=_RebMockBackend(), config=cfg)
 
-        ev = _make_fake_event(EventType.TRADE_SETTLED, "e1", {"pnl_bps": 200.0})
+        ev = _make_fake_event(EventType.TRADE_SETTLED, "e1", {"pnl_ticks": 3.0})
         reactor._handle_event(ev)
 
         history = reactor.get_history()
-        assert len(history) == 1, "high pnl_bps should pass through to evaluate"
+        assert len(history) == 1, "high pnl_ticks should pass through to evaluate"
         reactor.close()
 
     def test_trigger_threshold_filters_low_confidence(self):

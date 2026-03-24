@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS timeseries.execution_results (
     fee NUMERIC(18,9) NOT NULL,
     timestamp_ms BIGINT NOT NULL,
     market_id TEXT DEFAULT '',
-    slippage_bps NUMERIC(18,9) DEFAULT 0,
+    slippage_ticks NUMERIC(18,9) DEFAULT 0,
     latency_ms DOUBLE PRECISION DEFAULT 0,
     settled BOOLEAN DEFAULT FALSE,
     settlement_price NUMERIC(18,9),

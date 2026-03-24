@@ -62,8 +62,8 @@ def run_backtest_onnx(
     sell_threshold: float = 0.0,
     latency_snapshots: int = 0,
     starting_equity: float = 100_000.0,
-    slippage_bps: float = 0.0,
-    taker_fee_bps: float = 10.0,
+    slippage_ticks: float = 0.0,
+    taker_fee_rate: float = 0.02,
     size: float = 1.0,
     position_size_mode: str = "fixed",
     position_fraction: float = 0.1,
@@ -81,8 +81,8 @@ def run_backtest_onnx(
         sell_threshold: Score < this -> sell.
         latency_snapshots: Fill delay in snapshots.
         starting_equity: Starting equity for backtest.
-        slippage_bps: Slippage in basis points.
-        taker_fee_bps: Taker fee in basis points.
+        slippage_ticks: Slippage in ticks (1 tick = 1 cent = $0.01).
+        taker_fee_rate: Taker fee as fraction (e.g. 0.02 = 2%).
         size: Fixed size per trade (used when position_size_mode == "fixed").
         position_size_mode: "fixed" or "fixed_fraction".
         position_fraction: Fraction of equity per trade when position_size_mode == "fixed_fraction".
@@ -102,8 +102,8 @@ def run_backtest_onnx(
         size=size,
         position_size_mode=position_size_mode,
         position_fraction=position_fraction,
-        taker_fee_bps=taker_fee_bps,
-        slippage_bps=slippage_bps,
+        taker_fee_rate=taker_fee_rate,
+        slippage_ticks=slippage_ticks,
         starting_equity=starting_equity,
         latency_snapshots=latency_snapshots,
     )

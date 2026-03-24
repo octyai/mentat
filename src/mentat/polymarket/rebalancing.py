@@ -45,7 +45,7 @@ class RebalanceConfig:
     """Minimum seconds before the same trigger type can fire again."""
 
     trigger_thresholds: dict[str, float] = field(default_factory=lambda: {
-        "settled_trade_pnl_bps": 100.0,
+        "settled_trade_pnl_ticks": 1.0,
         "new_leader_min_confidence": 0.75,
         "drift_alert_quality_delta": 0.10,
     })
@@ -250,12 +250,12 @@ class RebalancingReactor:
         thresholds = self.config.trigger_thresholds
 
         if event.event_type == EventType.TRADE_SETTLED:
-            pnl_bps = abs(data.get("pnl_bps", 0))
-            threshold = thresholds.get("settled_trade_pnl_bps", 100.0)
-            if pnl_bps < threshold:
+            pnl_ticks = abs(data.get("pnl_ticks", 0))
+            threshold = thresholds.get("settled_trade_pnl_ticks", 1.0)
+            if pnl_ticks < threshold:
                 logger.debug(
-                    "rebalance trigger filtered (low pnl): pnl_bps=%.2f < %.2f",
-                    pnl_bps, threshold,
+                    "rebalance trigger filtered (low pnl): pnl_ticks=%.2f < %.2f",
+                    pnl_ticks, threshold,
                 )
                 return
         elif event.event_type == EventType.LEADER_DISCOVERED:

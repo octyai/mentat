@@ -597,8 +597,11 @@ def list_models(
     offset: int | None = Query(None, ge=0, description="Number of models to skip (default: 0)."),
 ) -> JSONResponse:
     """List exported models (ONNX + feature_config + short_doc). Optional limit/offset for pagination; X-Total-Count header set to total."""
+    from mentat.api.prometheus import MODEL_COUNT
+
     raw = _list_models_raw()
     total = len(raw)
+    MODEL_COUNT.set(total)
     if limit is not None or offset is not None:
         off = offset if offset is not None else 0
         lim = limit if limit is not None else total
@@ -2396,7 +2399,7 @@ class ExecutionTradeRequest(BaseModel):
 
     Accepts both Mentat-native field names and Crank's naming conventions:
       Crank ``quantity`` → ``size``, Crank ``fill_price`` → used as ``price``
-      when ``price`` is 0, Crank ``slippage`` → ``slippage_bps``,
+      when ``price`` is 0, Crank ``slippage`` → ``slippage_ticks``,
       Crank ``timestamp`` (ISO string) → parsed to ``timestamp_ms``.
     Extra Crank fields (``leader_address``, ``condition_id``, ``is_shadow``)
     are preserved in ``extra_fields`` for audit but not stored in ExecutionDB.
@@ -2414,7 +2417,7 @@ class ExecutionTradeRequest(BaseModel):
     fee: float = 0.0
     timestamp_ms: int = 0
     market_id: str = ""
-    slippage_bps: float = 0.0
+    slippage_ticks: float = 0.0
     latency_ms: float = 0.0
     settled: bool = False
     settlement_price: float | None = None
@@ -2440,9 +2443,9 @@ class ExecutionTradeRequest(BaseModel):
         # fill_price → price (if price wasn't explicitly provided)
         if self.price == 0.0 and self.fill_price is not None and self.fill_price != 0.0:
             self.price = self.fill_price
-        # slippage → slippage_bps
-        if self.slippage_bps == 0.0 and self.slippage is not None and self.slippage != 0.0:
-            self.slippage_bps = self.slippage
+        # slippage → slippage_ticks
+        if self.slippage_ticks == 0.0 and self.slippage is not None and self.slippage != 0.0:
+            self.slippage_ticks = self.slippage
         # timestamp (ISO string) → timestamp_ms
         if self.timestamp_ms == 0 and self.timestamp:
             try:
@@ -2480,7 +2483,7 @@ def ingest_execution_trade(req: ExecutionTradeRequest) -> dict[str, Any]:
         fee=req.fee,
         timestamp_ms=req.timestamp_ms,
         market_id=req.market_id,
-        slippage_bps=req.slippage_bps,
+        slippage_ticks=req.slippage_ticks,
         latency_ms=req.latency_ms,
         settled=req.settled,
         settlement_price=req.settlement_price,
@@ -3284,10 +3287,10 @@ def estimate_kyle_lambda_endpoint(req: KyleLambdaRequest) -> dict[str, Any]:
 class LiquidityScoreRequest(BaseModel):
     """Request to compute a composite liquidity score."""
 
-    spread_bps: float = Field(..., description="Current bid-ask spread in basis points")
+    spread_ticks: float = Field(..., description="Current bid-ask spread in ticks (cents)")
     bid_depth_5: float = Field(..., description="Total bid depth at top 5 levels")
     ask_depth_5: float = Field(..., description="Total ask depth at top 5 levels")
-    spread_benchmark_bps: float = Field(10.0, description="Benchmark spread for scoring")
+    spread_benchmark_ticks: float = Field(2.0, description="Benchmark spread for scoring in ticks")
     depth_benchmark: float = Field(10000.0, description="Benchmark depth for scoring")
 
 
@@ -3297,10 +3300,10 @@ def compute_liquidity_score_endpoint(req: LiquidityScoreRequest) -> dict[str, An
     from mentat.microstructure.liquidity import compute_liquidity_score
 
     result = compute_liquidity_score(
-        req.spread_bps,
+        req.spread_ticks,
         req.bid_depth_5,
         req.ask_depth_5,
-        spread_benchmark_bps=req.spread_benchmark_bps,
+        spread_benchmark_ticks=req.spread_benchmark_ticks,
         depth_benchmark=req.depth_benchmark,
     )
 
@@ -3318,11 +3321,11 @@ class SlippagePredictRequest(BaseModel):
     """Request to predict slippage for a trade."""
 
     order_size: float = Field(..., description="Size of the order")
-    spread_bps: float = Field(..., description="Current bid-ask spread in bps")
+    spread_ticks: float = Field(..., description="Current bid-ask spread in ticks (cents)")
     depth: float = Field(..., description="Current market depth")
     volatility: float = Field(..., description="Current realized volatility")
     model_coefficients: dict[str, float] = Field(..., description="Calibrated model coefficients")
-    model_mae_bps: float = Field(5.0, description="Model MAE in bps (for CI)")
+    model_mae_ticks: float = Field(0.5, description="Model MAE in ticks (for CI)")
 
 
 @app.post("/api/microstructure/slippage-predict")
@@ -3333,20 +3336,20 @@ def predict_slippage_endpoint(req: SlippagePredictRequest) -> dict[str, Any]:
     model = SlippageModelResult(
         coefficients=req.model_coefficients,
         r_squared=0.0,
-        mae_bps=req.model_mae_bps,
+        mae_ticks=req.model_mae_ticks,
         n_observations=0,
     )
 
     result = predict_slippage(
         model,
         req.order_size,
-        req.spread_bps,
+        req.spread_ticks,
         req.depth,
         req.volatility,
     )
 
     return {
-        "predicted_slippage_bps": result.predicted_slippage_bps,
+        "predicted_slippage_ticks": result.predicted_slippage_ticks,
         "confidence_interval": list(result.confidence_interval),
         "risk_level": result.risk_level,
     }
@@ -3360,10 +3363,10 @@ class SlippageCalibrateRequest(BaseModel):
     """Request to calibrate a slippage model from observed data."""
 
     order_sizes: list[float] = Field(..., min_length=20, description="Observed order sizes")
-    spreads_bps: list[float] = Field(..., min_length=20, description="Bid-ask spread in bps")
+    spreads_ticks: list[float] = Field(..., min_length=20, description="Bid-ask spread in ticks (cents)")
     depths: list[float] = Field(..., min_length=20, description="Market depth at time of trade")
     volatilities: list[float] = Field(..., min_length=20, description="Realized volatility")
-    actual_slippage_bps: list[float] = Field(..., min_length=20, description="Observed slippage in bps")
+    actual_slippage_ticks: list[float] = Field(..., min_length=20, description="Observed slippage in ticks (cents)")
 
 
 @app.post("/api/microstructure/slippage-calibrate")
@@ -3373,7 +3376,7 @@ def slippage_calibrate_endpoint(req: SlippageCalibrateRequest) -> dict[str, Any]
 
     from mentat.microstructure.slippage import calibrate_slippage_model
 
-    arrays = [req.order_sizes, req.spreads_bps, req.depths, req.volatilities, req.actual_slippage_bps]
+    arrays = [req.order_sizes, req.spreads_ticks, req.depths, req.volatilities, req.actual_slippage_ticks]
     lengths = [len(a) for a in arrays]
     if len(set(lengths)) != 1:
         raise HTTPException(status_code=400, detail=f"All arrays must have the same length, got {lengths}")
@@ -3381,10 +3384,10 @@ def slippage_calibrate_endpoint(req: SlippageCalibrateRequest) -> dict[str, Any]
     try:
         result = calibrate_slippage_model(
             np.array(req.order_sizes),
-            np.array(req.spreads_bps),
+            np.array(req.spreads_ticks),
             np.array(req.depths),
             np.array(req.volatilities),
-            np.array(req.actual_slippage_bps),
+            np.array(req.actual_slippage_ticks),
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -3392,7 +3395,7 @@ def slippage_calibrate_endpoint(req: SlippageCalibrateRequest) -> dict[str, Any]
     return {
         "coefficients": result.coefficients,
         "r_squared": result.r_squared,
-        "mae_bps": result.mae_bps,
+        "mae_ticks": result.mae_ticks,
         "n_observations": result.n_observations,
         "feature_names": result.feature_names,
     }
@@ -3459,7 +3462,12 @@ class InferenceJobRequest(BaseModel):
 @app.post("/api/inference/jobs")
 def submit_inference_job(req: InferenceJobRequest) -> dict[str, Any]:
     """Submit a strategy inference job: runs build_strategy_inference_bundle synchronously."""
+    import time as _time
+    from mentat.api.prometheus import INFERENCE_COUNT, TRAINING_DURATION
     from mentat.inference.bundle import build_strategy_inference_bundle
+
+    INFERENCE_COUNT.inc()
+    _t0 = _time.monotonic()
 
     # Validate path exists
     base = _base_dir()
@@ -3517,6 +3525,7 @@ def submit_inference_job(req: InferenceJobRequest) -> dict[str, Any]:
         job["error"] = str(e)
         logger.exception("Inference job %s failed", job_id)
 
+    TRAINING_DURATION.labels(stage="inference_bundle").observe(_time.monotonic() - _t0)
     _inference_store.insert(job_id, job)
     return job
 
@@ -4156,11 +4165,10 @@ def exec_algos_optimal_split(
     total_size: float = Query(..., gt=0, description="Total order size"),
     kyle_lambda: float = Query(..., ge=0, description="Kyle's lambda"),
     n_slices: int = Query(10, ge=1, description="Number of slices"),
-    reference_price: float = Query(1.0, gt=0, description="Reference price for bps calc"),
 ) -> dict[str, Any]:
     """Compute optimal order splitting using Kyle's lambda."""
     from mentat.analytics.exec_algos import compute_optimal_split
-    result = compute_optimal_split(total_size, kyle_lambda, n_slices, reference_price)
+    result = compute_optimal_split(total_size, kyle_lambda, n_slices)
     return result.to_dict()
 
 

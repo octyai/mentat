@@ -227,8 +227,8 @@ def _cmd_run_backtest_only(args: argparse.Namespace) -> int:
             sell_threshold=args.sell_threshold,
             latency_snapshots=args.latency_snapshots,
             starting_equity=args.starting_equity,
-            slippage_bps=args.slippage_bps,
-            taker_fee_bps=args.taker_fee_bps,
+            slippage_ticks=args.slippage_ticks,
+            taker_fee_rate=args.taker_fee_rate,
             size=args.size,
             position_size_mode=args.position_size_mode,
             position_fraction=args.position_fraction,
@@ -412,11 +412,11 @@ def main() -> int:
         help="Backtest fill delay in snapshots (0 = same bar; default 0).",
     )
     parser.add_argument(
-        "--slippage-bps",
+        "--slippage-ticks",
         type=float,
         default=0.0,
-        metavar="BPS",
-        help="Backtest slippage in basis points (default 0).",
+        metavar="TICKS",
+        help="Backtest slippage in ticks/cents (default 0).",
     )
     parser.add_argument(
         "--starting-equity",
@@ -531,8 +531,8 @@ def main() -> int:
     bp.add_argument("--sell-threshold", type=float, default=0.0)
     bp.add_argument("--latency-snapshots", type=int, default=0)
     bp.add_argument("--starting-equity", type=float, default=100_000.0)
-    bp.add_argument("--slippage-bps", type=float, default=0.0)
-    bp.add_argument("--taker-fee-bps", type=float, default=10.0)
+    bp.add_argument("--slippage-ticks", type=float, default=0.0)
+    bp.add_argument("--taker-fee-rate", type=float, default=0.02)
     bp.add_argument("--size", type=float, default=1.0)
     bp.add_argument("--position-size-mode", choices=["fixed", "fixed_fraction"], default="fixed", help="Position sizing: fixed size or fixed_fraction of equity.")
     bp.add_argument("--position-fraction", type=float, default=0.1, help="Fraction of equity per trade when --position-size-mode=fixed_fraction.")
@@ -628,7 +628,7 @@ def main() -> int:
     xv_parser = subparsers.add_parser("run-cross-venue", help="Run cross-venue evaluation and produce a validated bundle.")
     xv_parser.add_argument("--predictions", type=Path, required=True, help="JSON file with predictions array.")
     xv_parser.add_argument("--prices", type=Path, required=True, help="JSON file with prices array.")
-    xv_parser.add_argument("--venues", type=Path, required=True, help="JSON file with venues array [{name, taker_fee_bps, maker_fee_bps, latency_ms}].")
+    xv_parser.add_argument("--venues", type=Path, required=True, help="JSON file with venues array [{name, taker_fee_rate, maker_fee_rate, latency_ms}].")
     xv_parser.add_argument("--output", type=Path, default=Path("artifacts/cross_venue"), help="Output bundle directory.")
     xv_parser.add_argument("--max-staleness", type=int, default=10, help="Max staleness steps for sensitivity sweep.")
     xv_parser.add_argument("--name", default=None, help="Bundle name.")
@@ -1034,8 +1034,8 @@ def main() -> int:
             config.max_drawdown_pct_for_export = args.max_drawdown_pct
         if args.latency_snapshots != 0:
             config.latency_snapshots = args.latency_snapshots
-        if args.slippage_bps != 0.0:
-            config.slippage_bps = args.slippage_bps
+        if args.slippage_ticks != 0.0:
+            config.slippage_ticks = args.slippage_ticks
         if args.starting_equity != 100_000.0:
             config.starting_equity = args.starting_equity
         if getattr(args, "position_size_mode", "fixed") != "fixed":
@@ -1083,7 +1083,7 @@ def main() -> int:
             min_sharpe_for_export=args.min_sharpe,
             max_drawdown_pct_for_export=args.max_drawdown_pct,
             latency_snapshots=args.latency_snapshots,
-            slippage_bps=args.slippage_bps,
+            slippage_ticks=args.slippage_ticks,
             starting_equity=args.starting_equity,
             position_size_mode=getattr(args, "position_size_mode", "fixed"),
             position_fraction=getattr(args, "position_fraction", 0.1),

@@ -70,8 +70,8 @@ class PipelineConfig:
     backtest_size: float = 1.0
     position_size_mode: Literal["fixed", "fixed_fraction"] = "fixed"
     position_fraction: float = 0.1  # Used when position_size_mode == "fixed_fraction".
-    taker_fee_bps: float = 10.0
-    slippage_bps: float = 0.0
+    taker_fee_rate: float = 0.02
+    slippage_ticks: float = 0.0
     starting_equity: float = 100_000.0
     latency_snapshots: int = 0  # Fill N snapshots after signal (0 = same bar; Crank parity).
 
@@ -401,8 +401,8 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         size=config.backtest_size,
         position_size_mode=config.position_size_mode,
         position_fraction=config.position_fraction,
-        taker_fee_bps=config.taker_fee_bps,
-        slippage_bps=config.slippage_bps,
+        taker_fee_rate=config.taker_fee_rate,
+        slippage_ticks=config.slippage_ticks,
         starting_equity=config.starting_equity,
         latency_snapshots=config.latency_snapshots,
     )

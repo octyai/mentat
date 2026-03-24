@@ -160,6 +160,48 @@ def _execution_migrations() -> MigrationRunner:
     from mentat.db.schema import EXECUTION_SCHEMA
     runner = MigrationRunner("execution")
     runner.add_migration(1, "initial_schema", sql=EXECUTION_SCHEMA)
+    runner.add_migration(
+        2,
+        "rename_slippage_bps_to_ticks",
+        sql=(
+            "DO $$ BEGIN "
+            "IF EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema='timeseries' AND table_name='execution_results' "
+            "AND column_name='slippage_bps') THEN "
+            "ALTER TABLE timeseries.execution_results "
+            "RENAME COLUMN slippage_bps TO slippage_ticks; "
+            "END IF; END $$;"
+        ),
+    )
+    runner.add_migration(
+        3,
+        "ensure_execution_columns",
+        sql=(
+            "ALTER TABLE timeseries.execution_results "
+            "ADD COLUMN IF NOT EXISTS leader_address TEXT NOT NULL DEFAULT '';\n"
+            "ALTER TABLE timeseries.execution_results "
+            "ADD COLUMN IF NOT EXISTS regime_label TEXT;"
+        ),
+    )
+    runner.add_migration(
+        4,
+        "ensure_slippage_ticks",
+        sql=(
+            "DO $$ BEGIN "
+            "IF NOT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema='timeseries' AND table_name='execution_results' "
+            "AND column_name='slippage_ticks') THEN "
+            "IF EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema='timeseries' AND table_name='execution_results' "
+            "AND column_name='slippage_bps') THEN "
+            "ALTER TABLE timeseries.execution_results "
+            "RENAME COLUMN slippage_bps TO slippage_ticks; "
+            "ELSE "
+            "ALTER TABLE timeseries.execution_results "
+            "ADD COLUMN slippage_ticks NUMERIC(18,9) DEFAULT 0; "
+            "END IF; END IF; END $$;"
+        ),
+    )
     return runner
 
 

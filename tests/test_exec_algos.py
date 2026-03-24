@@ -185,7 +185,7 @@ def test_compare_algorithms_ranking() -> None:
     sim = _make_sim()
     comp = sim.compare_algorithms(kyle_lambda=0.0001, n_slices=10)
 
-    shortfalls = {a.algorithm: a.implementation_shortfall_bps for a in comp.algorithms}
+    shortfalls = {a.algorithm: a.implementation_shortfall_ticks for a in comp.algorithms}
     for i in range(len(comp.ranking) - 1):
         assert shortfalls[comp.ranking[i]] <= shortfalls[comp.ranking[i + 1]]
 
@@ -204,7 +204,6 @@ def test_compute_optimal_split_equal() -> None:
         total_size=100.0,
         kyle_lambda=0.001,
         n_slices=10,
-        reference_price=50.0,
     )
 
     assert isinstance(result, OptimalSplitResult)
@@ -227,11 +226,10 @@ def test_compute_optimal_split_savings() -> None:
         total_size=100.0,
         kyle_lambda=0.001,
         n_slices=10,
-        reference_price=50.0,
     )
 
-    assert result.impact_savings_bps > 0
-    assert result.expected_total_impact_bps < result.naive_impact_bps
+    assert result.impact_savings_ticks > 0
+    assert result.expected_total_impact_ticks < result.naive_impact_ticks
 
 
 def test_compute_optimal_split_invalid() -> None:
@@ -294,7 +292,7 @@ def test_execution_slice_to_dict() -> None:
         size_fraction=0.1,
         cumulative_fraction=0.4,
         expected_price=100.12345678,
-        expected_slippage_bps=1.2345,
+        expected_slippage_ticks=1.2345,
     )
     d = s.to_dict()
 
@@ -303,4 +301,4 @@ def test_execution_slice_to_dict() -> None:
     assert d["size_fraction"] == round(0.1, 6)
     assert d["cumulative_fraction"] == round(0.4, 6)
     assert d["expected_price"] == round(100.12345678, 8)
-    assert d["expected_slippage_bps"] == round(1.2345, 4)
+    assert d["expected_slippage_ticks"] == round(1.2345, 4)
