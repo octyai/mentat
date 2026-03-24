@@ -10,6 +10,7 @@ from mentat.polymarket.migration_tracker import (
     FleetGroup,
     FundTransfer,
     MigrationCandidate,
+    MigrationScanResult,
     TransferMatcher,
     _alias_id,
     _EXCLUDED_DESTINATIONS,
@@ -180,6 +181,34 @@ class TestTransferMatcherScoring:
 # ---------------------------------------------------------------------------
 # MigrationCandidate
 # ---------------------------------------------------------------------------
+
+
+def test_scan_result_to_dict():
+    c = MigrationCandidate(
+        source_address="0xaaaa",
+        destination_address="0xbbbb",
+        relation=AliasRelation.MIGRATED,
+        confidence=0.85,
+        total_transferred_usd=50_000,
+        transfer_count=1,
+        asset_types=[AssetType.USDC_E],
+        first_transfer_ts=1_700_000_000,
+        last_transfer_ts=1_700_000_000,
+    )
+    result = MigrationScanResult(
+        leader_address="0xaaaa",
+        scan_ts="2024-01-01T00:00:00Z",
+        duration_secs=12.345,
+        transfers_found=5,
+        candidates=[c],
+    )
+    d = result.to_dict()
+    assert d["leader_address"] == "0xaaaa"
+    assert d["duration_secs"] == 12.35
+    assert d["transfers_found"] == 5
+    assert d["candidates_count"] == 1
+    assert d["error"] is None
+    assert d["candidates"][0]["relation"] == "migrated"
 
 
 def test_migration_candidate_to_dict():

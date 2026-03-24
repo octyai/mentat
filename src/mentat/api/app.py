@@ -2860,6 +2860,53 @@ def discovery_candidates(
 
 
 # ---------------------------------------------------------------------------
+# Migration tracker
+# ---------------------------------------------------------------------------
+
+
+def _get_migration_tracker() -> Any:
+    """Lazy-init migration tracker singleton."""
+    if not hasattr(_get_migration_tracker, "_instance"):
+        from mentat.polymarket.migration_tracker import MigrationDB, MigrationTracker
+        db = None
+        try:
+            shared = _get_shared_backend()
+            db = MigrationDB(shared)
+            _ensure_shared_backend_shutdown()
+        except Exception:
+            logger.warning("migration DB unavailable, scanning without persistence")
+        _get_migration_tracker._instance = MigrationTracker(db=db)  # type: ignore[attr-defined]
+    return _get_migration_tracker._instance
+
+
+@app.post("/api/migration/scan")
+def migration_scan(
+    address: str = Query(..., description="Leader wallet address to scan"),
+    portfolio_usd: float | None = Query(None, description="Known portfolio value in USD"),
+    fleet: bool = Query(False, description="Enable recursive fleet detection"),
+) -> dict[str, Any]:
+    """Scan a leader wallet for fund migrations and alias detection."""
+    tracker = _get_migration_tracker()
+    if fleet:
+        result = tracker.scan_fleet(address, portfolio_usd=portfolio_usd)
+        return result.to_dict()
+    result = tracker.scan_leader(address, portfolio_usd=portfolio_usd)
+    return result.to_dict()
+
+
+@app.get("/api/migration/aliases")
+def migration_aliases(
+    address: str = Query(..., description="Leader address to look up aliases for"),
+) -> list[dict[str, Any]]:
+    """Get known aliases for a leader address."""
+    tracker = _get_migration_tracker()
+    if tracker._db is None:
+        return []
+    aliases = tracker._db.get_aliases(address)
+    return [a.to_dict() for a in aliases]
+
+
+# ---------------------------------------------------------------------------
 # Rebalancing reactor
 # ---------------------------------------------------------------------------
 

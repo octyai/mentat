@@ -186,6 +186,17 @@ class MigrationScanResult:
     candidates: list[MigrationCandidate]
     error: str | None = None
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "leader_address": self.leader_address,
+            "scan_ts": self.scan_ts,
+            "duration_secs": round(self.duration_secs, 2),
+            "transfers_found": self.transfers_found,
+            "candidates": [c.to_dict() for c in self.candidates],
+            "candidates_count": len(self.candidates),
+            "error": self.error,
+        }
+
 
 @dataclass
 class FleetGroup:
