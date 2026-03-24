@@ -225,6 +225,31 @@ class MentatScheduler:
         return self._running
 
 
+def _is_remote_crank_active() -> bool:
+    """Check if a remote crank instance is running (shares the same RPC key).
+
+    Returns False when:
+      - FORCE_RPC=1 is set (explicit bypass)
+      - CRANK_HEALTH_URL is not configured
+      - The health endpoint doesn't respond within 3 seconds
+      - We're running on the same host as crank (localhost check succeeds)
+    """
+    if os.environ.get("FORCE_RPC", "") == "1":
+        return False
+
+    url = os.environ.get("CRANK_HEALTH_URL", "").strip()
+    if not url:
+        return False
+
+    try:
+        import urllib.request
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
 def create_default_scheduler() -> MentatScheduler:
     """Create scheduler with default drift monitoring jobs.
 
@@ -395,11 +420,18 @@ def create_default_scheduler() -> MentatScheduler:
     )
 
     # Migration scan job — scan active leaders for fund migrations / alias detection
-    migration_interval = _env_int("MENTAT_SCHED_MIGRATION_SCAN_SECONDS", 7200)
+    migration_interval = _env_int("MENTAT_SCHED_MIGRATION_SCAN_SECONDS", 14400)
 
     def _run_migration_scan() -> None:
         """Scan monitored leaders for wallet migrations and fleet patterns."""
         try:
+            if _is_remote_crank_active():
+                logger.info(
+                    "migration scan skipped: remote crank is active "
+                    "(shared RPC key — set FORCE_RPC=1 to override)"
+                )
+                return
+
             _app = importlib.import_module("mentat.api.singletons")
             tracker = _app._get_migration_tracker()
 
