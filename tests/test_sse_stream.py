@@ -88,7 +88,7 @@ def test_event_stream_replays_with_filter():
 
 
 def test_event_stream_yields_live_events():
-    """_event_stream yields events published after subscription."""
+    """_event_stream yields events published after subscription (may batch)."""
     bus = EventBus()
     collected: list[str] = []
 
@@ -96,7 +96,9 @@ def test_event_stream_yields_live_events():
         async def _consume():
             async for chunk in _event_stream(bus, filter_types=None, since_id=None):
                 collected.append(chunk)
-                if len(collected) >= 2:
+                # Events may arrive as a single batch, so check content
+                combined = "".join(collected)
+                if "drift.alert" in combined and "trade.ingested" in combined:
                     break
 
         async def _publish():
@@ -110,9 +112,9 @@ def test_event_stream_yields_live_events():
         )
 
     asyncio.run(_run())
-    assert len(collected) == 2
-    assert "drift.alert" in collected[0]
-    assert "trade.ingested" in collected[1]
+    combined = "".join(collected)
+    assert "drift.alert" in combined
+    assert "trade.ingested" in combined
 
 
 def test_event_stream_keepalive_on_timeout():
@@ -121,7 +123,8 @@ def test_event_stream_keepalive_on_timeout():
     collected: list[str] = []
 
     async def _run():
-        with patch("mentat.api.sse.KEEPALIVE_INTERVAL", 0.1):
+        with patch("mentat.api.sse.KEEPALIVE_INTERVAL", 0.1), \
+             patch("mentat.api.sse.POLL_INTERVAL", 0.05):
             async for chunk in _event_stream(bus, filter_types=None, since_id=None):
                 collected.append(chunk)
                 if len(collected) >= 1:
@@ -148,7 +151,8 @@ def test_event_stream_stops_on_closed_subscription():
                 for sub in bus._subscribers.values():
                     sub.close()
 
-        with patch("mentat.api.sse.KEEPALIVE_INTERVAL", 0.05):
+        with patch("mentat.api.sse.KEEPALIVE_INTERVAL", 0.05), \
+             patch("mentat.api.sse.POLL_INTERVAL", 0.02):
             await asyncio.gather(_consume(), _close())
 
     asyncio.run(asyncio.wait_for(_run(), timeout=5.0))
@@ -176,7 +180,8 @@ def test_event_stream_increments_sse_counter():
         original = getattr(prom_mod, "ACTIVE_SSE_CONNECTIONS", None)
         prom_mod.ACTIVE_SSE_CONNECTIONS = FakeGauge()
         try:
-            with patch("mentat.api.sse.KEEPALIVE_INTERVAL", 0.05):
+            with patch("mentat.api.sse.KEEPALIVE_INTERVAL", 0.05), \
+                 patch("mentat.api.sse.POLL_INTERVAL", 0.02):
                 gen = _event_stream(bus, None, None)
                 try:
                     async for chunk in gen:
@@ -199,7 +204,8 @@ def test_event_stream_registers_sse_subscriber_metadata():
     seen_stats = []
 
     async def _run():
-        with patch("mentat.api.sse.KEEPALIVE_INTERVAL", 0.05):
+        with patch("mentat.api.sse.KEEPALIVE_INTERVAL", 0.05), \
+             patch("mentat.api.sse.POLL_INTERVAL", 0.02):
             gen = _event_stream(
                 bus,
                 None,

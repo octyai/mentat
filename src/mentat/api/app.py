@@ -4138,6 +4138,7 @@ async def events_stream(
         types=types,
         since_id=since_id,
         subscriber_metadata=subscriber_metadata,
+        request=request,
     )
 
 

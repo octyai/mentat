@@ -94,6 +94,7 @@ class EventSubscription:
         maxsize: int = 10_000,
         source: str = "anonymous",
         metadata: dict[str, Any] | None = None,
+        max_drops: int = 0,
     ) -> None:
         self.sub_id = sub_id
         self.filter_types = filter_types
@@ -102,6 +103,7 @@ class EventSubscription:
         self.created_at = datetime.now(timezone.utc).isoformat()
         self._queue: queue.Queue[Event | None] = queue.Queue(maxsize=maxsize)
         self._closed = False
+        self._max_drops = max_drops
         self._stats_lock = threading.Lock()
         self._events_enqueued = 0
         self._events_consumed = 0
@@ -138,12 +140,15 @@ class EventSubscription:
                 enqueued = True
             except queue.Full:
                 pass  # lost race, acceptable
+            should_auto_close = False
             with self._stats_lock:
                 self._events_dropped += 1
                 self._last_dropped_at = self._now_iso()
                 if enqueued:
                     self._events_enqueued += 1
                     self._last_enqueued_at = self._now_iso()
+                if self._max_drops > 0 and self._events_dropped >= self._max_drops:
+                    should_auto_close = True
             try:
                 from mentat.api.prometheus import EVENT_BUS_DROPPED
 
@@ -153,6 +158,19 @@ class EventSubscription:
                 ).inc()
             except Exception:
                 pass
+            if should_auto_close:
+                self._closed = True
+                with self._stats_lock:
+                    self._closed_at = self._closed_at or self._now_iso()
+                logger.warning(
+                    "subscriber %s (source=%s) auto-closed after %d drops "
+                    "(max_drops=%d)",
+                    self.sub_id,
+                    self.source,
+                    self._events_dropped,
+                    self._max_drops,
+                )
+                return
             if self._events_dropped % 100 == 1:
                 logger.warning(
                     "subscriber %s (source=%s) queue full, evicting oldest "
@@ -192,6 +210,28 @@ class EventSubscription:
     def closed(self) -> bool:
         return self._closed
 
+    def drain(self, max_batch: int = 64, timeout: float | None = None) -> list[Event] | None:
+        """Drain up to *max_batch* events. Returns ``None`` on close/timeout."""
+        first = self.get(timeout=timeout)
+        if first is None:
+            return None
+        events = [first]
+        while len(events) < max_batch:
+            try:
+                item = self._queue.get_nowait()
+                if item is None:
+                    self._closed = True
+                    with self._stats_lock:
+                        self._closed_at = self._closed_at or self._now_iso()
+                    break
+                with self._stats_lock:
+                    self._events_consumed += 1
+                    self._last_consumed_at = self._now_iso()
+                events.append(item)
+            except queue.Empty:
+                break
+        return events
+
     def get_stats(self) -> dict[str, Any]:
         with self._stats_lock:
             filter_types = (
@@ -209,6 +249,7 @@ class EventSubscription:
                 "filter_types": filter_types,
                 "queue_size": self._queue.qsize(),
                 "maxsize": self._queue.maxsize,
+                "max_drops": self._max_drops,
                 "events_enqueued": self._events_enqueued,
                 "events_consumed": self._events_consumed,
                 "events_dropped": self._events_dropped,
@@ -276,6 +317,7 @@ class EventBus:
         maxsize: int = 10_000,
         source: str = "anonymous",
         metadata: dict[str, Any] | None = None,
+        max_drops: int = 0,
     ) -> EventSubscription:
         """Create a new subscription, optionally filtering by event types."""
         sub_id = str(uuid4())
@@ -285,6 +327,7 @@ class EventBus:
             maxsize=maxsize,
             source=source,
             metadata=metadata,
+            max_drops=max_drops,
         )
         with self._lock:
             self._subscribers[sub_id] = sub

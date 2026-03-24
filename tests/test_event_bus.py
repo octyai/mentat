@@ -277,3 +277,117 @@ def test_singleton_init_and_reset() -> None:
     assert bus2 is bus
     reset_event_bus()
     assert get_event_bus() is None
+
+# ---------------------------------------------------------------------------
+# Auto-close on drop threshold (max_drops)
+# ---------------------------------------------------------------------------
+
+
+def test_subscription_auto_close_on_max_drops() -> None:
+    """Subscriber auto-closes after exceeding max_drops threshold."""
+    sub = EventSubscription(sub_id="s1", maxsize=2, max_drops=3, source="test")
+    events = [Event(f"e{i}", EventType.TRADE_INGESTED, "ts", "", {}) for i in range(10)]
+    for e in events:
+        sub.put(e)
+    assert sub.closed
+    stats = sub.get_stats()
+    assert stats["events_dropped"] >= 3
+    assert stats["max_drops"] == 3
+    assert stats["closed_at"] is not None
+
+
+def test_subscription_no_auto_close_when_max_drops_zero() -> None:
+    """max_drops=0 disables auto-close (default)."""
+    sub = EventSubscription(sub_id="s1", maxsize=2, max_drops=0, source="test")
+    events = [Event(f"e{i}", EventType.TRADE_INGESTED, "ts", "", {}) for i in range(20)]
+    for e in events:
+        sub.put(e)
+    assert not sub.closed
+    assert sub.get_stats()["events_dropped"] > 0
+
+
+def test_subscription_auto_close_stops_accepting_events() -> None:
+    """After auto-close, put() is a no-op."""
+    sub = EventSubscription(sub_id="s1", maxsize=2, max_drops=1, source="test")
+    e1 = Event("e1", EventType.TRADE_INGESTED, "ts", "", {})
+    e2 = Event("e2", EventType.TRADE_INGESTED, "ts", "", {})
+    e3 = Event("e3", EventType.TRADE_INGESTED, "ts", "", {})
+    e4 = Event("e4", EventType.TRADE_INGESTED, "ts", "", {})
+    sub.put(e1)
+    sub.put(e2)
+    sub.put(e3)  # triggers overflow + auto-close (1 drop >= max_drops=1)
+    assert sub.closed
+    enqueued_before = sub.get_stats()["events_enqueued"]
+    sub.put(e4)  # should be silently ignored
+    assert sub.get_stats()["events_enqueued"] == enqueued_before
+
+
+def test_bus_subscribe_passes_max_drops() -> None:
+    """EventBus.subscribe() forwards max_drops to EventSubscription."""
+    bus = EventBus()
+    sub = bus.subscribe(max_drops=500, source="test")
+    stats = sub.get_stats()
+    assert stats["max_drops"] == 500
+    bus.unsubscribe(sub)
+
+
+# ---------------------------------------------------------------------------
+# Batch drain
+# ---------------------------------------------------------------------------
+
+
+def test_drain_returns_batch() -> None:
+    """drain() returns multiple events in a single call."""
+    sub = EventSubscription(sub_id="s1", maxsize=100, source="test")
+    for i in range(10):
+        sub.put(Event(f"e{i}", EventType.TRADE_INGESTED, "ts", "", {"i": i}))
+    batch = sub.drain(max_batch=64, timeout=0.1)
+    assert batch is not None
+    assert len(batch) == 10
+    assert batch[0].event_id == "e0"
+    assert batch[-1].event_id == "e9"
+    stats = sub.get_stats()
+    assert stats["events_consumed"] == 10
+
+
+def test_drain_respects_max_batch() -> None:
+    """drain() caps at max_batch even if more events are available."""
+    sub = EventSubscription(sub_id="s1", maxsize=100, source="test")
+    for i in range(20):
+        sub.put(Event(f"e{i}", EventType.TRADE_INGESTED, "ts", "", {}))
+    batch = sub.drain(max_batch=5, timeout=0.1)
+    assert batch is not None
+    assert len(batch) == 5
+    # Remaining 15 still in queue
+    assert sub.get_stats()["queue_size"] == 15
+
+
+def test_drain_returns_none_on_timeout() -> None:
+    """drain() returns None when queue is empty and timeout expires."""
+    sub = EventSubscription(sub_id="s1", maxsize=100, source="test")
+    result = sub.drain(max_batch=64, timeout=0.01)
+    assert result is None
+
+
+def test_drain_returns_none_on_closed() -> None:
+    """drain() returns None when subscription is closed via sentinel."""
+    sub = EventSubscription(sub_id="s1", maxsize=100, source="test")
+    sub.close()
+    result = sub.drain(max_batch=64, timeout=0.1)
+    assert result is None
+    assert sub.closed
+
+
+def test_bus_reaps_auto_closed_subscriber() -> None:
+    """publish() reaps subscribers that were auto-closed by max_drops."""
+    bus = EventBus()
+    sub = bus.subscribe(maxsize=2, max_drops=1, source="test")
+    assert bus.subscriber_count == 1
+    # Fill and overflow to trigger auto-close
+    for i in range(5):
+        bus.publish(EventType.TRADE_INGESTED, {"i": i})
+    assert sub.closed
+    # Next publish should reap the closed subscriber
+    bus.publish(EventType.TRADE_INGESTED)
+    assert bus.subscriber_count == 0
+
