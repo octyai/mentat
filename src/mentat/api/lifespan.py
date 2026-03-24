@@ -81,7 +81,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Wait for PostgreSQL with exponential backoff before initializing stores.
     # This prevents crashes when Mentat starts before TimescaleDB is ready.
-    _wait_for_database()
+    db_ready = _wait_for_database()
+
+    # Run pending migrations
+    if db_ready:
+        try:
+            from mentat.migrations.runner import get_all_runners
+            backend = get_backend()
+            runners = get_all_runners()
+            for name, runner in runners.items():
+                results = runner.run(backend)
+                for r in results:
+                    logger.info("migration %s: %s", name, r)
+        except Exception as e:
+            logger.error("migration runner failed: %s", e)
 
     # Initialize in-process event bus (required for SSE and all subsystem publishers)
     from mentat.api.event_bus import init_event_bus, reset_event_bus

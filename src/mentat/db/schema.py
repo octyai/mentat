@@ -601,6 +601,77 @@ SELECT create_hypertable('timeseries.discovery_run_log', 'run_at', if_not_exists
 
 
 # ---------------------------------------------------------------------------
+# Migration tracker tables
+# ---------------------------------------------------------------------------
+
+MIGRATION_TRACKER_SCHEMA = """\
+CREATE SCHEMA IF NOT EXISTS mentat;
+CREATE SCHEMA IF NOT EXISTS timeseries;
+
+-- Leader aliases: links addresses believed to belong to the same trader.
+-- Source = known leader, destination = suspected new account.
+CREATE TABLE IF NOT EXISTS mentat.leader_aliases (
+    alias_id TEXT PRIMARY KEY,
+    source_address TEXT NOT NULL,
+    destination_address TEXT NOT NULL,
+    relation TEXT NOT NULL,           -- migrated | sister | possible | funding_source
+    confidence DOUBLE PRECISION NOT NULL,
+    total_transferred_usd DOUBLE PRECISION NOT NULL,
+    transfer_count INTEGER NOT NULL,
+    asset_types JSONB NOT NULL DEFAULT '[]',  -- ["usdc_e", "conditional_token", ...]
+    first_transfer_ts BIGINT NOT NULL DEFAULT 0,
+    last_transfer_ts BIGINT NOT NULL DEFAULT 0,
+    is_polymarket_proxy BOOLEAN,
+    destination_has_trades BOOLEAN,
+    hop_depth INTEGER NOT NULL DEFAULT 1,
+    intermediaries JSONB NOT NULL DEFAULT '[]',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(source_address, destination_address)
+);
+CREATE INDEX IF NOT EXISTS idx_alias_source ON mentat.leader_aliases(source_address);
+CREATE INDEX IF NOT EXISTS idx_alias_dest ON mentat.leader_aliases(destination_address);
+CREATE INDEX IF NOT EXISTS idx_alias_confidence ON mentat.leader_aliases(confidence DESC);
+
+-- Fund transfer log: on-chain transfers from tracked leader wallets.
+-- Covers USDC.e (ERC20), native USDC, conditional tokens (ERC1155), and bridge ops.
+CREATE TABLE IF NOT EXISTS timeseries.fund_transfer_log (
+    transfer_id TEXT NOT NULL,
+    tx_hash TEXT NOT NULL,
+    block_number BIGINT NOT NULL,
+    transfer_ts TIMESTAMPTZ NOT NULL,
+    from_address TEXT NOT NULL,
+    to_address TEXT NOT NULL,
+    asset_type TEXT NOT NULL,         -- usdc_e | native_usdc | conditional_token | pol | bridge_withdrawal
+    token_address TEXT NOT NULL,
+    amount_raw TEXT NOT NULL,         -- raw token units (TEXT to avoid int overflow)
+    amount_usd DOUBLE PRECISION NOT NULL,
+    token_id BIGINT,                  -- ERC1155 token ID (null for ERC20)
+    fee_amount_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+    PRIMARY KEY (transfer_id, transfer_ts)
+);
+SELECT create_hypertable('timeseries.fund_transfer_log', 'transfer_ts', if_not_exists => TRUE);
+CREATE INDEX IF NOT EXISTS idx_xfer_from ON timeseries.fund_transfer_log(from_address, transfer_ts DESC);
+CREATE INDEX IF NOT EXISTS idx_xfer_to ON timeseries.fund_transfer_log(to_address, transfer_ts DESC);
+CREATE INDEX IF NOT EXISTS idx_xfer_tx ON timeseries.fund_transfer_log(tx_hash);
+
+-- Migration scan log: audit trail for migration detection runs.
+CREATE TABLE IF NOT EXISTS timeseries.migration_scan_log (
+    scan_id TEXT NOT NULL,
+    leader_address TEXT NOT NULL,
+    scan_ts TIMESTAMPTZ NOT NULL,
+    duration_secs DOUBLE PRECISION NOT NULL,
+    transfers_found INTEGER NOT NULL DEFAULT 0,
+    candidates_found INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    PRIMARY KEY (scan_id, scan_ts)
+);
+SELECT create_hypertable('timeseries.migration_scan_log', 'scan_ts', if_not_exists => TRUE);
+CREATE INDEX IF NOT EXISTS idx_mscan_leader ON timeseries.migration_scan_log(leader_address, scan_ts DESC);
+"""
+
+
+# ---------------------------------------------------------------------------
 # Schema initialization helpers
 # ---------------------------------------------------------------------------
 
@@ -615,6 +686,7 @@ _SCHEMAS: dict[str, str] = {
     "portfolio_tracker": PORTFOLIO_TRACKER_SCHEMA,
     "rebalancing": REBALANCING_SCHEMA,
     "discovery": DISCOVERY_SCHEMA,
+    "migration_tracker": MIGRATION_TRACKER_SCHEMA,
     "continuous_aggregates": CONTINUOUS_AGGREGATES,
     "compression_retention": COMPRESSION_RETENTION,
 }
