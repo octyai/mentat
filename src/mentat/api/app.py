@@ -1724,7 +1724,32 @@ def polymarket_portfolio_optimize(req: PortfolioOptimizeRequest) -> dict[str, An
         allocation = build_portfolio_bundle(sub_cache, constraints, Path(tmpdir) / "portfolio")
 
     result = allocation.to_dict()
-    result["_optimized_at"] = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    result["_optimized_at"] = now_iso
+
+    # Build Crank-compatible ``allocations`` array (LeaderAllocationEntry schema)
+    weights = result.get("weights", {})
+    excluded = result.get("excluded", [])
+    allocations = []
+    for addr, weight in weights.items():
+        allocations.append({
+            "address": addr,
+            "weight": weight,
+            "expected_edge": result.get("expected_edge"),
+            "excluded": addr in excluded,
+        })
+    for addr in excluded:
+        if addr not in weights:
+            allocations.append({
+                "address": addr,
+                "weight": 0.0,
+                "expected_edge": None,
+                "excluded": True,
+            })
+    result["allocations"] = allocations
+    result["total_leaders"] = len(weights)
+    result["generated_at"] = now_iso
+
     _PORTFOLIO_CURRENT = result
     return result
 
@@ -2948,8 +2973,18 @@ class CopyTradingBacktestRequest(BaseModel):
     min_quality: float = 40.0
     min_trades_per_leader: int = 10
     max_venue_pct: float = 0.60
+    max_weight_per_leader: float = 0.15
     fee_adjusted: bool = True
+    include_slippage: bool = True
     allocation_method: str = "edge_weighted"
+    # Execution friction modeling
+    gate_rejection_rate: float = 0.0
+    latency_decay_enabled: bool = False
+    regime_sizing_enabled: bool = False
+    drawdown_throttle_enabled: bool = False
+    drawdown_threshold_pct: float = 0.05
+    drawdown_floor_pct: float = 0.10
+    drawdown_max_pct: float = 0.30
 
 
 @app.post("/api/backtest/copy-trading")
@@ -2973,6 +3008,7 @@ def backtest_copy_trading(req: CopyTradingBacktestRequest) -> dict[str, Any]:
             trades=ls_data.get("trades", []),
             quality_score=ls_data.get("quality_score", 50.0),
             fee_rate=ls_data.get("fee_rate", 0.02),
+            temporal_arb_class=ls_data.get("temporal_arb_class", "robust"),
         ))
 
     config = CopyTradingBacktestConfig(
@@ -2981,8 +3017,17 @@ def backtest_copy_trading(req: CopyTradingBacktestRequest) -> dict[str, Any]:
         min_quality=req.min_quality,
         min_trades_per_leader=req.min_trades_per_leader,
         max_venue_pct=req.max_venue_pct,
+        max_weight_per_leader=req.max_weight_per_leader,
         fee_adjusted=req.fee_adjusted,
+        include_slippage=req.include_slippage,
         allocation_method=req.allocation_method,
+        gate_rejection_rate=req.gate_rejection_rate,
+        latency_decay_enabled=req.latency_decay_enabled,
+        regime_sizing_enabled=req.regime_sizing_enabled,
+        drawdown_throttle_enabled=req.drawdown_throttle_enabled,
+        drawdown_threshold_pct=req.drawdown_threshold_pct,
+        drawdown_floor_pct=req.drawdown_floor_pct,
+        drawdown_max_pct=req.drawdown_max_pct,
     )
 
     result = run_copy_trading_backtest(streams, config)
