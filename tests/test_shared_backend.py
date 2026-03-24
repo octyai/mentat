@@ -1,4 +1,4 @@
-"""Tests for shared backend wiring in app.py (PG-only architecture).
+"""Tests for shared backend wiring in singletons.py (PG-only architecture).
 
 Verifies _get_shared_backend() and _ensure_shared_backend_shutdown() behave
 correctly. All singletons require a DatabaseBackend — there is no SQLite mode.
@@ -14,6 +14,12 @@ import pytest
 
 from mentat.db.config import reset_config
 from mentat.db.factory import reset_backend
+
+
+def _singletons_mod():
+    """Get the mentat.api.singletons module where factories live."""
+    import mentat.api.singletons  # noqa: F401
+    return sys.modules["mentat.api.singletons"]
 
 
 def _app_mod():
@@ -40,9 +46,9 @@ def _make_mock_backend() -> MagicMock:
 
 
 def _reset_app_state():
-    """Reset all singleton state that app.py caches."""
-    app_mod = _app_mod()
-    app_mod._shared_backend_shutdown_registered = False
+    """Reset all singleton state that singletons.py caches."""
+    smod = _singletons_mod()
+    smod._shared_backend_shutdown_registered = False
     for fn_name in (
         "_get_monitor_db",
         "_get_reputation_db",
@@ -52,7 +58,7 @@ def _reset_app_state():
         "_get_portfolio_tracker",
         "_get_feature_store_db",
     ):
-        fn = getattr(app_mod, fn_name, None)
+        fn = getattr(smod, fn_name, None)
         if fn and hasattr(fn, "_instance"):
             inst = fn._instance
             if hasattr(inst, "close"):
@@ -82,14 +88,14 @@ class TestGetSharedBackend:
         env = dict(os.environ)
         env.pop("DATABASE_URL", None)
         with patch.dict(os.environ, env, clear=True):
-            from mentat.api.app import _get_shared_backend
+            from mentat.api.singletons import _get_shared_backend
             with pytest.raises(ValueError, match="DATABASE_URL is required"):
                 _get_shared_backend()
 
     def test_raises_with_empty_database_url(self):
         """_get_shared_backend() raises when DATABASE_URL is empty."""
         with patch.dict(os.environ, {"DATABASE_URL": ""}, clear=False):
-            from mentat.api.app import _get_shared_backend
+            from mentat.api.singletons import _get_shared_backend
             with pytest.raises(ValueError, match="DATABASE_URL is required"):
                 _get_shared_backend()
 
@@ -99,7 +105,7 @@ class TestGetSharedBackend:
 
         with patch.dict(os.environ, {"DATABASE_URL": "postgresql://u:p@h/d"}, clear=False):
             with patch("mentat.db.factory.get_backend", return_value=mock_backend):
-                from mentat.api.app import _get_shared_backend
+                from mentat.api.singletons import _get_shared_backend
                 result = _get_shared_backend()
                 assert result is not None
                 assert result.dialect == "postgresql"
@@ -112,17 +118,16 @@ class TestGetSharedBackend:
 
 class TestEnsureSharedBackendShutdown:
     def setup_method(self):
-        import mentat.api.app as app_mod
-        app_mod._shared_backend_shutdown_registered = False
+        _singletons_mod()._shared_backend_shutdown_registered = False
 
     def teardown_method(self):
-        import mentat.api.app as app_mod
-        app_mod._shared_backend_shutdown_registered = False
+        _singletons_mod()._shared_backend_shutdown_registered = False
 
     def test_registers_close_backend_exactly_once(self):
         """Registers close_backend on first call, then is idempotent."""
-        with patch("mentat.api.app.register_shutdown") as mock_register:
-            from mentat.api.app import _ensure_shared_backend_shutdown
+        with patch("mentat.api.lifespan.register_shutdown") as mock_register:
+            from mentat.api.singletons import _ensure_shared_backend_shutdown
+            _singletons_mod()._shared_backend_shutdown_registered = False
             _ensure_shared_backend_shutdown()
             _ensure_shared_backend_shutdown()
             _ensure_shared_backend_shutdown()
@@ -158,61 +163,59 @@ class TestSingletonsInPgMode:
         def _ctx():
             _reset_app_state()
             with patch.dict(os.environ, {"DATABASE_URL": "postgresql://u:p@h/d"}, clear=False):
-                with patch("mentat.api.app._get_shared_backend", return_value=self._mock_backend):
-                    with patch("mentat.api.app.register_shutdown"):
+                with patch("mentat.api.singletons._get_shared_backend", return_value=self._mock_backend):
+                    with patch("mentat.api.lifespan.register_shutdown"):
                         yield
         return _ctx()
 
     def test_execution_db_uses_shared_backend(self):
         with self._patch_pg():
-            db = _app_mod()._get_execution_db()
+            db = _singletons_mod()._get_execution_db()
             assert db._backend is self._mock_backend
 
     def test_retraining_queue_uses_shared_backend(self):
         with self._patch_pg():
-            q = _app_mod()._get_retraining_queue()
+            q = _singletons_mod()._get_retraining_queue()
             assert q._backend is self._mock_backend
 
     def test_monitor_db_uses_shared_backend(self):
         with self._patch_pg():
-            db = _app_mod()._get_monitor_db()
+            db = _singletons_mod()._get_monitor_db()
             assert db._backend is self._mock_backend
 
     def test_reputation_db_uses_shared_backend(self):
         with self._patch_pg():
-            db = _app_mod()._get_reputation_db()
+            db = _singletons_mod()._get_reputation_db()
             assert db._backend is self._mock_backend
 
     def test_feature_store_uses_shared_backend(self):
         with self._patch_pg():
-            db = _app_mod()._get_feature_store_db()
+            db = _singletons_mod()._get_feature_store_db()
             assert db._backend is self._mock_backend
 
     def test_portfolio_tracker_uses_shared_backend(self):
         with self._patch_pg():
-            tracker = _app_mod()._get_portfolio_tracker()
+            tracker = _singletons_mod()._get_portfolio_tracker()
             assert tracker._backend is self._mock_backend
 
     def test_rebalancing_reactor_uses_shared_backend(self):
         with self._patch_pg():
-            reactor = _app_mod()._get_rebalancing_reactor()
+            reactor = _singletons_mod()._get_rebalancing_reactor()
             assert reactor._backend is self._mock_backend
 
     def test_singleton_is_reused(self):
         """Calling the same factory twice returns the same instance."""
         with self._patch_pg():
-            db1 = _app_mod()._get_execution_db()
-            db2 = _app_mod()._get_execution_db()
+            db1 = _singletons_mod()._get_execution_db()
+            db2 = _singletons_mod()._get_execution_db()
             assert db1 is db2
 
     def test_shutdown_registered_when_backend_used(self):
         """_ensure_shared_backend_shutdown is called when any singleton is created."""
         with patch.dict(os.environ, {"DATABASE_URL": "postgresql://u:p@h/d"}, clear=False):
-            with patch("mentat.api.app._get_shared_backend", return_value=self._mock_backend):
-                with patch("mentat.api.app.register_shutdown") as mock_register:
-                    with patch("mentat.api.app._ensure_shared_backend_shutdown",
-                               wraps=_app_mod()._ensure_shared_backend_shutdown):
-                        _reset_app_state()
-                        _app_mod()._get_monitor_db()
-                        # register_shutdown should have been called at least once
-                        assert mock_register.call_count >= 1
+            with patch("mentat.api.singletons._get_shared_backend", return_value=self._mock_backend):
+                with patch("mentat.api.lifespan.register_shutdown") as mock_register:
+                    _reset_app_state()
+                    _singletons_mod()._get_monitor_db()
+                    # register_shutdown should have been called at least once
+                    assert mock_register.call_count >= 1

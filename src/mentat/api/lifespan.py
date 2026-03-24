@@ -126,7 +126,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Auto-start scheduler (with discovery job) if enabled
     if os.environ.get("MENTAT_AUTO_SCHEDULER", "1") == "1":
         try:
-            from mentat.api.app import _get_scheduler
+            from mentat.api.singletons import _get_scheduler
             sched = _get_scheduler()
             if not sched.is_running:
                 sched.start()
@@ -137,7 +137,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Auto-start rebalancing reactor if enabled
     if os.environ.get("MENTAT_AUTO_REACTOR", "1") == "1":
         try:
-            from mentat.api.app import _get_rebalancing_reactor
+            from mentat.api.singletons import _get_rebalancing_reactor
             reactor = _get_rebalancing_reactor()
             reactor.start()
             _shutdown_callbacks.append(reactor.stop)

@@ -275,7 +275,7 @@ class CrawlerTriggerHandler:
 
     def _run_scan(self) -> None:
         try:
-            from mentat.api.app import _get_discovery_pipeline
+            from mentat.api.singletons import _get_discovery_pipeline
             pipeline = _get_discovery_pipeline()
             pipeline.run_scan()
         except Exception as exc:

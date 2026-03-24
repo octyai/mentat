@@ -153,7 +153,7 @@ def _get_effective_score(addr: str, data: dict[str, Any]) -> float:
         from mentat.polymarket.reputation import ReputationConfig
         min_obs = ReputationConfig().min_observations
         # Check if a reputation engine is available via the API singleton
-        from mentat.api.app import _get_reputation_engine
+        from mentat.api.singletons import _get_reputation_engine
         engine = _get_reputation_engine()
         rep = engine.get(addr)
         if rep is not None and rep.n_observations >= min_obs:

@@ -30,7 +30,7 @@ from starlette.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from mentat.api.lifespan import lifespan, register_shutdown
+from mentat.api.lifespan import lifespan
 from mentat.api.middleware import CorrelationIdMiddleware
 from mentat.api.prometheus import (
     REGISTRY,
@@ -48,188 +48,68 @@ from mentat.tuning.search import TUNEABLE_PARAMS, run_grid_search, run_random_se
 
 logger = logging.getLogger(__name__)
 
-def _version() -> str:
-    try:
-        from importlib.metadata import version
-        return version("mentat")
-    except Exception:
-        return "0.1.0"
+
+from mentat.api.singletons import (  # noqa: E402
+    MetricsMiddleware,
+    _CROSS_VENUE_PORTFOLIO,
+    _MAX_LATENCIES,
+    _MONITOR_CONFIGS,
+    _POLYMARKET_CACHE,
+    _PORTFOLIO_CURRENT,
+    _RBAC_ROLES,
+    _RBAC_ROLE_PERMISSIONS,
+    _SAFE_NAME_RE,
+    _artifacts_dir,
+    _backtest_store,
+    _cors_origins,
+    _db_error_status,
+    _ensure_shared_backend_shutdown,
+    _get_ab_registry,
+    _get_alerting_pipeline,
+    _get_discovery_pipeline,
+    _get_execution_db,
+    _get_feature_cache,
+    _get_feature_registry,
+    _get_feature_store_db,
+    _get_migration_tracker,
+    _get_model_promoter,
+    _get_monitor_db,
+    _get_portfolio_tracker,
+    _get_rebalancing_reactor,
+    _get_reputation_db,
+    _get_reputation_engine,
+    _get_retention_manager,
+    _get_retrain_executor,
+    _get_retraining_queue,
+    _get_scheduler,
+    _get_serving_metrics,
+    _get_shared_backend,
+    _get_snapshot_aggregator,
+    _get_strategy_registry,
+    _get_streaming_engine,
+    _get_vol_forecast_service,
+    _inference_store,
+    _init_alerting_pipeline,
+    _max_upload_bytes,
+    _metrics_by_status,
+    _metrics_latencies,
+    _metrics_requests,
+    _metrics_start_time,
+    _now_iso8601,
+    _param_search_store,
+    _rbac_current_principal,
+    _rbac_default_roles,
+    _rbac_default_user,
+    _resolve_path,
+    _ruin_store,
+    _validate_model_name,
+    _version,
+    _base_dir,
+    _models_dir,
+)
 
 
-def _models_dir() -> Path:
-    base = os.environ.get("MENTAT_MODELS_DIR", "models")
-    return Path(base).resolve()
-
-
-def _base_dir() -> Path | None:
-    raw = os.environ.get("MENTAT_BASE_DIR")
-    if not raw:
-        return None
-    return Path(raw).resolve()
-
-
-def _db_error_status(exc: Exception) -> int:
-    """Return HTTP status for a database exception.
-
-    Returns 503 (Service Unavailable) for operational/transient PG errors
-    (connection lost, I/O errors, pool exhaustion) so Crank's retry logic
-    can distinguish them from application bugs (500).
-    """
-    try:
-        import psycopg
-        if isinstance(exc, psycopg.OperationalError):
-            return 503
-    except ImportError:
-        pass
-    err_str = str(exc).lower()
-    if any(s in err_str for s in ("disk i/o error", "connection", "pool", "timeout")):
-        return 503
-    return 500
-
-
-def _get_shared_backend() -> "DatabaseBackend":
-    """Return the global shared PostgreSQL backend.
-
-    Requires DATABASE_URL to be set.
-    """
-    from mentat.db.factory import get_backend
-    return get_backend()
-
-
-_shared_backend_shutdown_registered = False
-
-
-def _ensure_shared_backend_shutdown() -> None:
-    """Register close_backend on shutdown once, only in PostgreSQL mode."""
-    global _shared_backend_shutdown_registered
-    if _shared_backend_shutdown_registered:
-        return
-    _shared_backend_shutdown_registered = True
-    from mentat.db.factory import close_backend
-    register_shutdown(close_backend)
-
-
-def _max_upload_bytes() -> int:
-    """Max allowed upload body size (bytes). From MENTAT_MAX_UPLOAD_BYTES; default 50 MiB."""
-    raw = os.environ.get("MENTAT_MAX_UPLOAD_BYTES", str(50 * 1024 * 1024))
-    try:
-        n = int(raw)
-        return max(0, n) if n >= 0 else 50 * 1024 * 1024
-    except ValueError:
-        return 50 * 1024 * 1024
-
-
-def _resolve_path(path_str: str, base: Path | None) -> Path:
-    """Resolve path; if base is set, path must be under base (no escape)."""
-    p = Path(path_str)
-    if not p.is_absolute():
-        p = (base or Path.cwd()) / p
-    p = p.resolve()
-    if base is not None:
-        try:
-            p.relative_to(base)
-        except ValueError:
-            raise HTTPException(status_code=400, detail=f"Path escapes base: {path_str}")
-    return p
-
-
-_SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9_\-][a-zA-Z0-9_\-. ]{0,254}$")
-
-
-def _validate_model_name(name: str) -> str:
-    """Validate model_name to prevent path injection. Returns the name or raises 400."""
-    if not _SAFE_NAME_RE.match(name):
-        raise HTTPException(status_code=400, detail=f"Invalid model_name: {name!r}")
-    return name
-
-
-def _cors_origins() -> list[str]:
-    raw = os.environ.get("MENTAT_CORS_ORIGINS", "http://localhost:3000")
-    return [o.strip() for o in raw.split(",") if o.strip()]
-
-
-# --- RBAC (wire-ready for Crank Control Settings) ---
-# When no real auth is configured, defaults from env allow Settings to call real APIs.
-# Later: swap for API key / JWT; same response contract.
-
-# Role definitions for GET /api/roles (id, name, description).
-_RBAC_ROLES: list[dict[str, str]] = [
-    {"id": "viewer", "name": "Viewer", "description": "Read-only: models, backtest results, feature contract."},
-    {"id": "operator", "name": "Operator", "description": "Run backtests, upload models; no delete or settings."},
-    {"id": "admin", "name": "Admin", "description": "Full access: delete models, change settings."},
-]
-
-# Role -> permissions (scopes) for /api/auth/me.
-_RBAC_ROLE_PERMISSIONS: dict[str, list[str]] = {
-    "viewer": ["models:read", "backtest:read", "contract:read"],
-    "operator": ["models:read", "models:write", "backtest:read", "backtest:run", "contract:read"],
-    "admin": ["models:read", "models:write", "models:delete", "backtest:read", "backtest:run", "contract:read", "settings:read", "settings:write"],
-}
-
-
-def _rbac_default_user() -> str:
-    """Default user id when no auth header is present (for Settings placeholder wiring)."""
-    return os.environ.get("MENTAT_RBAC_DEFAULT_USER", "default").strip() or "default"
-
-
-def _rbac_default_roles() -> list[str]:
-    """Default roles when no auth header is present (comma-separated env)."""
-    raw = os.environ.get("MENTAT_RBAC_DEFAULT_ROLES", "viewer").strip()
-    return [r.strip() for r in raw.split(",") if r.strip()] or ["viewer"]
-
-
-def _rbac_current_principal(request: Request) -> dict[str, Any]:
-    """Current principal from headers (X-User-Id, X-Roles) or env defaults. For Settings API wiring."""
-    user_id = request.headers.get("X-User-Id", "").strip() or _rbac_default_user()
-    roles_header = request.headers.get("X-Roles", "").strip()
-    roles = [r.strip() for r in roles_header.split(",") if r.strip()] if roles_header else _rbac_default_roles()
-    permissions: list[str] = []
-    seen: set[str] = set()
-    for r in roles:
-        for p in _RBAC_ROLE_PERMISSIONS.get(r, []):
-            if p not in seen:
-                seen.add(p)
-                permissions.append(p)
-    return {
-        "user_id": user_id,
-        "display_name": user_id,
-        "roles": roles,
-        "permissions": permissions,
-    }
-
-
-# In-memory metrics for GET /api/metrics (request counts, uptime, latency percentiles).
-_metrics_start_time: float = time.monotonic()
-_metrics_requests: defaultdict[str, int] = defaultdict(int)
-_metrics_by_status: defaultdict[int, int] = defaultdict(int)
-_metrics_latencies: list[float] = []
-_MAX_LATENCIES = 10_000
-
-# Thread-safe job stores with JSON persistence (replaces 4 duplicated patterns).
-from mentat.api.job_store import JobStore
-
-_backtest_store = JobStore("backtest", max_jobs=1000, env_var="MENTAT_BACKTEST_JOBS_PATH", default_filename="backtest_jobs.json")
-_param_search_store = JobStore("parameter_search", max_jobs=500, env_var="MENTAT_PARAMETER_SEARCH_JOBS_PATH", default_filename="parameter_search_jobs.json")
-_inference_store = JobStore("inference", max_jobs=1000, env_var="MENTAT_INFERENCE_JOBS_PATH", default_filename="inference_jobs.json")
-_ruin_store = JobStore("ruin", max_jobs=500, env_var="MENTAT_RUIN_JOBS_PATH", default_filename="ruin_jobs.json")
 _PIPELINE_CONFIG_FIELDS = {f.name for f in fields(PipelineConfig)}
-
-
-class MetricsMiddleware(BaseHTTPMiddleware):
-    """Record request path, status, and duration for GET /api/metrics."""
-
-    async def dispatch(self, request: Request, call_next: Any) -> Response:
-        start = time.monotonic()
-        response = await call_next(request)
-        path = request.url.path or "/"
-        status = response.status_code
-        duration = time.monotonic() - start
-        _metrics_requests[path] += 1
-        _metrics_by_status[status] += 1
-        _metrics_latencies.append(duration)
-        if len(_metrics_latencies) > _MAX_LATENCIES:
-            _metrics_latencies.pop(0)
-        return response
 
 
 class PrometheusMiddleware(BaseHTTPMiddleware):
@@ -940,10 +820,6 @@ class ParameterSearchRequest(BaseModel):
     pipeline_overrides: dict[str, Any] = Field(default_factory=dict)
 
 
-def _now_iso8601() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
 def _normalize_search_space(search_space: dict[str, list[Any]]) -> dict[str, list[Any]]:
     if not search_space:
         raise HTTPException(status_code=400, detail="search_space must include at least one parameter")
@@ -1118,8 +994,6 @@ def _compare_model_entry(model_id: str, include_curves: bool = False) -> dict[st
                     "thresholds": thresholds if isinstance(thresholds, list) else None,
                 }
     return entry
-
-
 
 
 def _job_list_item(job: dict[str, Any]) -> dict[str, Any]:
@@ -1399,9 +1273,6 @@ def submit_ml_parameter_search_job(req: ParameterSearchRequest) -> dict[str, Any
 # Polymarket analysis (copy-trading intelligence for Crank Control)
 # ---------------------------------------------------------------------------
 
-# In-memory cache for polymarket analysis results (keyed by leader address).
-_POLYMARKET_CACHE: dict[str, dict[str, Any]] = {}
-
 
 class PolymarketAnalyzeRequest(BaseModel):
     """Request to run full Polymarket edge analysis on leader trade data."""
@@ -1671,8 +1542,6 @@ def polymarket_list_leaders() -> list[dict[str, Any]]:
 # Polymarket portfolio allocation
 # ---------------------------------------------------------------------------
 
-_PORTFOLIO_CURRENT: dict[str, Any] | None = None
-
 
 class PortfolioOptimizeRequest(BaseModel):
     """Request to optimize a multi-leader portfolio."""
@@ -1769,18 +1638,6 @@ def polymarket_portfolio_current() -> dict[str, Any]:
 # Polymarket live drift monitor
 # ---------------------------------------------------------------------------
 
-_MONITOR_CONFIGS: dict[str, dict[str, Any]] = {}  # per-leader overrides
-
-
-def _get_monitor_db() -> Any:
-    """Lazy-init monitor DB singleton (backend handles thread safety)."""
-    if not hasattr(_get_monitor_db, "_instance"):
-        from mentat.polymarket.monitor_db import MonitorDB
-        shared = _get_shared_backend()
-        _get_monitor_db._instance = MonitorDB(shared)  # type: ignore[attr-defined]
-        _ensure_shared_backend_shutdown()
-    return _get_monitor_db._instance  # type: ignore[attr-defined]
-
 
 class MonitorConfigureRequest(BaseModel):
     """Per-leader monitor threshold overrides."""
@@ -1833,30 +1690,6 @@ def polymarket_list_alerts(
 # ---------------------------------------------------------------------------
 # Polymarket leader reputation
 # ---------------------------------------------------------------------------
-
-def _get_reputation_engine() -> Any:
-    """Lazy-init reputation engine singleton."""
-    if not hasattr(_get_reputation_engine, "_instance"):
-        from mentat.polymarket.reputation import ReputationEngine
-        _get_reputation_engine._instance = ReputationEngine()
-        # Load from DB if available
-        try:
-            db = _get_reputation_db()
-            _get_reputation_engine._instance.load_from_db(db)
-        except Exception:
-            pass
-    return _get_reputation_engine._instance
-
-
-def _get_reputation_db() -> Any:
-    """Lazy-init reputation DB singleton (backend handles thread safety)."""
-    if not hasattr(_get_reputation_db, "_instance"):
-        from mentat.polymarket.reputation_db import ReputationDB
-        shared = _get_shared_backend()
-        _get_reputation_db._instance = ReputationDB(shared)  # type: ignore[attr-defined]
-        _ensure_shared_backend_shutdown()
-    return _get_reputation_db._instance  # type: ignore[attr-defined]
-
 
 @app.get("/api/polymarket/leaders/{address}/reputation")
 def polymarket_leader_reputation(address: str) -> dict[str, Any]:
@@ -1998,12 +1831,6 @@ def polymarket_monitor_check(address: str) -> list[dict[str, Any]]:
 # Artifact registry
 # ---------------------------------------------------------------------------
 
-def _artifacts_dir() -> Path:
-    """Resolve artifacts directory from env or default."""
-    raw = os.environ.get("MENTAT_ARTIFACTS_DIR", "artifacts")
-    return Path(raw).resolve()
-
-
 @app.get("/api/artifacts")
 def list_artifacts() -> list[dict[str, Any]]:
     """Return the artifact index for Crank Control UI."""
@@ -2028,14 +1855,6 @@ def list_ml_artifacts() -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # Strategy registry
 # ---------------------------------------------------------------------------
-
-def _get_strategy_registry() -> Any:
-    """Get a StrategyRegistry scanning the artifacts directory."""
-    from mentat.inference.registry import StrategyRegistry
-    reg = StrategyRegistry(_artifacts_dir())
-    reg.scan()
-    return reg
-
 
 @app.get("/api/strategies")
 def list_strategies(
@@ -2117,40 +1936,6 @@ def list_venues_endpoint() -> list[dict[str, Any]]:
     return _list_venues()
 
 
-# ---------------------------------------------------------------------------
-# Singleton helpers: ExecutionDB, RetrainingQueue, ABTestRegistry
-# ---------------------------------------------------------------------------
-
-def _get_execution_db() -> "Any":
-    """Lazy-init ExecutionDB singleton (backend handles thread safety)."""
-    if not hasattr(_get_execution_db, "_instance"):
-        from mentat.execution.db import ExecutionDB
-        shared = _get_shared_backend()
-        _get_execution_db._instance = ExecutionDB(shared)  # type: ignore[attr-defined]
-        _ensure_shared_backend_shutdown()
-    return _get_execution_db._instance  # type: ignore[attr-defined]
-
-
-def _get_retraining_queue() -> "Any":
-    """Lazy-init RetrainingQueue singleton."""
-    if not hasattr(_get_retraining_queue, "_instance"):
-        from mentat.execution.retraining import RetrainingQueue
-        shared = _get_shared_backend()
-        _get_retraining_queue._instance = RetrainingQueue(shared)  # type: ignore[attr-defined]
-        _ensure_shared_backend_shutdown()
-    return _get_retraining_queue._instance  # type: ignore[attr-defined]
-
-
-def _get_ab_registry() -> "Any":
-    """Lazy-init ABTestRegistry singleton."""
-    if not hasattr(_get_ab_registry, "_instance"):
-        base = os.environ.get("MENTAT_AB_TESTS_DIR", "ab_tests")
-        from mentat.inference.ab_registry import ABTestRegistry
-        _get_ab_registry._instance = ABTestRegistry(Path(base))  # type: ignore[attr-defined]
-    return _get_ab_registry._instance  # type: ignore[attr-defined]
-
-
-# ---------------------------------------------------------------------------
 # Model A/B testing
 # ---------------------------------------------------------------------------
 
@@ -2744,9 +2529,6 @@ class CrossVenueOptimizeRequest(BaseModel):
     min_trades_per_leader: int = Field(20, description="Min trades to qualify")
 
 
-_CROSS_VENUE_PORTFOLIO: dict[str, Any] | None = None
-
-
 @app.post("/api/portfolio/cross-venue/optimize")
 def cross_venue_portfolio_optimize(req: CrossVenueOptimizeRequest) -> dict[str, Any]:
     """Optimize a multi-leader portfolio across venues."""
@@ -2815,22 +2597,6 @@ def cross_venue_portfolio_current() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _get_discovery_pipeline() -> Any:
-    """Lazy-init discovery pipeline singleton."""
-    if not hasattr(_get_discovery_pipeline, "_instance"):
-        from mentat.polymarket.discovery import DiscoveryPipeline
-        db = None
-        try:
-            from mentat.polymarket.discovery_db import DiscoveryDB
-            shared = _get_shared_backend()
-            db = DiscoveryDB(shared)
-            _ensure_shared_backend_shutdown()
-        except Exception:
-            logger.warning("discovery DB unavailable, using in-memory only")
-        _get_discovery_pipeline._instance = DiscoveryPipeline(db=db)  # type: ignore[attr-defined]
-    return _get_discovery_pipeline._instance
-
-
 @app.post("/api/discovery/scan")
 def discovery_scan() -> dict[str, Any]:
     """Trigger a manual leader discovery scan."""
@@ -2864,21 +2630,6 @@ def discovery_candidates(
 # ---------------------------------------------------------------------------
 
 
-def _get_migration_tracker() -> Any:
-    """Lazy-init migration tracker singleton."""
-    if not hasattr(_get_migration_tracker, "_instance"):
-        from mentat.polymarket.migration_tracker import MigrationDB, MigrationTracker
-        db = None
-        try:
-            shared = _get_shared_backend()
-            db = MigrationDB(shared)
-            _ensure_shared_backend_shutdown()
-        except Exception:
-            logger.warning("migration DB unavailable, scanning without persistence")
-        _get_migration_tracker._instance = MigrationTracker(db=db)  # type: ignore[attr-defined]
-    return _get_migration_tracker._instance
-
-
 @app.post("/api/migration/scan")
 def migration_scan(
     address: str = Query(..., description="Leader wallet address to scan"),
@@ -2909,18 +2660,6 @@ def migration_aliases(
 # ---------------------------------------------------------------------------
 # Rebalancing reactor
 # ---------------------------------------------------------------------------
-
-
-def _get_rebalancing_reactor() -> Any:
-    """Lazy-init rebalancing reactor singleton."""
-    if not hasattr(_get_rebalancing_reactor, "_instance"):
-        from mentat.polymarket.rebalancing import RebalancingReactor
-        shared = _get_shared_backend()
-        _get_rebalancing_reactor._instance = RebalancingReactor(  # type: ignore[attr-defined]
-            backend=shared,
-        )
-        _ensure_shared_backend_shutdown()
-    return _get_rebalancing_reactor._instance
 
 
 @app.get("/api/rebalancing/status")
@@ -2980,18 +2719,6 @@ def rebalancing_stop() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Portfolio performance tracker
 # ---------------------------------------------------------------------------
-
-
-def _get_portfolio_tracker() -> Any:
-    """Lazy-init portfolio tracker singleton."""
-    if not hasattr(_get_portfolio_tracker, "_instance"):
-        from mentat.polymarket.portfolio_tracker import PortfolioTracker
-        shared = _get_shared_backend()
-        _get_portfolio_tracker._instance = PortfolioTracker(  # type: ignore[attr-defined]
-            backend=shared,
-        )
-        _ensure_shared_backend_shutdown()
-    return _get_portfolio_tracker._instance
 
 
 @app.get("/api/portfolio/history")
@@ -3227,17 +2954,6 @@ def list_strategies_by_ab_role(
 # ---------------------------------------------------------------------------
 # Volatility regime forecasting (Phase 5c — M10)
 # ---------------------------------------------------------------------------
-
-def _get_vol_forecast_service() -> Any:
-    """Lazy-init VolTransitionService singleton."""
-    if not hasattr(_get_vol_forecast_service, "_instance"):
-        from mentat.forecasting.vol_transition_service import VolTransitionService
-        ttl = int(os.environ.get("MENTAT_VOL_FORECAST_TTL", "3600"))
-        _get_vol_forecast_service._instance = VolTransitionService(  # type: ignore[attr-defined]
-            _artifacts_dir(), ttl_seconds=ttl,
-        )
-    return _get_vol_forecast_service._instance  # type: ignore[attr-defined]
-
 
 class VolTransitionPredictRequest(BaseModel):
     """Request to predict next regime transition."""
@@ -3774,14 +3490,6 @@ def get_artifact_file(bundle_name: str, filename: str) -> dict[str, Any]:
 # Data Retention
 # ---------------------------------------------------------------------------
 
-def _get_retention_manager() -> "Any":
-    """Lazy-init RetentionManager singleton."""
-    if not hasattr(_get_retention_manager, "_instance"):
-        from mentat.api.retention import RetentionManager
-        _get_retention_manager._instance = RetentionManager()  # type: ignore[attr-defined]
-    return _get_retention_manager._instance  # type: ignore[attr-defined]
-
-
 @app.get("/api/retention/policies")
 def list_retention_policies() -> dict[str, Any]:
     """List all data retention policies with current TTL and status."""
@@ -3851,16 +3559,6 @@ def get_retention_history(
 # Scheduler
 # ---------------------------------------------------------------------------
 
-def _get_scheduler() -> "Any":
-    """Lazy-init MentatScheduler singleton."""
-    if not hasattr(_get_scheduler, "_instance"):
-        from mentat.api.scheduler import create_default_scheduler
-        sched = create_default_scheduler()
-        register_shutdown(sched.stop)
-        _get_scheduler._instance = sched  # type: ignore[attr-defined]
-    return _get_scheduler._instance  # type: ignore[attr-defined]
-
-
 @app.get("/api/scheduler/status")
 def scheduler_status() -> dict[str, Any]:
     """Get scheduler status and all job statuses."""
@@ -3912,14 +3610,6 @@ def scheduler_configure_job(
 # Snapshot Aggregation
 # ---------------------------------------------------------------------------
 
-def _get_snapshot_aggregator() -> "Any":
-    """Lazy-init SnapshotAggregator singleton."""
-    if not hasattr(_get_snapshot_aggregator, "_instance"):
-        from mentat.execution.snapshot_aggregator import SnapshotAggregator
-        _get_snapshot_aggregator._instance = SnapshotAggregator()  # type: ignore[attr-defined]
-    return _get_snapshot_aggregator._instance  # type: ignore[attr-defined]
-
-
 @app.post("/api/snapshots/aggregate/{model_id}")
 def aggregate_model_snapshot(
     model_id: str,
@@ -3965,22 +3655,6 @@ def get_aggregation_history(
 # ---------------------------------------------------------------------------
 # Model Promotion
 # ---------------------------------------------------------------------------
-
-def _get_retrain_executor() -> "Any":
-    """Lazy-init RetrainExecutor singleton."""
-    if not hasattr(_get_retrain_executor, "_instance"):
-        from mentat.execution.retrain_executor import RetrainExecutor
-        _get_retrain_executor._instance = RetrainExecutor()  # type: ignore[attr-defined]
-    return _get_retrain_executor._instance  # type: ignore[attr-defined]
-
-
-def _get_model_promoter() -> "Any":
-    """Lazy-init ModelPromoter singleton."""
-    if not hasattr(_get_model_promoter, "_instance"):
-        from mentat.execution.promoter import ModelPromoter
-        _get_model_promoter._instance = ModelPromoter()  # type: ignore[attr-defined]
-    return _get_model_promoter._instance  # type: ignore[attr-defined]
-
 
 class PromotionEvaluateRequest(BaseModel):
     champion_id: str = Field(..., description="Champion model/strategy ID")
@@ -4422,26 +4096,6 @@ def migrations_status() -> dict[str, Any]:
 
 # ── Alerting Pipeline (M-PRD-108) ──
 
-def _get_alerting_pipeline() -> Any:
-    """Lazy-init singleton for alerting pipeline."""
-    if not hasattr(_get_alerting_pipeline, "_instance"):
-        _get_alerting_pipeline._instance = None  # type: ignore[attr-defined]
-    return _get_alerting_pipeline._instance  # type: ignore[attr-defined]
-
-def _init_alerting_pipeline() -> Any:
-    """Initialize and start alerting if enabled."""
-    import os
-    enabled = os.environ.get("MENTAT_ALERTING_ENABLED", "").lower() in ("1", "true", "yes")
-    if not enabled:
-        return None
-    from mentat.alerting.pipeline import AlertingPipeline
-    pipeline = AlertingPipeline()
-    pipeline.start()
-    _get_alerting_pipeline._instance = pipeline  # type: ignore[attr-defined]
-    register_shutdown(pipeline.stop)
-    return pipeline
-
-
 @app.get("/api/alerting/rules")
 def alerting_list_rules() -> dict[str, Any]:
     """List all alert rules."""
@@ -4608,24 +4262,6 @@ def backtest_regime_sizing(body: dict[str, Any]) -> dict[str, Any]:
 
 
 # ── Feature Store (M-PRD-118) ──
-
-def _get_feature_store_db() -> Any:
-    """Lazy-init singleton for feature store DB."""
-    if not hasattr(_get_feature_store_db, "_instance"):
-        from mentat.feature_store.db import FeatureStoreDB
-        shared = _get_shared_backend()
-        _get_feature_store_db._instance = FeatureStoreDB(shared)  # type: ignore[attr-defined]
-        _ensure_shared_backend_shutdown()
-    return _get_feature_store_db._instance  # type: ignore[attr-defined]
-
-
-def _get_feature_registry() -> Any:
-    """Lazy-init singleton for feature registry."""
-    if not hasattr(_get_feature_registry, "_instance"):
-        from mentat.feature_store.registry import FeatureRegistry
-        _get_feature_registry._instance = FeatureRegistry(_get_feature_store_db())  # type: ignore[attr-defined]
-    return _get_feature_registry._instance  # type: ignore[attr-defined]
-
 
 @app.get("/api/features/registry")
 def features_registry_list(
@@ -4819,14 +4455,6 @@ def backtest_portfolio(body: dict[str, Any]) -> dict[str, Any]:
 
 # ── Streaming Feature Computation (M-PRD-119) ──
 
-def _get_streaming_engine() -> Any:
-    """Lazy-init singleton for streaming feature engine."""
-    if not hasattr(_get_streaming_engine, "_instance"):
-        from mentat.feature_store.streaming import MultiEntityFeatureEngine
-        _get_streaming_engine._instance = MultiEntityFeatureEngine()  # type: ignore[attr-defined]
-    return _get_streaming_engine._instance  # type: ignore[attr-defined]
-
-
 @app.post("/api/features/ingest")
 def features_ingest(body: dict[str, Any]) -> dict[str, Any]:
     """Ingest a market snapshot and compute features."""
@@ -4851,20 +4479,6 @@ def features_engine_status() -> dict[str, Any]:
 
 
 # ── Feature Serving API (M-PRD-120) ──
-
-def _get_feature_cache() -> Any:
-    if not hasattr(_get_feature_cache, "_instance"):
-        from mentat.feature_store.cache import FeatureCache
-        _get_feature_cache._instance = FeatureCache(max_size=10000, ttl_seconds=1.0)  # type: ignore[attr-defined]
-    return _get_feature_cache._instance  # type: ignore[attr-defined]
-
-
-def _get_serving_metrics() -> Any:
-    if not hasattr(_get_serving_metrics, "_instance"):
-        from mentat.feature_store.serving import ServingMetrics
-        _get_serving_metrics._instance = ServingMetrics()  # type: ignore[attr-defined]
-    return _get_serving_metrics._instance  # type: ignore[attr-defined]
-
 
 @app.get("/api/features/latest/{entity_id}")
 def features_latest(

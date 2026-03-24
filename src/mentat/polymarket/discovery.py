@@ -265,7 +265,7 @@ class DiscoveryPipeline:
             # Initialize reputation
             if c.recommendation in ("strong_copy", "copy"):
                 try:
-                    from mentat.api.app import _get_reputation_engine
+                    from mentat.api.singletons import _get_reputation_engine
                     engine = _get_reputation_engine()
                     engine.update(
                         leader_address=c.address,
