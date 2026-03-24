@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 
 from mentat.api import app
 api_app_module = importlib.import_module("mentat.api.app")
+import mentat.api.singletons as _singletons
+import mentat.api.routes.backtest as _backtest_mod
 
 
 class _HealthMockBackend:
@@ -59,12 +61,12 @@ def _reset_backtest_jobs(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyte
     ps_jobs_file = tmp_path_factory.mktemp("ps_jobs") / "parameter_search_jobs.json"
     monkeypatch.setenv("MENTAT_BACKTEST_JOBS_PATH", str(jobs_file))
     monkeypatch.setenv("MENTAT_PARAMETER_SEARCH_JOBS_PATH", str(ps_jobs_file))
-    api_app_module._backtest_store._jobs.clear()
-    api_app_module._backtest_store._order.clear()
-    api_app_module._backtest_store._loaded = False
-    api_app_module._param_search_store._jobs.clear()
-    api_app_module._param_search_store._order.clear()
-    api_app_module._param_search_store._loaded = False
+    _singletons._backtest_store._jobs.clear()
+    _singletons._backtest_store._order.clear()
+    _singletons._backtest_store._loaded = False
+    _singletons._param_search_store._jobs.clear()
+    _singletons._param_search_store._order.clear()
+    _singletons._param_search_store._loaded = False
 
 
 def test_api_info(client: TestClient) -> None:
@@ -591,17 +593,17 @@ def test_backtest_jobs_ml_aliases(client: TestClient) -> None:
 
 def test_backtest_jobs_compare_endpoint(client: TestClient) -> None:
     """GET /api/backtest/jobs/compare returns metrics comparison and leaderboard."""
-    req = api_app_module.BacktestRequest(
+    req = _backtest_mod.BacktestRequest(
         data_path="d.parquet",
         onnx_path="m.onnx",
         feature_config_path="m_feature_config.json",
     )
-    j1 = api_app_module._record_backtest_job(
+    j1 = _backtest_mod._record_backtest_job(
         req,
         status="completed",
         result={"net_pnl": 10.0, "sharpe_ratio": 0.2, "sortino_ratio": 0.3, "num_trades": 1, "max_drawdown": 1.0},
     )
-    j2 = api_app_module._record_backtest_job(
+    j2 = _backtest_mod._record_backtest_job(
         req,
         status="completed",
         result={"net_pnl": 20.0, "sharpe_ratio": 0.5, "sortino_ratio": 0.7, "num_trades": 2, "max_drawdown": 0.8},
@@ -660,9 +662,9 @@ def test_backtest_jobs_persist_to_disk(client: TestClient, tmp_path: Path) -> No
     job_id = before[0]["id"]
 
     # Simulate process restart: reset in-memory state without touching disk file.
-    api_app_module._backtest_store._jobs.clear()
-    api_app_module._backtest_store._order.clear()
-    api_app_module._backtest_store._loaded = False
+    _singletons._backtest_store._jobs.clear()
+    _singletons._backtest_store._order.clear()
+    _singletons._backtest_store._loaded = False
 
     after = client.get("/api/backtest/jobs").json()["jobs"]
     assert len(after) == 1
@@ -695,7 +697,7 @@ def test_parameter_search_jobs_submit_and_list(client: TestClient, monkeypatch: 
         assert search_space["C"] == [0.1, 1.0]
         return base_config, fake_best_result, [fake_trial]
 
-    monkeypatch.setattr(api_app_module, "run_grid_search", _fake_grid)
+    monkeypatch.setattr(_backtest_mod, "run_grid_search", _fake_grid)
 
     submit = client.post(
         "/api/backtest/parameter-search/jobs",

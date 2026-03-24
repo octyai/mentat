@@ -66,9 +66,9 @@ def _get_app_module():
 
 
 def _reset_vol_singleton():
-    """Reset the _get_vol_forecast_service singleton in app module."""
-    mod = _get_app_module()
-    fn = getattr(mod, "_get_vol_forecast_service", None)
+    """Reset the _get_vol_forecast_service singleton in singletons module."""
+    import mentat.api.singletons as _singletons
+    fn = getattr(_singletons, "_get_vol_forecast_service", None)
     if fn is not None and hasattr(fn, "_instance"):
         delattr(fn, "_instance")
 

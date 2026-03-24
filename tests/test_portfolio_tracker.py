@@ -237,18 +237,17 @@ class TestLifecycleWiring:
 class TestPortfolioTrackerAPI:
     @pytest.fixture
     def client(self):
-        import sys
-        import mentat.api.app  # noqa: F401
-        mod = sys.modules["mentat.api.app"]
+        import mentat.api.singletons as _singletons
+        from mentat.api.app import app
         from starlette.testclient import TestClient
         from mentat.polymarket.portfolio_tracker import PortfolioTracker
         # Inject mock-backed tracker singleton directly
-        if hasattr(mod._get_portfolio_tracker, "_instance"):
-            del mod._get_portfolio_tracker._instance
-        mod._get_portfolio_tracker._instance = PortfolioTracker(  # type: ignore[attr-defined]
+        if hasattr(_singletons._get_portfolio_tracker, "_instance"):
+            del _singletons._get_portfolio_tracker._instance
+        _singletons._get_portfolio_tracker._instance = PortfolioTracker(  # type: ignore[attr-defined]
             _PortMockBackend(),
         )
-        return TestClient(mod.app)
+        return TestClient(app)
 
     def test_history_empty(self, client):
         resp = client.get("/api/portfolio/history")
@@ -265,19 +264,18 @@ class TestPortfolioTrackerAPI:
 class TestRebalancingStartStopAPI:
     @pytest.fixture
     def client(self):
-        import sys
-        import mentat.api.app  # noqa: F401
-        mod = sys.modules["mentat.api.app"]
+        import mentat.api.singletons as _singletons
+        from mentat.api.app import app
         from starlette.testclient import TestClient
         from mentat.polymarket.rebalancing import RebalancingReactor
         from tests.test_rebalancing_reactor import _RebMockBackend
         # Inject mock-backed reactor singleton directly
-        if hasattr(mod._get_rebalancing_reactor, "_instance"):
-            del mod._get_rebalancing_reactor._instance
-        mod._get_rebalancing_reactor._instance = RebalancingReactor(  # type: ignore[attr-defined]
+        if hasattr(_singletons._get_rebalancing_reactor, "_instance"):
+            del _singletons._get_rebalancing_reactor._instance
+        _singletons._get_rebalancing_reactor._instance = RebalancingReactor(  # type: ignore[attr-defined]
             backend=_RebMockBackend(),
         )
-        return TestClient(mod.app)
+        return TestClient(app)
 
     def test_start_endpoint(self, client):
         resp = client.post("/api/rebalancing/start")

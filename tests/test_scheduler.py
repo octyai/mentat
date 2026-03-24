@@ -256,7 +256,7 @@ def test_execution_check_uses_postgres_safe_recent_model_query(monkeypatch):
     real_import_module = importlib.import_module
 
     def fake_import_module(name: str, package: str | None = None):
-        if name == "mentat.api.app":
+        if name == "mentat.api.singletons":
             return fake_app
         return real_import_module(name, package)
 

@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from mentat.api import app
 
 api_app_module = importlib.import_module("mentat.api.app")
+import mentat.api.singletons as _singletons
 
 
 @pytest.fixture()
@@ -26,9 +27,9 @@ def _reset_ruin_jobs(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.T
     artifacts_dir = tmp_path_factory.mktemp("artifacts")
     monkeypatch.setenv("MENTAT_RUIN_JOBS_PATH", str(jobs_file))
     monkeypatch.setenv("MENTAT_ARTIFACTS_DIR", str(artifacts_dir))
-    api_app_module._ruin_store._jobs.clear()
-    api_app_module._ruin_store._order.clear()
-    api_app_module._ruin_store._loaded = False
+    _singletons._ruin_store._jobs.clear()
+    _singletons._ruin_store._order.clear()
+    _singletons._ruin_store._loaded = False
 
 
 def _make_trade_pnls(n: int = 200, seed: int = 42) -> list[float]:
@@ -151,9 +152,9 @@ def test_persistence_survives_reset(client: TestClient) -> None:
     job = client.post("/api/ruin/analyze", json={"trade_pnls": pnls}).json()
 
     # Simulate process restart
-    api_app_module._ruin_store._jobs.clear()
-    api_app_module._ruin_store._order.clear()
-    api_app_module._ruin_store._loaded = False
+    _singletons._ruin_store._jobs.clear()
+    _singletons._ruin_store._order.clear()
+    _singletons._ruin_store._loaded = False
 
     r = client.get("/api/ruin/jobs")
     assert len(r.json()) == 1
@@ -164,7 +165,7 @@ def test_persistence_survives_reset(client: TestClient) -> None:
 
 def test_artifact_file_served(client: TestClient) -> None:
     """GET /api/artifacts/{bundle}/files/{file} serves JSON."""
-    artifacts_dir = api_app_module._artifacts_dir()
+    artifacts_dir = _singletons._artifacts_dir()
     bundle_dir = artifacts_dir / "test_bundle"
     bundle_dir.mkdir(parents=True, exist_ok=True)
     (bundle_dir / "data.json").write_text(json.dumps({"key": "value"}))
@@ -182,7 +183,7 @@ def test_artifact_file_404_bundle(client: TestClient) -> None:
 
 def test_artifact_file_404_file(client: TestClient) -> None:
     """Returns 404 for non-existent file in existing bundle."""
-    artifacts_dir = api_app_module._artifacts_dir()
+    artifacts_dir = _singletons._artifacts_dir()
     bundle_dir = artifacts_dir / "exists_bundle"
     bundle_dir.mkdir(parents=True, exist_ok=True)
 

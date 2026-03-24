@@ -420,22 +420,21 @@ class TestResearchAPIEndpoints:
 
     @pytest.fixture
     def client(self):
-        import sys
+        import mentat.api.singletons as _singletons
+        from mentat.api.app import app
         from fastapi.testclient import TestClient
-        import mentat.api.app  # noqa: F401
-        mod = sys.modules["mentat.api.app"]
         from mentat.feature_store.db import FeatureStoreDB
         from mentat.feature_store.registry import FeatureRegistry
         from tests.test_feature_store import _FSMockBackend
         # Inject mock-backed feature store and registry singletons
-        if hasattr(mod._get_feature_store_db, "_instance"):
-            del mod._get_feature_store_db._instance
-        if hasattr(mod._get_feature_registry, "_instance"):
-            del mod._get_feature_registry._instance
+        if hasattr(_singletons._get_feature_store_db, "_instance"):
+            del _singletons._get_feature_store_db._instance
+        if hasattr(_singletons._get_feature_registry, "_instance"):
+            del _singletons._get_feature_registry._instance
         mock_fs_db = FeatureStoreDB(_FSMockBackend())
-        mod._get_feature_store_db._instance = mock_fs_db  # type: ignore[attr-defined]
-        mod._get_feature_registry._instance = FeatureRegistry(mock_fs_db)  # type: ignore[attr-defined]
-        return TestClient(mod.app, raise_server_exceptions=False)
+        _singletons._get_feature_store_db._instance = mock_fs_db  # type: ignore[attr-defined]
+        _singletons._get_feature_registry._instance = FeatureRegistry(mock_fs_db)  # type: ignore[attr-defined]
+        return TestClient(app, raise_server_exceptions=False)
 
     def test_research_features_list(self, client):
         resp = client.get("/api/research/features")

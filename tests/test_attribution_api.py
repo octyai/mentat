@@ -13,6 +13,9 @@ os.environ.setdefault("MENTAT_REPUTATION_DB", ":memory:")
 from fastapi.testclient import TestClient
 
 
+import mentat.api.singletons as _singletons
+
+
 def _app_module():
     import mentat.api.app  # noqa: F401
     return sys.modules["mentat.api.app"]
@@ -27,10 +30,10 @@ def client():
 @pytest.fixture
 def db():
     """Fresh ExecutionDB for tests."""
-    mod = _app_module()
+    _app_module()
     # Reset the execution db singleton
-    if hasattr(mod._get_execution_db, "_instance"):
-        del mod._get_execution_db._instance
+    if hasattr(_singletons._get_execution_db, "_instance"):
+        del _singletons._get_execution_db._instance
 
     os.environ["MENTAT_EXECUTION_DB"] = ":memory:"
     from mentat.execution.db import ExecutionDB
@@ -38,7 +41,7 @@ def db():
     edb = ExecutionDB(_ExecMockBackend())
 
     # Monkey-patch the singleton
-    mod._get_execution_db._instance = edb  # type: ignore[attr-defined]
+    _singletons._get_execution_db._instance = edb  # type: ignore[attr-defined]
     return edb
 
 

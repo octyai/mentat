@@ -15,6 +15,7 @@ from mentat.api.app import app
 
 # Get the actual module object (not the FastAPI 'app' instance).
 _app_module = sys.modules["mentat.api.app"]
+import mentat.api.singletons as _singletons
 
 
 # ---------------------------------------------------------------------------
@@ -42,12 +43,12 @@ def _isolate_retraining_queue() -> None:
     from mentat.db.factory import reset_backend
 
     # Tear down any prior singleton.
-    if hasattr(_app_module._get_retraining_queue, "_instance"):
+    if hasattr(_singletons._get_retraining_queue, "_instance"):
         try:
-            _app_module._get_retraining_queue._instance.close()
+            _singletons._get_retraining_queue._instance.close()
         except Exception:
             pass
-        delattr(_app_module._get_retraining_queue, "_instance")
+        delattr(_singletons._get_retraining_queue, "_instance")
 
     _store: list[dict] = []
 
@@ -79,16 +80,16 @@ def _isolate_retraining_queue() -> None:
         def close(self) -> None:
             pass
 
-    _app_module._get_retraining_queue._instance = _FakeQueue()  # type: ignore[attr-defined]
+    _singletons._get_retraining_queue._instance = _FakeQueue()  # type: ignore[attr-defined]
 
     yield
 
-    if hasattr(_app_module._get_retraining_queue, "_instance"):
+    if hasattr(_singletons._get_retraining_queue, "_instance"):
         try:
-            _app_module._get_retraining_queue._instance.close()
+            _singletons._get_retraining_queue._instance.close()
         except Exception:
             pass
-        delattr(_app_module._get_retraining_queue, "_instance")
+        delattr(_singletons._get_retraining_queue, "_instance")
     reset_config()
     reset_backend()
 

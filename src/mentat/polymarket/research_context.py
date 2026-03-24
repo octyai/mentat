@@ -58,7 +58,7 @@ def get_research_context(
         db = None
         try:
             import sys
-            mod = sys.modules.get("mentat.api.app")
+            mod = sys.modules.get("mentat.api.singletons")
             if mod is not None:
                 getter = getattr(mod, "_get_feature_store_db", None)
                 if getter is not None:

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from mentat.api import app
 
 api_app_module = importlib.import_module("mentat.api.app")
+import mentat.api.singletons as _singletons
 
 
 @pytest.fixture
@@ -21,7 +22,7 @@ def client() -> TestClient:
 @pytest.fixture(autouse=True)
 def _reset_cache() -> None:
     """Clear polymarket cache between tests."""
-    api_app_module._POLYMARKET_CACHE.clear()
+    _singletons._POLYMARKET_CACHE.clear()
 
 
 def _write_trade_csv(path, n: int = 200, seed: int = 42) -> None:
@@ -80,7 +81,7 @@ def test_analyze_caches_by_address(client: TestClient, tmp_path) -> None:
         "leader_address": "0xabc123",
     })
     assert r.status_code == 200
-    assert "0xabc123" in api_app_module._POLYMARKET_CACHE
+    assert "0xabc123" in _singletons._POLYMARKET_CACHE
 
 
 def test_analyze_missing_file(client: TestClient) -> None:

@@ -404,7 +404,7 @@ class RebalancingReactor:
         """Get current portfolio weights from the app singleton."""
         try:
             import sys
-            mod = sys.modules.get("mentat.api.app")
+            mod = sys.modules.get("mentat.api.singletons")
             if mod is not None:
                 current = getattr(mod, "_PORTFOLIO_CURRENT", None)
                 if current is not None:
@@ -417,7 +417,7 @@ class RebalancingReactor:
         """Recompute portfolio weights using current cached data."""
         try:
             import sys
-            mod = sys.modules.get("mentat.api.app")
+            mod = sys.modules.get("mentat.api.singletons")
             if mod is None:
                 return {}
 
@@ -457,7 +457,7 @@ class RebalancingReactor:
         deserialization schema (LeaderAllocationEntry per leader).
         """
         import sys
-        mod = sys.modules.get("mentat.api.app")
+        mod = sys.modules.get("mentat.api.singletons")
         if mod is None:
             return
 

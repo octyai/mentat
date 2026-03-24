@@ -210,18 +210,17 @@ class TestRebalancingReactor:
 class TestRebalancingAPI:
     @pytest.fixture
     def client(self):
-        import sys
-        import mentat.api.app  # noqa: F401
-        mod = sys.modules["mentat.api.app"]
+        import mentat.api.singletons as _singletons
+        from mentat.api.app import app
         from starlette.testclient import TestClient
         from mentat.polymarket.rebalancing import RebalancingReactor
         # Inject a mock-backed reactor singleton directly, bypassing _get_shared_backend
-        if hasattr(mod._get_rebalancing_reactor, "_instance"):
-            del mod._get_rebalancing_reactor._instance
-        mod._get_rebalancing_reactor._instance = RebalancingReactor(  # type: ignore[attr-defined]
+        if hasattr(_singletons._get_rebalancing_reactor, "_instance"):
+            del _singletons._get_rebalancing_reactor._instance
+        _singletons._get_rebalancing_reactor._instance = RebalancingReactor(  # type: ignore[attr-defined]
             backend=_RebMockBackend(),
         )
-        return TestClient(mod.app)
+        return TestClient(app)
 
     def test_status_endpoint(self, client):
         resp = client.get("/api/rebalancing/status")
@@ -497,9 +496,8 @@ class TestHistoryFiltering:
 
     def test_history_api_trigger_type_param(self):
         """GET /api/rebalancing/history?trigger_type=... returns filtered results."""
-        import sys
-        import mentat.api.app  # noqa: F401
-        mod = sys.modules["mentat.api.app"]
+        import mentat.api.singletons as _singletons
+        from mentat.api.app import app
         from starlette.testclient import TestClient
         from mentat.polymarket.rebalancing import RebalanceConfig, RebalancingReactor
 
@@ -509,11 +507,11 @@ class TestHistoryFiltering:
         reactor._evaluate_rebalance("regime_change", "e-api-r1")
         reactor._evaluate_rebalance("drift_alert", "e-api-d1")
 
-        if hasattr(mod._get_rebalancing_reactor, "_instance"):
-            del mod._get_rebalancing_reactor._instance
-        mod._get_rebalancing_reactor._instance = reactor  # type: ignore[attr-defined]
+        if hasattr(_singletons._get_rebalancing_reactor, "_instance"):
+            del _singletons._get_rebalancing_reactor._instance
+        _singletons._get_rebalancing_reactor._instance = reactor  # type: ignore[attr-defined]
 
-        client = TestClient(mod.app)
+        client = TestClient(app)
         resp = client.get("/api/rebalancing/history?trigger_type=regime_change")
         assert resp.status_code == 200
         data = resp.json()
@@ -521,9 +519,8 @@ class TestHistoryFiltering:
 
     def test_history_api_offset_param(self):
         """GET /api/rebalancing/history?offset=... applies pagination correctly."""
-        import sys
-        import mentat.api.app  # noqa: F401
-        mod = sys.modules["mentat.api.app"]
+        import mentat.api.singletons as _singletons
+        from mentat.api.app import app
         from starlette.testclient import TestClient
         from mentat.polymarket.rebalancing import RebalanceConfig, RebalancingReactor
 
@@ -534,11 +531,11 @@ class TestHistoryFiltering:
         reactor._evaluate_rebalance("drift_alert", "e-pg-2")
         reactor._evaluate_rebalance("trade_settled", "e-pg-3")
 
-        if hasattr(mod._get_rebalancing_reactor, "_instance"):
-            del mod._get_rebalancing_reactor._instance
-        mod._get_rebalancing_reactor._instance = reactor  # type: ignore[attr-defined]
+        if hasattr(_singletons._get_rebalancing_reactor, "_instance"):
+            del _singletons._get_rebalancing_reactor._instance
+        _singletons._get_rebalancing_reactor._instance = reactor  # type: ignore[attr-defined]
 
-        client = TestClient(mod.app)
+        client = TestClient(app)
         resp_all = client.get("/api/rebalancing/history?limit=10")
         resp_offset = client.get("/api/rebalancing/history?limit=10&offset=1")
         assert resp_all.status_code == 200
@@ -559,8 +556,8 @@ class TestPortfolioPropagation:
         from mentat.polymarket.rebalancing import RebalanceConfig, RebalancingReactor
 
         # Seed _PORTFOLIO_CURRENT with initial state
-        import mentat.api.app  # noqa: F401
-        mod = sys.modules["mentat.api.app"]
+        import mentat.api.singletons  # noqa: F401
+        mod = sys.modules["mentat.api.singletons"]
         mod._PORTFOLIO_CURRENT = {
             "weights": {"0xA": 0.5, "0xB": 0.5},
             "excluded": [],
@@ -588,8 +585,8 @@ class TestPortfolioPropagation:
         import sys
         from mentat.polymarket.rebalancing import RebalanceConfig, RebalancingReactor
 
-        import mentat.api.app  # noqa: F401
-        mod = sys.modules["mentat.api.app"]
+        import mentat.api.singletons  # noqa: F401
+        mod = sys.modules["mentat.api.singletons"]
         mod._PORTFOLIO_CURRENT = {"weights": {"0xA": 1.0}, "excluded": []}
         original = dict(mod._PORTFOLIO_CURRENT)
 
@@ -607,8 +604,8 @@ class TestPortfolioPropagation:
         import sys
         from mentat.polymarket.rebalancing import RebalanceConfig, RebalancingReactor
 
-        import mentat.api.app  # noqa: F401
-        mod = sys.modules["mentat.api.app"]
+        import mentat.api.singletons  # noqa: F401
+        mod = sys.modules["mentat.api.singletons"]
         mod._PORTFOLIO_CURRENT = {
             "weights": {"0xA": 0.6, "0xB": 0.4},
             "excluded": ["0xC"],

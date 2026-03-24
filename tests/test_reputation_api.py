@@ -12,6 +12,9 @@ os.environ.setdefault("MENTAT_REPUTATION_DB", ":memory:")
 from fastapi.testclient import TestClient
 
 
+import mentat.api.singletons as _singletons
+
+
 def _app_module():
     """Get the actual app module (not the FastAPI instance)."""
     import sys
@@ -25,10 +28,10 @@ def _app_module():
 def client():
     """Fresh test client with clean reputation state."""
     mod = _app_module()
-    if hasattr(mod._get_reputation_engine, "_instance"):
-        del mod._get_reputation_engine._instance
-    if hasattr(mod._get_reputation_db, "_instance"):
-        del mod._get_reputation_db._instance
+    if hasattr(_singletons._get_reputation_engine, "_instance"):
+        del _singletons._get_reputation_engine._instance
+    if hasattr(_singletons._get_reputation_db, "_instance"):
+        del _singletons._get_reputation_db._instance
 
     return TestClient(mod.app)
 
@@ -36,8 +39,8 @@ def client():
 @pytest.fixture
 def client_with_cache(client):
     """Client with a pre-populated polymarket cache entry."""
-    mod = _app_module()
-    _POLYMARKET_CACHE = mod._POLYMARKET_CACHE
+    _app_module()
+    _POLYMARKET_CACHE = _singletons._POLYMARKET_CACHE
     _POLYMARKET_CACHE["0xleader1"] = {
         "_leader_address": "0xleader1",
         "_analyzed_at": "2026-03-15T00:00:00Z",

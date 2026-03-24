@@ -54,7 +54,7 @@ class _MockBackend:
 
 def test_validate_model_name_valid():
     """Valid model names pass validation."""
-    from mentat.api.app import _validate_model_name
+    from mentat.api.singletons import _validate_model_name
     assert _validate_model_name("my_model") == "my_model"
     assert _validate_model_name("model-v2") == "model-v2"
     assert _validate_model_name("CamelCase123") == "CamelCase123"
@@ -64,14 +64,14 @@ def test_validate_model_name_valid():
 
 def test_validate_model_name_with_spaces():
     """Model names with spaces are allowed (common in user-facing names)."""
-    from mentat.api.app import _validate_model_name
+    from mentat.api.singletons import _validate_model_name
     assert _validate_model_name("my model") == "my model"
 
 
 def test_validate_model_name_rejects_empty():
     """Empty string is rejected."""
     from fastapi import HTTPException
-    from mentat.api.app import _validate_model_name
+    from mentat.api.singletons import _validate_model_name
     with pytest.raises(HTTPException) as exc_info:
         _validate_model_name("")
     assert exc_info.value.status_code == 400
@@ -80,7 +80,7 @@ def test_validate_model_name_rejects_empty():
 def test_validate_model_name_rejects_slashes():
     """Path separators are rejected."""
     from fastapi import HTTPException
-    from mentat.api.app import _validate_model_name
+    from mentat.api.singletons import _validate_model_name
     with pytest.raises(HTTPException):
         _validate_model_name("../../etc/passwd")
     with pytest.raises(HTTPException):
@@ -92,7 +92,7 @@ def test_validate_model_name_rejects_slashes():
 def test_validate_model_name_rejects_dotdot():
     """Directory traversal sequences are rejected."""
     from fastapi import HTTPException
-    from mentat.api.app import _validate_model_name
+    from mentat.api.singletons import _validate_model_name
     with pytest.raises(HTTPException):
         _validate_model_name("..")
     with pytest.raises(HTTPException):
@@ -102,7 +102,7 @@ def test_validate_model_name_rejects_dotdot():
 def test_validate_model_name_rejects_leading_dot():
     """Names starting with dot are rejected (hidden files)."""
     from fastapi import HTTPException
-    from mentat.api.app import _validate_model_name
+    from mentat.api.singletons import _validate_model_name
     with pytest.raises(HTTPException):
         _validate_model_name(".hidden")
 
@@ -110,7 +110,7 @@ def test_validate_model_name_rejects_leading_dot():
 def test_validate_model_name_rejects_special_chars():
     """Special shell characters are rejected."""
     from fastapi import HTTPException
-    from mentat.api.app import _validate_model_name
+    from mentat.api.singletons import _validate_model_name
     for bad in ["`cmd`", "$(whoami)", "name;rm", "name|cat", "name>file", "name<file"]:
         with pytest.raises(HTTPException):
             _validate_model_name(bad)
@@ -119,7 +119,7 @@ def test_validate_model_name_rejects_special_chars():
 def test_validate_model_name_rejects_too_long():
     """Names > 255 chars are rejected."""
     from fastapi import HTTPException
-    from mentat.api.app import _validate_model_name
+    from mentat.api.singletons import _validate_model_name
     with pytest.raises(HTTPException):
         _validate_model_name("a" * 300)
 
@@ -131,7 +131,7 @@ def test_validate_model_name_rejects_too_long():
 
 def test_safe_name_regex_boundary():
     """Regex matches exactly at boundaries."""
-    from mentat.api.app import _SAFE_NAME_RE
+    from mentat.api.singletons import _SAFE_NAME_RE
     assert _SAFE_NAME_RE.match("a") is not None  # min length 1
     assert _SAFE_NAME_RE.match("a" * 255) is not None  # max length 255
     assert _SAFE_NAME_RE.match("a" * 256) is None  # over max

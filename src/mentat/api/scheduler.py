@@ -242,7 +242,7 @@ def create_default_scheduler() -> MentatScheduler:
     def _check_leaders() -> None:
         """Check all monitored leaders for quality drift."""
         try:
-            _app = importlib.import_module("mentat.api.app")
+            _app = importlib.import_module("mentat.api.singletons")
             from mentat.polymarket.monitor import MonitorConfig, run_monitor_check
 
             db = _app._get_monitor_db()
@@ -264,7 +264,7 @@ def create_default_scheduler() -> MentatScheduler:
     def _check_executions() -> None:
         """Run execution drift detection for all models with recent trades."""
         try:
-            _app = importlib.import_module("mentat.api.app")
+            _app = importlib.import_module("mentat.api.singletons")
             from mentat.execution.drift_detector import run_execution_monitor_check
             from mentat.execution.retraining import maybe_trigger_retraining
             from mentat.polymarket.monitor import MonitorConfig
@@ -294,7 +294,7 @@ def create_default_scheduler() -> MentatScheduler:
     def _run_retention() -> None:
         """Run data retention purge across all stores."""
         try:
-            _app = importlib.import_module("mentat.api.app")
+            _app = importlib.import_module("mentat.api.singletons")
             mgr = _app._get_retention_manager()
             execution_db = monitor_db = retraining_queue = None
             try:
@@ -357,7 +357,7 @@ def create_default_scheduler() -> MentatScheduler:
             from mentat.execution.retrain_executor import poll_and_execute
 
             # Import app singletons lazily to avoid circular imports
-            _app = importlib.import_module("mentat.api.app")
+            _app = importlib.import_module("mentat.api.singletons")
             queue = _app._get_retraining_queue()
             executor = _app._get_retrain_executor()
             result = poll_and_execute(queue, executor)
@@ -380,7 +380,7 @@ def create_default_scheduler() -> MentatScheduler:
     def _run_discovery_scan() -> None:
         """Run automated leader discovery scan across venues."""
         try:
-            _app = importlib.import_module("mentat.api.app")
+            _app = importlib.import_module("mentat.api.singletons")
             pipeline = _app._get_discovery_pipeline()
             status = pipeline.run_scan()
             logger.info(
@@ -400,7 +400,7 @@ def create_default_scheduler() -> MentatScheduler:
     def _run_migration_scan() -> None:
         """Scan monitored leaders for wallet migrations and fleet patterns."""
         try:
-            _app = importlib.import_module("mentat.api.app")
+            _app = importlib.import_module("mentat.api.singletons")
             tracker = _app._get_migration_tracker()
 
             # Gather active leader addresses from the discovery pipeline
