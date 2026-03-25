@@ -306,9 +306,11 @@ def test_scored_candidate_to_dict_contract():
         "temporal_classification", "copy_survivability_at_5",
         "red_flags", "status", "first_trade_ts_ms", "last_trade_ts_ms",
         "median_market_liquidity_usd", "spread_bot_suspect",
+        "discovery_source",
     }
     assert required.issubset(set(d.keys()))
     assert d["wallet"] == "0xabc"
     assert d["drawdown_quality"] == "clean"
     assert d["status"] == "passing"
     assert d["red_flags"] == []
+    assert d["discovery_source"] == "leaderboard"

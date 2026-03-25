@@ -59,6 +59,7 @@ class ScoredCandidate:
     last_trade_ts_ms: int
     median_market_liquidity_usd: float
     spread_bot_suspect: bool
+    discovery_source: str = "leaderboard"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -87,6 +88,7 @@ class ScoredCandidate:
             "last_trade_ts_ms": self.last_trade_ts_ms if self.last_trade_ts_ms > 0 else None,
             "median_market_liquidity_usd": round(self.median_market_liquidity_usd, 2),
             "spread_bot_suspect": self.spread_bot_suspect,
+            "discovery_source": self.discovery_source,
         }
 
 
@@ -186,11 +188,12 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
             logger.warning("holder scan failed: %s", exc)
 
     # Merge seeds: leaderboard wallets first (they have PnL data), then holder wallets
-    all_wallets: list[tuple[str, str, float]] = []  # (wallet, handle, pnl_hint)
+    # Tuple: (wallet, handle, pnl_hint, source)
+    all_wallets: list[tuple[str, str, float, str]] = []
     for wallet, entry in seeds.items():
-        all_wallets.append((wallet, entry.user_name, entry.pnl))
+        all_wallets.append((wallet, entry.user_name, entry.pnl, "leaderboard"))
     for wallet in holder_wallets:
-        all_wallets.append((wallet, "", 0.0))
+        all_wallets.append((wallet, "", 0.0, "holders"))
 
     # Pre-filter: discard seeds clearly outside the target PnL window.
     # Leaderboard PnL (display metric) is a rough proxy — we use a generous
@@ -199,8 +202,8 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
     pre_filter_count = len(all_wallets)
     pnl_ceiling_prefilter = cfg.pnl_max_usd * 2
     all_wallets = [
-        (w, h, pnl)
-        for w, h, pnl in all_wallets
+        (w, h, pnl, src)
+        for w, h, pnl, src in all_wallets
         if pnl == 0.0 or (pnl >= cfg.pnl_min_usd and pnl <= pnl_ceiling_prefilter)
     ]
     logger.info(
@@ -213,15 +216,15 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
     # or trade count, so we use a volume/PnL ratio proxy. Spread bots have extremely
     # high volume relative to PnL (many tiny round-trips). Filter if vol/pnl > 500.
     spread_bot_filtered = 0
-    clean_wallets: list[tuple[str, str, float]] = []
-    for w, h, pnl in all_wallets:
+    clean_wallets: list[tuple[str, str, float, str]] = []
+    for w, h, pnl, src in all_wallets:
         entry = seeds.get(w)
         if entry is not None and entry.pnl > 0 and entry.vol > 0:
             vol_pnl_ratio = entry.vol / entry.pnl
             if vol_pnl_ratio > 500:
                 spread_bot_filtered += 1
                 continue
-        clean_wallets.append((w, h, pnl))
+        clean_wallets.append((w, h, pnl, src))
     if spread_bot_filtered > 0:
         logger.info("spread bot pre-filter: removed %d suspected bots (vol/pnl > 500)", spread_bot_filtered)
     all_wallets = clean_wallets
@@ -247,9 +250,12 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
     # well within Polymarket's 100 req/s limit at our 10 rps rate.
     max_workers = min(12, len(all_wallets))
 
-    def _eval_wallet(wallet: str, handle: str) -> ScoredCandidate | None:
+    def _eval_wallet(wallet: str, handle: str, source: str) -> ScoredCandidate | None:
         try:
-            return _evaluate_candidate(api, cfg, wallet, handle, now_secs)
+            sc = _evaluate_candidate(api, cfg, wallet, handle, now_secs)
+            if sc is not None:
+                sc.discovery_source = source
+            return sc
         except Exception as exc:
             logger.warning("candidate evaluation failed: wallet=%s err=%s", wallet[:12], exc)
             return None
@@ -257,8 +263,8 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
     if max_workers > 0:
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             futures = {
-                pool.submit(_eval_wallet, w, h): w
-                for w, h, _ in all_wallets
+                pool.submit(_eval_wallet, w, h, src): w
+                for w, h, _, src in all_wallets
             }
             for i, future in enumerate(as_completed(futures), 1):
                 candidate = future.result()
