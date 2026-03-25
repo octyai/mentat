@@ -218,8 +218,47 @@ class RtdsCandidateScorer:
             self._mark_scored(wallet)
             return False
 
+    # Lua script for atomic merge into crawler candidates key.
+    # Avoids race condition between RTDS scorer (merge) and leaderboard crawler (wholesale SET).
+    # The script runs atomically on the Redis/Dragonfly server.
+    _MERGE_LUA = """
+    local key = KEYS[1]
+    local new_candidate = ARGV[1]
+    local wallet = ARGV[2]
+    local ttl = tonumber(ARGV[3])
+
+    local raw = redis.call('GET', key)
+    local existing = {}
+    if raw then
+        existing = cjson.decode(raw)
+    end
+
+    -- Remove existing entry with same wallet
+    local updated = {}
+    for _, c in ipairs(existing) do
+        if c['wallet'] ~= wallet then
+            updated[#updated + 1] = c
+        end
+    end
+
+    -- Append new candidate
+    updated[#updated + 1] = cjson.decode(new_candidate)
+
+    -- Sort by quality_score descending
+    table.sort(updated, function(a, b)
+        return (a['quality_score'] or 0) > (b['quality_score'] or 0)
+    end)
+
+    redis.call('SET', key, cjson.encode(updated), 'EX', ttl)
+    return #updated
+    """
+
     def _publish_to_crawler(self, candidate: dict[str, Any]) -> None:
-        """Merge scored candidate into the existing crank:crawler:candidates key."""
+        """Atomically merge scored candidate into the existing crank:crawler:candidates key.
+
+        Uses a Lua script to perform GET-modify-SET atomically on the server,
+        preventing race conditions with the leaderboard crawler's wholesale SET.
+        """
         try:
             import redis as redis_lib
 
@@ -235,29 +274,15 @@ class RtdsCandidateScorer:
 
             key = "crank:crawler:candidates"
             ttl = 7200
-
-            # Read existing candidates, merge, write back
-            raw = client.get(key)
-            existing: list[dict[str, Any]] = []
-            if raw:
-                try:
-                    existing = json.loads(raw)
-                except (json.JSONDecodeError, TypeError):
-                    existing = []
-
-            # Dedup by wallet: replace if exists, append if new
             wallet = candidate.get("wallet", "")
-            updated = [c for c in existing if c.get("wallet") != wallet]
-            updated.append(candidate)
 
-            # Re-sort by quality score descending
-            updated.sort(key=lambda c: c.get("quality_score", 0), reverse=True)
+            candidate_json = json.dumps(candidate, default=str)
+            count = client.eval(self._MERGE_LUA, 1, key, candidate_json, wallet, ttl)
 
-            client.set(key, json.dumps(updated, default=str), ex=ttl)
             client.publish("crank:crawler:updated", "")
             client.close()
 
-            logger.debug("[rtds-scorer] published %s to %s (%d total)", wallet[:12], key, len(updated))
+            logger.debug("[rtds-scorer] published %s to %s (%s total)", wallet[:12], key, count)
 
         except Exception as exc:
             logger.warning("[rtds-scorer] publish failed: %s", exc)
