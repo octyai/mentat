@@ -8,15 +8,18 @@ from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
 
-# Gate thresholds (must match Crank scoring.rs constants)
-DEFAULT_PNL_MIN_USD = 15_000.0
-DEFAULT_PNL_MAX_USD = 400_000.0
-DEFAULT_WIN_RATE_MIN = 0.70
-DEFAULT_MIN_TRADES = 20
-DEFAULT_MIN_ACTIVE_POSITIONS = 2
-DEFAULT_MIN_TRACK_RECORD_MONTHS = 2
-DEFAULT_NICHE = "crypto"
-DEFAULT_CRYPTO_WEIGHT_MIN = 0.60
+# Gate thresholds — relaxed for discovery (watched), strict for selection.
+# Crank's watched_defaults: PnL $1k-$2M, WR >50%, 10 trades, 0 active pos.
+# Crank's selected_defaults: PnL $15k-$400k, WR >60%, 20 trades, 1 active pos.
+# The crawler uses the relaxed thresholds for seeding; crank gates handle selection.
+DEFAULT_PNL_MIN_USD = 1_000.0
+DEFAULT_PNL_MAX_USD = 2_000_000.0
+DEFAULT_WIN_RATE_MIN = 0.50
+DEFAULT_MIN_TRADES = 10
+DEFAULT_MIN_ACTIVE_POSITIONS = 0
+DEFAULT_MIN_TRACK_RECORD_MONTHS = 1
+DEFAULT_NICHE = "mixed"
+DEFAULT_CRYPTO_WEIGHT_MIN = 0.0  # No crypto-only gate — diversified traders welcome
 DEFAULT_MEDIAN_LIQUIDITY_MIN_USD = 50_000.0
 DEFAULT_ONE_HIT_WONDER_THRESHOLD = 0.60
 
@@ -29,10 +32,11 @@ INACTIVE_DAYS = 14
 # Scoring weights (must match leader_quality.py composite)
 WEIGHT_CONSISTENCY = 0.25
 WEIGHT_DRAWDOWN = 0.20
-WEIGHT_EDGE = 0.20
-WEIGHT_TEMPORAL = 0.15
+WEIGHT_EDGE = 0.15
+WEIGHT_RECENCY = 0.15
+WEIGHT_TEMPORAL = 0.10
 WEIGHT_NICHE = 0.10
-WEIGHT_RISK = 0.10
+WEIGHT_RISK = 0.05
 
 # Drawdown classification thresholds
 DD_CLEAN_MAX = 0.20
@@ -57,10 +61,10 @@ class CrawlerConfig:
 
     # Crawl scope
     leaderboard_categories: list[str] = field(
-        default_factory=lambda: ["CRYPTO", "OVERALL"]
+        default_factory=lambda: ["CRYPTO", "OVERALL", "POLITICS", "SPORTS", "FINANCE"]
     )
     leaderboard_time_periods: list[str] = field(
-        default_factory=lambda: ["ALL", "MONTH"]
+        default_factory=lambda: ["WEEK", "MONTH", "ALL"]
     )
     leaderboard_limit: int = 100
     leaderboard_max_offset: int = 2000
@@ -130,10 +134,10 @@ class CrawlerConfig:
             rate_limit_rps=_float("MENTAT_CRAWLER_RATE_LIMIT_RPS", 10.0),
             timeout_secs=_float("MENTAT_CRAWLER_TIMEOUT_SECS", 30.0),
             leaderboard_categories=_csv(
-                "MENTAT_CRAWLER_CATEGORIES", ["CRYPTO", "OVERALL"]
+                "MENTAT_CRAWLER_CATEGORIES", ["CRYPTO", "OVERALL", "POLITICS", "SPORTS", "FINANCE"]
             ),
             leaderboard_time_periods=_csv(
-                "MENTAT_CRAWLER_TIME_PERIODS", ["ALL", "MONTH"]
+                "MENTAT_CRAWLER_TIME_PERIODS", ["WEEK", "MONTH", "ALL"]
             ),
             leaderboard_limit=_int("MENTAT_CRAWLER_LEADERBOARD_LIMIT", 50),
             leaderboard_max_offset=_int("MENTAT_CRAWLER_LEADERBOARD_MAX_OFFSET", 1000),

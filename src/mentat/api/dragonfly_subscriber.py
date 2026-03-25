@@ -285,6 +285,34 @@ class CrawlerTriggerHandler:
                 self._scanning = False
 
 
+class DiscoveryCandidateHandler:
+    """Handles crank:discovery:new_candidate — scores tier S/A candidates immediately.
+
+    Runs scoring in a background thread to avoid blocking the subscriber loop.
+    """
+
+    def handle(self, data: dict[str, Any]) -> None:
+        tier = data.get("tier", "")
+        if tier not in ("S", "A"):
+            return
+
+        thread = threading.Thread(
+            target=self._score,
+            args=(data,),
+            name="rtds-immediate-score",
+            daemon=True,
+        )
+        thread.start()
+
+    def _score(self, data: dict[str, Any]) -> None:
+        try:
+            from mentat.polymarket.rtds_candidate_scorer import get_rtds_scorer
+            scorer = get_rtds_scorer()
+            scorer.score_immediate(data)
+        except Exception as exc:
+            logger.warning("[dragonfly-sub] RTDS immediate scoring failed: %s", exc)
+
+
 # ---------------------------------------------------------------------------
 # DragonflySubscriber — background daemon thread
 # ---------------------------------------------------------------------------
@@ -326,6 +354,7 @@ class DragonflySubscriber:
         from mentat.api.dragonfly import (
             CH_COPYTRADE,
             CH_CRAWLER_TRIGGER,
+            CH_DISCOVERY_CANDIDATE,
             CH_MARKET_DISCOVERY,
             CH_ORDERS,
             CH_REGIME,
@@ -343,6 +372,7 @@ class DragonflySubscriber:
             CH_MARKET_DISCOVERY: MarketDiscoveryHandler(self._cache),
             CH_COPYTRADE: CopytradeHandler(self._cache),
             CH_CRAWLER_TRIGGER: CrawlerTriggerHandler(),
+            CH_DISCOVERY_CANDIDATE: DiscoveryCandidateHandler(),
         }
 
     @property

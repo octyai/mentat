@@ -204,11 +204,27 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
         if pnl == 0.0 or (pnl >= cfg.pnl_min_usd and pnl <= pnl_ceiling_prefilter)
     ]
     logger.info(
-        "pre-filter: %d → %d seeds (removed %d below $%.0f)",
+        "pre-filter: %d → %d seeds (removed %d outside PnL window)",
         pre_filter_count, len(all_wallets),
         pre_filter_count - len(all_wallets),
-        cfg.pnl_min_usd,
     )
+
+    # Upstream spread bot heuristic: the leaderboard API doesn't expose win rate
+    # or trade count, so we use a volume/PnL ratio proxy. Spread bots have extremely
+    # high volume relative to PnL (many tiny round-trips). Filter if vol/pnl > 500.
+    spread_bot_filtered = 0
+    clean_wallets: list[tuple[str, str, float]] = []
+    for w, h, pnl in all_wallets:
+        entry = seeds.get(w)
+        if entry is not None and entry.pnl > 0 and entry.vol > 0:
+            vol_pnl_ratio = entry.vol / entry.pnl
+            if vol_pnl_ratio > 500:
+                spread_bot_filtered += 1
+                continue
+        clean_wallets.append((w, h, pnl))
+    if spread_bot_filtered > 0:
+        logger.info("spread bot pre-filter: removed %d suspected bots (vol/pnl > 500)", spread_bot_filtered)
+    all_wallets = clean_wallets
 
     # Shuffle seeds for diverse sampling across PnL tiers.
     # Deterministic per-hour seed so re-runs within the same hour are stable.
@@ -434,6 +450,7 @@ def _evaluate_candidate(
     temporal_class, survivability_5 = _temporal_arb_simplified(profile)
 
     # Composite quality score
+    last_trade_age_days = max(0.0, (now_secs - last_ts) / 86400.0)
     quality_score = _compute_quality_score(
         win_rate=win_rate,
         drawdown=drawdown,
@@ -444,6 +461,7 @@ def _evaluate_candidate(
         temporal_class=temporal_class,
         survivability_5=survivability_5,
         red_flag_penalty=red_flags.score_penalty,
+        last_trade_age_days=last_trade_age_days,
     )
 
     quality_grade = _grade(quality_score)
@@ -573,6 +591,7 @@ def _compute_quality_score(
     temporal_class: str,
     survivability_5: float,
     red_flag_penalty: float,
+    last_trade_age_days: float = 0.0,
 ) -> float:
     """Composite quality score 0–100."""
     from mentat.polymarket.crawler_config import (
@@ -580,6 +599,7 @@ def _compute_quality_score(
         WEIGHT_DRAWDOWN,
         WEIGHT_EDGE,
         WEIGHT_NICHE,
+        WEIGHT_RECENCY,
         WEIGHT_RISK,
         WEIGHT_TEMPORAL,
     )
@@ -602,6 +622,17 @@ def _compute_quality_score(
     if total_pnl > 50_000:
         edge_score = min(100.0, edge_score * 1.1)
 
+    # Recency: traders active in the last 30 days score higher.
+    # 0 days → 100, 30 days → 50, 90+ days → 0.
+    if last_trade_age_days <= 0:
+        recency_score = 100.0
+    elif last_trade_age_days <= 30:
+        recency_score = 100.0 - (last_trade_age_days / 30.0) * 50.0
+    elif last_trade_age_days <= 90:
+        recency_score = 50.0 - ((last_trade_age_days - 30.0) / 60.0) * 50.0
+    else:
+        recency_score = 0.0
+
     # Temporal robustness
     if temporal_class == "robust":
         temporal_score = 90.0
@@ -612,8 +643,8 @@ def _compute_quality_score(
     else:
         temporal_score = 40.0
 
-    # Niche focus
-    niche_score = min(100.0, crypto_weight * 100)
+    # Niche focus: reward diversification rather than crypto-only
+    niche_score = min(100.0, (1.0 - abs(crypto_weight - 0.5)) * 100)
 
     # Risk profile: payoff proxy
     risk_score = min(100.0, max(0.0, (win_rate * 100 - 30)))
@@ -623,6 +654,7 @@ def _compute_quality_score(
         WEIGHT_CONSISTENCY * consistency
         + WEIGHT_DRAWDOWN * dd_score
         + WEIGHT_EDGE * edge_score
+        + WEIGHT_RECENCY * recency_score
         + WEIGHT_TEMPORAL * temporal_score
         + WEIGHT_NICHE * niche_score
         + WEIGHT_RISK * risk_score

@@ -34,6 +34,7 @@ CH_WALLET_INTEL = "crank:wallet_intel"
 CH_MARKET_DISCOVERY = "crank:market_discovery"
 CH_COPYTRADE = "crank:copytrade"
 CH_CRAWLER_TRIGGER = "crank:crawler:trigger_scan"
+CH_DISCOVERY_CANDIDATE = "crank:discovery:new_candidate"
 
 ALL_CRANK_CHANNELS = [
     CH_ORDERS,
@@ -44,6 +45,7 @@ ALL_CRANK_CHANNELS = [
     CH_MARKET_DISCOVERY,
     CH_COPYTRADE,
     CH_CRAWLER_TRIGGER,
+    CH_DISCOVERY_CANDIDATE,
 ]
 
 # Snapshot keys (read on bootstrap via GET, not pub/sub)
@@ -52,6 +54,7 @@ KEY_RISK_SNAPSHOT = "crank:risk:snapshot"
 KEY_MARKETS = "crank:markets"
 KEY_COPYTRADE_STATE = "crank:copytrade:state"
 KEY_WALLET_INTEL_RECENT = "crank:wallet_intel:recent"
+KEY_DISCOVERY_CANDIDATES = "crank:discovery:candidates"
 
 
 class DragonflyBridge:

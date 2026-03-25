@@ -419,6 +419,26 @@ def create_default_scheduler() -> MentatScheduler:
         "discovery_scan", "Leader Discovery Scan", _run_discovery_scan, discovery_interval
     )
 
+    # RTDS candidate scorer — batch poll tier B/C candidates from crank discovery
+    rtds_scorer_interval = _env_int("MENTAT_SCHED_RTDS_SCORER_SECONDS", 14400)
+
+    def _run_rtds_scorer() -> None:
+        """Poll crank:discovery:candidates and score via existing pipeline."""
+        try:
+            from mentat.polymarket.rtds_candidate_scorer import get_rtds_scorer
+            scorer = get_rtds_scorer()
+            scorer.run_batch_poll()
+        except Exception as e:
+            logger.warning("rtds candidate scorer failed: %s", e)
+
+    scheduler.add_job(
+        "rtds_candidate_scorer",
+        "RTDS Discovery Candidate Scorer",
+        _run_rtds_scorer,
+        rtds_scorer_interval,
+        enabled=os.environ.get("MENTAT_RTDS_SCORER_ENABLED", "1") == "1",
+    )
+
     # Migration scan job — scan active leaders for fund migrations / alias detection
     migration_interval = _env_int("MENTAT_SCHED_MIGRATION_SCAN_SECONDS", 14400)
 

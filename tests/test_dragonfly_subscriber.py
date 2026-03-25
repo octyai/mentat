@@ -310,7 +310,7 @@ def test_subscriber_stats_defaults() -> None:
     assert stats["messages_handled"] == 0
     assert stats["messages_failed"] == 0
     assert stats["reconnects"] == 0
-    assert len(stats["channels"]) == 8
+    assert len(stats["channels"]) == 9
 
 
 # ---------------------------------------------------------------------------
