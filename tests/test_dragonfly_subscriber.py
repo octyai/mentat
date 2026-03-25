@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 from mentat.api.dragonfly_subscriber import (
     CopytradeHandler,
     CrankStateCache,
+    DiscoveryCandidateHandler,
     DragonflySubscriber,
     MarketDiscoveryHandler,
     OrdersHandler,
@@ -388,3 +389,71 @@ def test_channel_filtering() -> None:
     assert "crank:orders" in stats["channels"]
     assert "crank:regime" in stats["channels"]
     reset_dragonfly_subscriber()
+
+
+# ---------------------------------------------------------------------------
+# DiscoveryCandidateHandler (leader discovery v2)
+# ---------------------------------------------------------------------------
+
+
+def test_discovery_handler_filters_non_sa_tiers() -> None:
+    """DiscoveryCandidateHandler ignores tier B/C/unknown candidates."""
+    handler = DiscoveryCandidateHandler()
+    # These should not spawn any threads
+    handler.handle({"tier": "B", "proxy_wallet": "0x1"})
+    handler.handle({"tier": "C", "proxy_wallet": "0x2"})
+    handler.handle({"tier": "", "proxy_wallet": "0x3"})
+    handler.handle({"proxy_wallet": "0x4"})  # missing tier
+
+
+def test_discovery_handler_dispatches_tier_s() -> None:
+    """DiscoveryCandidateHandler spawns scoring thread for tier S."""
+    handler = DiscoveryCandidateHandler()
+    with patch.object(handler, "_score") as mock_score:
+        # Patch Thread to capture the target
+        with patch("mentat.api.dragonfly_subscriber.threading.Thread") as MockThread:
+            mock_thread_instance = MagicMock()
+            MockThread.return_value = mock_thread_instance
+            handler.handle({"tier": "S", "proxy_wallet": "0xtest"})
+            MockThread.assert_called_once()
+            mock_thread_instance.start.assert_called_once()
+
+
+def test_discovery_handler_dispatches_tier_a() -> None:
+    """DiscoveryCandidateHandler spawns scoring thread for tier A."""
+    handler = DiscoveryCandidateHandler()
+    with patch("mentat.api.dragonfly_subscriber.threading.Thread") as MockThread:
+        mock_thread_instance = MagicMock()
+        MockThread.return_value = mock_thread_instance
+        handler.handle({"tier": "A", "proxy_wallet": "0xtest"})
+        MockThread.assert_called_once()
+        mock_thread_instance.start.assert_called_once()
+
+
+def test_discovery_handler_in_subscriber_handler_map() -> None:
+    """DiscoveryCandidateHandler is wired in the subscriber handler map."""
+    from mentat.api.dragonfly import CH_DISCOVERY_CANDIDATE
+    cache = CrankStateCache()
+    sub = DragonflySubscriber(url="redis://localhost:6379", state_cache=cache)
+    assert CH_DISCOVERY_CANDIDATE in sub._handlers
+    assert isinstance(sub._handlers[CH_DISCOVERY_CANDIDATE], DiscoveryCandidateHandler)
+
+
+def test_discovery_channel_in_all_channels() -> None:
+    """crank:discovery:new_candidate is in ALL_CRANK_CHANNELS."""
+    from mentat.api.dragonfly import ALL_CRANK_CHANNELS, CH_DISCOVERY_CANDIDATE
+    assert CH_DISCOVERY_CANDIDATE in ALL_CRANK_CHANNELS
+
+
+def test_discovery_dispatch_routes_correctly() -> None:
+    """Full dispatch path: subscriber routes discovery channel to handler."""
+    from mentat.api.dragonfly import CH_DISCOVERY_CANDIDATE
+    cache = CrankStateCache()
+    sub = DragonflySubscriber(url="redis://localhost:6379", state_cache=cache)
+    # Dispatch a tier B message — should be handled (handler.handle called) but
+    # no thread spawned since tier B is filtered
+    sub._dispatch(CH_DISCOVERY_CANDIDATE, json.dumps({"tier": "B", "proxy_wallet": "0x1"}))
+    stats = sub.get_stats()
+    assert stats["messages_received"] == 1
+    assert stats["messages_handled"] == 1
+    assert stats["per_channel_counts"][CH_DISCOVERY_CANDIDATE] == 1
