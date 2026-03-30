@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -144,6 +145,12 @@ class ClosedPositionEntry:
 
     OpenAPI sortBy enum: REALIZEDPNL, TITLE, PRICE, AVGPRICE, TIMESTAMP
     API limit: max 50 per page, offset max 100000.
+
+    Important: these rows are not always standalone trade outcomes. A single
+    condition can emit multiple closed rows when a wallet exits via MERGE,
+    REDEEM, or two-sided inventory unwinds. Wallet-level and condition-level
+    realized PnL remain valid, but row-level win/loss semantics can be
+    misleading for multi-leg books.
     """
 
     condition_id: str
@@ -173,6 +180,24 @@ class ClosedPositionEntry:
             event_slug=str(raw.get("eventSlug", "")),
             outcome_index=_as_int(raw.get("outcomeIndex", 0)),
         )
+
+
+@dataclass
+class ClosedConditionEntry:
+    """Condition-collapsed closed PnL view derived from /closed-positions."""
+
+    condition_id: str
+    title: str
+    event_slug: str
+    closed_at: int
+    net_realized_pnl: float
+    total_bought_sum: float
+    row_count: int
+    positive_row_count: int
+    negative_row_count: int
+    both_positive: bool = False
+    mixed_sign: bool = False
+    legs: list[ClosedPositionEntry] = field(default_factory=list)
 
 
 @dataclass
@@ -245,6 +270,7 @@ class WalletProfile:
     positions: list[PositionEntry] = field(default_factory=list)
     trades: list[TradeEntry] = field(default_factory=list)
     closed_positions: list[ClosedPositionEntry] = field(default_factory=list)
+    closed_conditions: list[ClosedConditionEntry] = field(default_factory=list)
     active_position_count: int = 0
     total_value_usd: float = 0.0
 
@@ -822,6 +848,7 @@ class PolymarketDataApi:
             value = f_value.result()
 
         active_count = sum(1 for p in positions if p.size > 0)
+        closed_conditions = collapse_closed_positions_by_condition(closed)
 
         return WalletProfile(
             wallet=wallet,
@@ -829,12 +856,51 @@ class PolymarketDataApi:
             positions=positions,
             trades=trades,
             closed_positions=closed,
+            closed_conditions=closed_conditions,
             active_position_count=active_count,
             total_value_usd=value,
         )
 
 
 # ── Helpers ────────────────────────────────────────────────────────────
+
+
+def collapse_closed_positions_by_condition(
+    rows: list[ClosedPositionEntry],
+) -> list[ClosedConditionEntry]:
+    """Collapse raw closed-position rows into condition-net realized PnL units.
+
+    Polymarket can distribute realized PnL for a single condition across
+    multiple rows when the wallet exits via MERGE, REDEEM, or other multi-leg
+    inventory paths. This helper preserves wallet-level PnL while producing a
+    more faithful unit for scoring and win/loss analytics.
+    """
+    grouped: dict[str, list[ClosedPositionEntry]] = defaultdict(list)
+    for row in rows:
+        grouped[row.condition_id].append(row)
+
+    collapsed: list[ClosedConditionEntry] = []
+    for condition_id, legs in grouped.items():
+        ordered = sorted(legs, key=lambda leg: leg.timestamp, reverse=True)
+        positive_row_count = sum(1 for leg in ordered if leg.realized_pnl > 0)
+        negative_row_count = sum(1 for leg in ordered if leg.realized_pnl < 0)
+        latest = ordered[0]
+        collapsed.append(ClosedConditionEntry(
+            condition_id=condition_id,
+            title=latest.title,
+            event_slug=latest.event_slug,
+            closed_at=max(leg.timestamp for leg in ordered),
+            net_realized_pnl=sum(leg.realized_pnl for leg in ordered),
+            total_bought_sum=sum(leg.total_bought for leg in ordered),
+            row_count=len(ordered),
+            positive_row_count=positive_row_count,
+            negative_row_count=negative_row_count,
+            both_positive=positive_row_count >= 2,
+            mixed_sign=positive_row_count > 0 and negative_row_count > 0,
+            legs=ordered,
+        ))
+
+    return sorted(collapsed, key=lambda entry: entry.closed_at, reverse=True)
 
 
 def _as_float(v: Any) -> float:

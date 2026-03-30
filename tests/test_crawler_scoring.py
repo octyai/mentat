@@ -7,6 +7,7 @@ from mentat.polymarket.crawler import (
     _classify_strategy_heuristic,
     _compute_niche,
     _compute_quality_score,
+    _evaluate_candidate,
     _grade,
     _recommend,
 )
@@ -17,6 +18,62 @@ from mentat.polymarket.data_api import (
     WalletProfile,
 )
 from mentat.polymarket.drawdown import DrawdownMetrics
+
+
+def test_evaluate_candidate_scores_closed_conditions_not_rows(monkeypatch):
+    from mentat.polymarket.crawler_config import CrawlerConfig
+    from mentat.polymarket.red_flags import RedFlagResult
+
+    class FakeApi:
+        def fetch_wallet_profile(self, wallet: str, handle: str = "") -> WalletProfile:
+            trades = [
+                TradeEntry(condition_id="cond-a", side="BUY", price=0.5, size=100.0, timestamp=1700000000 + i * 86400 * 4)
+                for i in range(12)
+            ]
+            closed_positions = [
+                ClosedPositionEntry(
+                    condition_id="cond-a", title="Spread: Manchester City FC (-1.5)", outcome="Real Madrid CF",
+                    realized_pnl=1181.842937, avg_price=0.517446, total_bought=82232.707264, timestamp=1712000000, cur_price=1.0,
+                ),
+                ClosedPositionEntry(
+                    condition_id="cond-a", title="Spread: Manchester City FC (-1.5)", outcome="Manchester City FC",
+                    realized_pnl=2510.9621, avg_price=0.46739, total_bought=76999.757768, timestamp=1711900000, cur_price=0.0,
+                ),
+                ClosedPositionEntry(
+                    condition_id="cond-b", title="BTC above 100k", outcome="Yes",
+                    realized_pnl=1000.0, avg_price=0.4, total_bought=1600.0, timestamp=1711000000, cur_price=1.0,
+                ),
+                ClosedPositionEntry(
+                    condition_id="cond-c", title="ETH above 5k", outcome="No",
+                    realized_pnl=-400.0, avg_price=0.6, total_bought=666.6667, timestamp=1710000000, cur_price=0.0,
+                ),
+            ]
+            return WalletProfile(wallet=wallet, handle=handle, trades=trades, closed_positions=closed_positions)
+
+    monkeypatch.setattr(
+        'mentat.polymarket.crawler._temporal_arb_simplified',
+        lambda profile: ("robust", 0.9),
+    )
+    monkeypatch.setattr(
+        'mentat.polymarket.crawler.detect_red_flags',
+        lambda **kwargs: RedFlagResult(flags=[], status="passing", score_penalty=1.0),
+    )
+
+    cfg = CrawlerConfig(min_trades=10, min_track_record_months=1, pnl_min_usd=1.0)
+    candidate = _evaluate_candidate(FakeApi(), cfg, '0xabc', 'trader1', now_secs=1715000000)
+    assert candidate is not None
+    # Row view: 3 positive / 1 negative = 0.75
+    assert candidate.row_win_rate == pytest.approx(0.75)
+    # Condition view: cond-a positive, cond-b positive, cond-c negative = 2/3
+    assert candidate.win_rate == pytest.approx(2 / 3)
+    assert candidate.condition_win_rate == pytest.approx(2 / 3)
+    assert candidate.closed_position_row_count == 4
+    assert candidate.closed_condition_count == 3
+    assert candidate.multi_condition_count == 1
+    assert candidate.both_positive_condition_count == 1
+    assert candidate.mixed_sign_condition_count == 0
+    assert candidate.pnl_usd == pytest.approx(4292.805037)
+
 
 
 # ── _grade ────────────────────────────────────────────────────────────

@@ -14,11 +14,13 @@ from typing import Any
 from mentat.polymarket.crawler_config import CrawlerConfig
 from mentat.polymarket.crawler_output import CrawlerPublisher
 from mentat.polymarket.data_api import (
+    ClosedConditionEntry,
     ClosedPositionEntry,
     LeaderboardEntry,
     PolymarketDataApi,
     TradeEntry,
     WalletProfile,
+    collapse_closed_positions_by_condition,
 )
 from mentat.polymarket.drawdown import (
     DrawdownMetrics,
@@ -32,6 +34,11 @@ from mentat.polymarket.red_flags import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _closed_scoring_units(profile: WalletProfile) -> list[ClosedConditionEntry]:
+    """Return condition-net closed-position units for scoring analytics."""
+    return profile.closed_conditions or collapse_closed_positions_by_condition(profile.closed_positions)
 
 
 @dataclass
@@ -60,6 +67,13 @@ class ScoredCandidate:
     median_market_liquidity_usd: float
     spread_bot_suspect: bool
     discovery_source: str = "leaderboard"
+    row_win_rate: float = 0.0
+    condition_win_rate: float = 0.0
+    closed_position_row_count: int = 0
+    closed_condition_count: int = 0
+    multi_condition_count: int = 0
+    mixed_sign_condition_count: int = 0
+    both_positive_condition_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -67,6 +81,8 @@ class ScoredCandidate:
             "handle": self.handle,
             "pnl_usd": round(self.pnl_usd, 2),
             "win_rate": round(self.win_rate, 4),
+            "row_win_rate": round(self.row_win_rate, 4),
+            "condition_win_rate": round(self.condition_win_rate, 4),
             "total_trades": self.total_trades,
             "active_positions": self.active_positions,
             "track_record_months": round(self.track_record_months, 1),
@@ -89,6 +105,11 @@ class ScoredCandidate:
             "median_market_liquidity_usd": round(self.median_market_liquidity_usd, 2),
             "spread_bot_suspect": self.spread_bot_suspect,
             "discovery_source": self.discovery_source,
+            "closed_position_row_count": self.closed_position_row_count,
+            "closed_condition_count": self.closed_condition_count,
+            "multi_condition_count": self.multi_condition_count,
+            "mixed_sign_condition_count": self.mixed_sign_condition_count,
+            "both_positive_condition_count": self.both_positive_condition_count,
         }
 
 
@@ -374,16 +395,29 @@ def _evaluate_candidate(
 
     # ── Hard gates (data insufficiency — can't score) ──────────────────
 
-    if len(profile.closed_positions) < 3:
-        logger.debug("skip %s: too few closed positions (%d)", wallet[:12], len(profile.closed_positions))
+    closed_units = _closed_scoring_units(profile)
+    if len(closed_units) < 3:
+        logger.debug(
+            "skip %s: too few closed conditions (%d units from %d rows)",
+            wallet[:12],
+            len(closed_units),
+            len(profile.closed_positions),
+        )
         return None
 
-    # Compute basic metrics from closed positions
-    wins = sum(1 for p in profile.closed_positions if p.realized_pnl > 0)
-    losses = sum(1 for p in profile.closed_positions if p.realized_pnl < 0)
+    # Compute basic metrics from condition-net closed positions. Raw
+    # /closed-positions rows are not always standalone outcomes because merge
+    # and redeem flows can distribute realized PnL across complementary legs.
+    row_wins = sum(1 for p in profile.closed_positions if p.realized_pnl > 0)
+    row_losses = sum(1 for p in profile.closed_positions if p.realized_pnl < 0)
+    row_total_resolved = row_wins + row_losses
+    row_win_rate = row_wins / row_total_resolved if row_total_resolved > 0 else 0.0
+
+    wins = sum(1 for c in closed_units if c.net_realized_pnl > 0)
+    losses = sum(1 for c in closed_units if c.net_realized_pnl < 0)
     total_resolved = wins + losses
     win_rate = wins / total_resolved if total_resolved > 0 else 0.0
-    total_pnl = sum(p.realized_pnl for p in profile.closed_positions)
+    total_pnl = sum(c.net_realized_pnl for c in closed_units)
 
     # Must be net-positive (negative PnL = not a leader)
     if total_pnl < cfg.pnl_min_usd:
@@ -425,10 +459,10 @@ def _evaluate_candidate(
 
     closed_dicts = [
         {
-            "realized_pnl": p.realized_pnl,
-            "timestamp": p.timestamp,
+            "realized_pnl": c.net_realized_pnl,
+            "timestamp": c.closed_at,
         }
-        for p in profile.closed_positions
+        for c in closed_units
     ]
     pnl_values, ts_values = build_equity_curve(closed_dicts)
     drawdown = compute_drawdown_metrics(pnl_values, ts_values)
@@ -436,7 +470,7 @@ def _evaluate_candidate(
     # ── Red flag detection ────────────────────────────────────────────
 
     trades_per_day = len(profile.trades) / max(track_record_months * 30, 1)
-    max_single_win = max((p.realized_pnl for p in profile.closed_positions if p.realized_pnl > 0), default=0.0)
+    max_single_win = max((c.net_realized_pnl for c in closed_units if c.net_realized_pnl > 0), default=0.0)
     red_flags = detect_red_flags(
         win_rate=win_rate,
         trades_per_day=trades_per_day,
@@ -480,6 +514,13 @@ def _evaluate_candidate(
         handle=handle or profile.handle,
         pnl_usd=total_pnl,
         win_rate=win_rate,
+        row_win_rate=row_win_rate,
+        condition_win_rate=win_rate,
+        closed_position_row_count=len(profile.closed_positions),
+        closed_condition_count=len(closed_units),
+        multi_condition_count=sum(1 for unit in closed_units if unit.row_count > 1),
+        mixed_sign_condition_count=sum(1 for unit in closed_units if unit.mixed_sign),
+        both_positive_condition_count=sum(1 for unit in closed_units if unit.both_positive),
         total_trades=len(profile.trades),
         active_positions=profile.active_position_count,
         track_record_months=track_record_months,
