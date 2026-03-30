@@ -6,12 +6,14 @@
 import pytest
 
 from mentat.polymarket.data_api import (
+    ClosedConditionEntry,
     ClosedPositionEntry,
     HolderEntry,
     LeaderboardEntry,
     PositionEntry,
     TradeEntry,
     WalletProfile,
+    collapse_closed_positions_by_condition,
 )
 
 
@@ -206,8 +208,74 @@ def test_wallet_profile_defaults():
     assert p.positions == []
     assert p.trades == []
     assert p.closed_positions == []
+    assert p.closed_conditions == []
     assert p.active_position_count == 0
     assert p.total_value_usd == 0.0
+
+
+def test_collapse_closed_positions_by_condition_single_row():
+    rows = [ClosedPositionEntry(
+        condition_id="cond1", title="BTC above 100k", outcome="Yes",
+        realized_pnl=120.0, avg_price=0.40, total_bought=200.0,
+        timestamp=1700100000, event_slug="btc-100k", outcome_index=1,
+    )]
+    collapsed = collapse_closed_positions_by_condition(rows)
+    assert len(collapsed) == 1
+    c = collapsed[0]
+    assert isinstance(c, ClosedConditionEntry)
+    assert c.condition_id == "cond1"
+    assert c.net_realized_pnl == 120.0
+    assert c.row_count == 1
+    assert c.both_positive is False
+    assert c.mixed_sign is False
+
+
+def test_collapse_closed_positions_by_condition_merge_redeem_pair():
+    rows = [
+        ClosedPositionEntry(
+            condition_id="cond-merge", title="Spread: Manchester City FC (-1.5)", outcome="Real Madrid CF",
+            realized_pnl=1181.842937, avg_price=0.517446, total_bought=82232.707264,
+            timestamp=1773840615, cur_price=1.0, event_slug="ucl-spread", outcome_index=0,
+        ),
+        ClosedPositionEntry(
+            condition_id="cond-merge", title="Spread: Manchester City FC (-1.5)", outcome="Manchester City FC",
+            realized_pnl=2510.9621, avg_price=0.46739, total_bought=76999.757768,
+            timestamp=1773779451, cur_price=0.0, event_slug="ucl-spread", outcome_index=1,
+        ),
+    ]
+    collapsed = collapse_closed_positions_by_condition(rows)
+    assert len(collapsed) == 1
+    c = collapsed[0]
+    assert c.net_realized_pnl == pytest.approx(3692.805037)
+    assert c.total_bought_sum == pytest.approx(159232.465032)
+    assert c.row_count == 2
+    assert c.positive_row_count == 2
+    assert c.negative_row_count == 0
+    assert c.both_positive is True
+    assert c.mixed_sign is False
+    assert c.closed_at == 1773840615
+    assert [leg.outcome for leg in c.legs] == ["Real Madrid CF", "Manchester City FC"]
+
+
+def test_collapse_closed_positions_by_condition_mixed_sign():
+    rows = [
+        ClosedPositionEntry(
+            condition_id="cond-mixed", title="Race", outcome="A",
+            realized_pnl=150.0, avg_price=0.4, total_bought=250.0, timestamp=20,
+        ),
+        ClosedPositionEntry(
+            condition_id="cond-mixed", title="Race", outcome="B",
+            realized_pnl=-50.0, avg_price=0.6, total_bought=80.0, timestamp=10,
+        ),
+    ]
+    collapsed = collapse_closed_positions_by_condition(rows)
+    assert len(collapsed) == 1
+    c = collapsed[0]
+    assert c.net_realized_pnl == 100.0
+    assert c.positive_row_count == 1
+    assert c.negative_row_count == 1
+    assert c.both_positive is False
+    assert c.mixed_sign is True
 
 
 # ── Type coercion edge cases ─────────────────────────────────────────
