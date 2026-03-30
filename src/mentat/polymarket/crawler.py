@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import datetime
+import json
 import logging
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from mentat.polymarket.crawler_config import CrawlerConfig
@@ -34,6 +36,23 @@ from mentat.polymarket.red_flags import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _append_jsonl(path_str: str, record: dict[str, Any]) -> None:
+    if not path_str:
+        return
+    path = Path(path_str)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, sort_keys=True) + "\n")
+
+
+def _write_json(path_str: str, payload: Any) -> None:
+    if not path_str:
+        return
+    path = Path(path_str)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
 
 
 def _closed_scoring_units(profile: WalletProfile) -> list[ClosedConditionEntry]:
@@ -154,67 +173,89 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
 
     seeds: dict[str, LeaderboardEntry] = {}
     scan_sources: list[str] = []
-
-    # Leaderboard crawl
-    for category in cfg.leaderboard_categories:
-        for period in cfg.leaderboard_time_periods:
-            try:
-                entries = api.fetch_leaderboard_all(
-                    category=category,
-                    time_period=period,
-                    limit=cfg.leaderboard_limit,
-                    max_offset=cfg.leaderboard_max_offset,
-                )
-                for e in entries:
-                    if e.proxy_wallet and e.proxy_wallet not in seeds:
-                        seeds[e.proxy_wallet] = e
-            except Exception as exc:
-                logger.warning(
-                    "leaderboard crawl failed: category=%s period=%s err=%s",
-                    category, period, exc,
-                )
-    scan_sources.append("leaderboard")
-    logger.info("leaderboard seeds: %d unique wallets", len(seeds))
-
-    # Holders scan (parallelized — fetch holders for multiple markets concurrently)
-    holder_wallets: set[str] = set()
-    if cfg.holders_scan_enabled:
-        try:
-            from concurrent.futures import ThreadPoolExecutor, as_completed
-
-            crypto_markets = api.fetch_active_crypto_markets(limit=50)
-            condition_ids = [
-                m.get("condition_id", m.get("conditionId", ""))
-                for m in crypto_markets
-            ]
-            condition_ids = [cid for cid in condition_ids if cid]
-
-            def _fetch_holders(cid: str) -> list:
-                try:
-                    return api.fetch_holders(cid, limit=cfg.holders_top_n)
-                except Exception as exc:
-                    logger.debug("holders fetch failed for %s: %s", cid, exc)
-                    return []
-
-            with ThreadPoolExecutor(max_workers=8) as pool:
-                futures = {pool.submit(_fetch_holders, cid): cid for cid in condition_ids}
-                for future in as_completed(futures):
-                    for h in future.result():
-                        if h.wallet and h.wallet not in seeds:
-                            holder_wallets.add(h.wallet)
-
-            scan_sources.append("holders")
-            logger.info("holder scan: %d new wallets from %d markets", len(holder_wallets), len(crypto_markets))
-        except Exception as exc:
-            logger.warning("holder scan failed: %s", exc)
-
-    # Merge seeds: leaderboard wallets first (they have PnL data), then holder wallets
-    # Tuple: (wallet, handle, pnl_hint, source)
     all_wallets: list[tuple[str, str, float, str]] = []
-    for wallet, entry in seeds.items():
-        all_wallets.append((wallet, entry.user_name, entry.pnl, "leaderboard"))
-    for wallet in holder_wallets:
-        all_wallets.append((wallet, "", 0.0, "holders"))
+
+    if cfg.seed_universe_input_path:
+        input_path = Path(cfg.seed_universe_input_path)
+        if not input_path.exists():
+            raise FileNotFoundError(f"seed universe input not found: {input_path}")
+        with input_path.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                record = json.loads(line)
+                wallet = str(record.get("wallet", "")).strip()
+                if not wallet:
+                    continue
+                all_wallets.append((
+                    wallet,
+                    str(record.get("handle", "")).strip(),
+                    float(record.get("pnl_hint_usd", 0.0) or 0.0),
+                    str(record.get("source", "seed_universe_input")) or "seed_universe_input",
+                ))
+        scan_sources.append("seed_universe_input")
+        logger.info("loaded seed universe input: %d wallets from %s", len(all_wallets), input_path)
+    else:
+        # Leaderboard crawl
+        for category in cfg.leaderboard_categories:
+            for period in cfg.leaderboard_time_periods:
+                try:
+                    entries = api.fetch_leaderboard_all(
+                        category=category,
+                        time_period=period,
+                        limit=cfg.leaderboard_limit,
+                        max_offset=cfg.leaderboard_max_offset,
+                    )
+                    for e in entries:
+                        if e.proxy_wallet and e.proxy_wallet not in seeds:
+                            seeds[e.proxy_wallet] = e
+                except Exception as exc:
+                    logger.warning(
+                        "leaderboard crawl failed: category=%s period=%s err=%s",
+                        category, period, exc,
+                    )
+        scan_sources.append("leaderboard")
+        logger.info("leaderboard seeds: %d unique wallets", len(seeds))
+
+        # Holders scan (parallelized — fetch holders for multiple markets concurrently)
+        holder_wallets: set[str] = set()
+        if cfg.holders_scan_enabled:
+            try:
+                from concurrent.futures import ThreadPoolExecutor, as_completed
+
+                crypto_markets = api.fetch_active_crypto_markets(limit=50)
+                condition_ids = [
+                    m.get("condition_id", m.get("conditionId", ""))
+                    for m in crypto_markets
+                ]
+                condition_ids = [cid for cid in condition_ids if cid]
+
+                def _fetch_holders(cid: str) -> list:
+                    try:
+                        return api.fetch_holders(cid, limit=cfg.holders_top_n)
+                    except Exception as exc:
+                        logger.debug("holders fetch failed for %s: %s", cid, exc)
+                        return []
+
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    futures = {pool.submit(_fetch_holders, cid): cid for cid in condition_ids}
+                    for future in as_completed(futures):
+                        for h in future.result():
+                            if h.wallet and h.wallet not in seeds:
+                                holder_wallets.add(h.wallet)
+
+                scan_sources.append("holders")
+                logger.info("holder scan: %d new wallets from %d markets", len(holder_wallets), len(crypto_markets))
+            except Exception as exc:
+                logger.warning("holder scan failed: %s", exc)
+
+        # Merge seeds: leaderboard wallets first (they have PnL data), then holder wallets
+        # Tuple: (wallet, handle, pnl_hint, source)
+        for wallet, entry in seeds.items():
+            all_wallets.append((wallet, entry.user_name, entry.pnl, "leaderboard"))
+        for wallet in holder_wallets:
+            all_wallets.append((wallet, "", 0.0, "holders"))
 
     # Pre-filter: discard seeds clearly outside the target PnL window.
     # Leaderboard PnL (display metric) is a rough proxy — we use a generous
@@ -250,17 +291,48 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
         logger.info("spread bot pre-filter: removed %d suspected bots (vol/pnl > 500)", spread_bot_filtered)
     all_wallets = clean_wallets
 
+    if cfg.seed_universe_path:
+        for idx, (wallet, handle, pnl, source) in enumerate(all_wallets):
+            _append_jsonl(
+                cfg.seed_universe_path,
+                {
+                    "seed_index": idx,
+                    "wallet": wallet,
+                    "handle": handle,
+                    "pnl_hint_usd": pnl,
+                    "source": source,
+                },
+            )
+
     # Shuffle seeds for diverse sampling across PnL tiers.
-    # Deterministic per-hour seed so re-runs within the same hour are stable.
+    # Deterministic per-hour seed so re-runs within the same hour are stable,
+    # with an optional fixed override for resumable sliced crawls.
     import random as _random
-    rng = _random.Random(int(time.time()) // 3600)
+    hour_seed = cfg.fixed_hour_seed or (int(time.time()) // 3600)
+    rng = _random.Random(hour_seed)
     rng.shuffle(all_wallets)
-    all_wallets = all_wallets[: cfg.max_candidates_per_cycle]
-    logger.info("total seeds to evaluate: %d", len(all_wallets))
+    slice_start = max(0, cfg.seed_slice_start)
+    slice_end = slice_start + cfg.max_candidates_per_cycle
+    all_wallets = all_wallets[slice_start:slice_end]
+    if cfg.selected_seed_slice_path:
+        for idx, (wallet, handle, pnl, source) in enumerate(all_wallets, start=slice_start):
+            _append_jsonl(
+                cfg.selected_seed_slice_path,
+                {
+                    "slice_index": idx,
+                    "hour_seed": hour_seed,
+                    "wallet": wallet,
+                    "handle": handle,
+                    "pnl_hint_usd": pnl,
+                    "source": source,
+                },
+            )
+    logger.info("total seeds to evaluate: %d (slice_start=%d)", len(all_wallets), slice_start)
 
     # ── Phase 2: Profile + Score each candidate (parallelized) ────────
 
     now_secs = int(time.time())
+    run_id = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     scored: list[ScoredCandidate] = []
     flag_results: list[RedFlagResult] = []
 
@@ -271,15 +343,25 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
     # well within Polymarket's 100 req/s limit at our 10 rps rate.
     max_workers = min(12, len(all_wallets))
 
-    def _eval_wallet(wallet: str, handle: str, source: str) -> ScoredCandidate | None:
+    seed_lookup = {
+        wallet: {
+            "handle": handle,
+            "source": source,
+            "slice_index": idx,
+            "hour_seed": hour_seed,
+        }
+        for idx, (wallet, handle, _, source) in enumerate(all_wallets, start=slice_start)
+    }
+
+    def _eval_wallet(wallet: str, handle: str, source: str) -> dict[str, Any]:
         try:
             sc = _evaluate_candidate(api, cfg, wallet, handle, now_secs)
             if sc is not None:
                 sc.discovery_source = source
-            return sc
+            return {"wallet": wallet, "candidate": sc, "error": None}
         except Exception as exc:
             logger.warning("candidate evaluation failed: wallet=%s err=%s", wallet[:12], exc)
-            return None
+            return {"wallet": wallet, "candidate": None, "error": str(exc)}
 
     if max_workers > 0:
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
@@ -288,10 +370,36 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
                 for w, h, _, src in all_wallets
             }
             for i, future in enumerate(as_completed(futures), 1):
-                candidate = future.result()
+                outcome = future.result()
+                wallet = outcome["wallet"]
+                candidate = outcome["candidate"]
+                error = outcome["error"]
+                meta = seed_lookup.get(wallet, {})
+                if cfg.checked_wallets_path:
+                    _append_jsonl(
+                        cfg.checked_wallets_path,
+                        {
+                            "run_id": run_id,
+                            "wallet": wallet,
+                            "handle": meta.get("handle", ""),
+                            "source": meta.get("source", ""),
+                            "slice_index": meta.get("slice_index"),
+                            "hour_seed": meta.get("hour_seed"),
+                            "status": "candidate" if candidate is not None else ("error" if error else "checked"),
+                            "error": error,
+                        },
+                    )
                 if candidate is not None:
                     flag_results.append(candidate.red_flags)
                     scored.append(candidate)
+                    if cfg.candidate_stream_path:
+                        record = candidate.to_dict()
+                        record.update({
+                            "run_id": run_id,
+                            "slice_index": meta.get("slice_index"),
+                            "hour_seed": meta.get("hour_seed"),
+                        })
+                        _append_jsonl(cfg.candidate_stream_path, record)
                 if i % 25 == 0:
                     logger.info("evaluated %d/%d wallets (%d passing so far)", i, len(all_wallets), len(scored))
 
@@ -315,6 +423,25 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
         scan_source="+".join(scan_sources),
         red_flag_summary=summarize_red_flags(flag_results),
     )
+
+    if cfg.final_snapshot_path:
+        _write_json(
+            cfg.final_snapshot_path,
+            {
+                "meta": {
+                    "run_id": run_id,
+                    "hour_seed": hour_seed,
+                    "slice_start": slice_start,
+                    "scan_source": result.scan_source,
+                    "total_evaluated": result.total_evaluated,
+                    "total_passing": result.total_passing,
+                    "total_flagged": result.total_flagged,
+                    "total_filtered": result.total_filtered,
+                    "scan_duration_secs": result.scan_duration_secs,
+                },
+                "candidates": [candidate.to_dict() for candidate in scored],
+            },
+        )
 
     logger.info(
         "crawler cycle complete: evaluated=%d passing=%d flagged=%d filtered=%d duration=%.1fs",
