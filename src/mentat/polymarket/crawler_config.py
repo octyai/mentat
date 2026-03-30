@@ -84,6 +84,18 @@ class CrawlerConfig:
     median_liquidity_min_usd: float = DEFAULT_MEDIAN_LIQUIDITY_MIN_USD
     one_hit_wonder_threshold: float = DEFAULT_ONE_HIT_WONDER_THRESHOLD
 
+    # Optional local artifact outputs (disabled by default). These are useful
+    # for resumable or slice-based crawls, but callers must opt in explicitly
+    # so runtime artifacts do not dirty the live checkout by default.
+    candidate_stream_path: str = ""
+    final_snapshot_path: str = ""
+    checked_wallets_path: str = ""
+    seed_universe_path: str = ""
+    seed_universe_input_path: str = ""
+    selected_seed_slice_path: str = ""
+    seed_slice_start: int = 0
+    fixed_hour_seed: int = 0
+
     # Dragonfly output
     dragonfly_candidates_key: str = "crank:crawler:candidates"
     dragonfly_pipeline_key: str = "crank:crawler:pipeline_status"
@@ -121,6 +133,10 @@ class CrawlerConfig:
                 return default
             return [v.strip() for v in val.split(",") if v.strip()]
 
+        def _str(key: str, default: str) -> str:
+            val = os.environ.get(key)
+            return val.strip() if val and val.strip() else default
+
         return cls(
             data_api_base_url=os.environ.get(
                 "MENTAT_POLYMARKET_DATA_API_URL", cls.data_api_base_url
@@ -142,6 +158,7 @@ class CrawlerConfig:
             leaderboard_limit=_int("MENTAT_CRAWLER_LEADERBOARD_LIMIT", 50),
             leaderboard_max_offset=_int("MENTAT_CRAWLER_LEADERBOARD_MAX_OFFSET", 1000),
             holders_scan_enabled=os.environ.get("MENTAT_CRAWLER_HOLDERS_SCAN", "1") in ("1", "true", "yes"),
+            holders_top_n=_int("MENTAT_CRAWLER_HOLDERS_TOP_N", 100),
             max_candidates_per_cycle=_int("MENTAT_CRAWLER_MAX_CANDIDATES", 200),
             pnl_min_usd=_float("MENTAT_CRAWLER_PNL_MIN", DEFAULT_PNL_MIN_USD),
             pnl_max_usd=_float("MENTAT_CRAWLER_PNL_MAX", DEFAULT_PNL_MAX_USD),
@@ -149,5 +166,13 @@ class CrawlerConfig:
             min_trades=_int("MENTAT_CRAWLER_MIN_TRADES", DEFAULT_MIN_TRADES),
             min_active_positions=_int("MENTAT_CRAWLER_MIN_ACTIVE_POS", DEFAULT_MIN_ACTIVE_POSITIONS),
             min_track_record_months=_float("MENTAT_CRAWLER_MIN_TRACK_MONTHS", DEFAULT_MIN_TRACK_RECORD_MONTHS),
+            candidate_stream_path=_str("MENTAT_CRAWLER_CANDIDATE_STREAM_PATH", ""),
+            final_snapshot_path=_str("MENTAT_CRAWLER_FINAL_SNAPSHOT_PATH", ""),
+            checked_wallets_path=_str("MENTAT_CRAWLER_CHECKED_WALLETS_PATH", ""),
+            seed_universe_path=_str("MENTAT_CRAWLER_SEED_UNIVERSE_PATH", ""),
+            seed_universe_input_path=_str("MENTAT_CRAWLER_SEED_UNIVERSE_INPUT_PATH", ""),
+            selected_seed_slice_path=_str("MENTAT_CRAWLER_SELECTED_SEED_SLICE_PATH", ""),
+            seed_slice_start=_int("MENTAT_CRAWLER_SEED_SLICE_START", 0),
+            fixed_hour_seed=_int("MENTAT_CRAWLER_FIXED_HOUR_SEED", 0),
             dragonfly_ttl_secs=_int("MENTAT_CRAWLER_DRAGONFLY_TTL", 7200),
         )
