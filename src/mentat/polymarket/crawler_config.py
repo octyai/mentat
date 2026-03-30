@@ -215,6 +215,9 @@ class CrawlerConfig:
 
         bot_hunt_mode = os.environ.get("MENTAT_CRAWLER_BOT_HUNT_MODE", "0") in ("1", "true", "yes")
         if bot_hunt_mode:
+            # Broader recall mode for profitable crypto bot discovery. Preserve
+            # explicit env overrides, but widen bot-hunt defaults so we prefer
+            # over-inclusion and trim later rather than miss strong wallets.
             cfg.spread_bot_vol_pnl_prefilter_max = 0.0
             cfg.high_trades_per_day_penalty = 1.0
             cfg.low_trades_per_day_penalty = 1.0
@@ -224,10 +227,18 @@ class CrawlerConfig:
             cfg.holders_scan_enabled = True
             if "MENTAT_CRAWLER_PNL_MIN" not in os.environ:
                 cfg.pnl_min_usd = 250.0
+            if "MENTAT_CRAWLER_PNL_MAX" not in os.environ:
+                cfg.pnl_max_usd = 10_000_000.0
+            if "MENTAT_CRAWLER_WIN_RATE_MIN" not in os.environ:
+                cfg.win_rate_min = 0.30
             if "MENTAT_CRAWLER_MIN_TRADES" not in os.environ:
                 cfg.min_trades = 250
             if "MENTAT_CRAWLER_MIN_TRACK_MONTHS" not in os.environ:
                 cfg.min_track_record_months = 0.25
+            if "MENTAT_CRAWLER_NICHE" not in os.environ:
+                cfg.niche = "crypto"
+            if "MENTAT_CRAWLER_MEDIAN_LIQUIDITY_MIN" not in os.environ:
+                cfg.median_liquidity_min_usd = 0.0
             if "MENTAT_CRAWLER_MAX_CANDIDATES" not in os.environ:
                 cfg.max_candidates_per_cycle = 1500
             if "MENTAT_CRAWLER_LEADERBOARD_MAX_OFFSET" not in os.environ:
