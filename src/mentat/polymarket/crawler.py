@@ -85,6 +85,8 @@ class ScoredCandidate:
     last_trade_ts_ms: int
     median_market_liquidity_usd: float
     spread_bot_suspect: bool
+    ranking_score: float = 0.0
+    trades_per_day: float = 0.0
     discovery_source: str = "leaderboard"
     row_win_rate: float = 0.0
     condition_win_rate: float = 0.0
@@ -114,9 +116,11 @@ class ScoredCandidate:
             "strategy_family": self.strategy_family,
             "quality_grade": self.quality_grade,
             "quality_score": round(self.quality_score, 1),
+            "ranking_score": round(self.ranking_score, 1),
             "recommendation": self.recommendation,
             "temporal_classification": self.temporal_classification,
             "copy_survivability_at_5": round(self.copy_survivability_at_5, 4),
+            "trades_per_day": round(self.trades_per_day, 2),
             "red_flags": self.red_flags.flags,
             "status": self.red_flags.status,
             "first_trade_ts_ms": self.first_trade_ts_ms if self.first_trade_ts_ms > 0 else None,
@@ -279,16 +283,21 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
     # high volume relative to PnL (many tiny round-trips). Filter if vol/pnl > 500.
     spread_bot_filtered = 0
     clean_wallets: list[tuple[str, str, float, str]] = []
+    spread_prefilter_max = cfg.spread_bot_vol_pnl_prefilter_max
     for w, h, pnl, src in all_wallets:
         entry = seeds.get(w)
-        if entry is not None and entry.pnl > 0 and entry.vol > 0:
+        if spread_prefilter_max > 0 and entry is not None and entry.pnl > 0 and entry.vol > 0:
             vol_pnl_ratio = entry.vol / entry.pnl
-            if vol_pnl_ratio > 500:
+            if vol_pnl_ratio > spread_prefilter_max:
                 spread_bot_filtered += 1
                 continue
         clean_wallets.append((w, h, pnl, src))
     if spread_bot_filtered > 0:
-        logger.info("spread bot pre-filter: removed %d suspected bots (vol/pnl > 500)", spread_bot_filtered)
+        logger.info(
+            "spread bot pre-filter: removed %d suspected bots (vol/pnl > %.1f)",
+            spread_bot_filtered,
+            spread_prefilter_max,
+        )
     all_wallets = clean_wallets
 
     if cfg.seed_universe_path:
@@ -405,7 +414,7 @@ def run_crawler(cfg: CrawlerConfig | None = None) -> CrawlerResult:
 
     # ── Phase 3: Rank and summarize ───────────────────────────────────
 
-    scored.sort(key=lambda c: c.quality_score, reverse=True)
+    scored.sort(key=lambda c: c.ranking_score, reverse=True)
 
     passing = [c for c in scored if c.red_flags.status == "passing"]
     flagged = [c for c in scored if c.red_flags.status == "flagged"]
@@ -629,10 +638,24 @@ def _evaluate_candidate(
         survivability_5=survivability_5,
         red_flag_penalty=red_flags.score_penalty,
         last_trade_age_days=last_trade_age_days,
+        high_trades_per_day_threshold=cfg.high_trades_per_day_threshold,
+        high_trades_per_day_penalty=cfg.high_trades_per_day_penalty,
+        low_trades_per_day_threshold=cfg.low_trades_per_day_threshold,
+        low_trades_per_day_penalty=cfg.low_trades_per_day_penalty,
+        niche_score_mode=cfg.niche_score_mode,
     )
 
     quality_grade = _grade(quality_score)
     recommendation = _recommend(quality_score, temporal_class)
+    ranking_score = _compute_ranking_score(
+        cfg=cfg,
+        quality_score=quality_score,
+        trades_per_day=trades_per_day,
+        crypto_weight=crypto_weight,
+        total_trades=len(profile.trades),
+        total_pnl=total_pnl,
+        red_flag_penalty=red_flags.score_penalty,
+    )
 
     spread_bot = "spread_bot_activity" in red_flags.flags
 
@@ -656,10 +679,12 @@ def _evaluate_candidate(
         crypto_weight_pct=crypto_weight,
         strategy_family=strategy_family,
         quality_score=quality_score,
+        ranking_score=ranking_score,
         quality_grade=quality_grade,
         recommendation=recommendation,
         temporal_classification=temporal_class,
         copy_survivability_at_5=survivability_5,
+        trades_per_day=trades_per_day,
         red_flags=red_flags,
         first_trade_ts_ms=first_ts * 1000,
         last_trade_ts_ms=last_ts * 1000,
@@ -766,6 +791,11 @@ def _compute_quality_score(
     survivability_5: float,
     red_flag_penalty: float,
     last_trade_age_days: float = 0.0,
+    high_trades_per_day_threshold: float = 20.0,
+    high_trades_per_day_penalty: float = 0.70,
+    low_trades_per_day_threshold: float = 0.5,
+    low_trades_per_day_penalty: float = 0.50,
+    niche_score_mode: str = "balanced",
 ) -> float:
     """Composite quality score 0–100."""
     from mentat.polymarket.crawler_config import (
@@ -780,11 +810,11 @@ def _compute_quality_score(
 
     # Consistency: longer track record + lower variance → higher score
     consistency = min(100.0, track_record_months * 15)  # 6.7 months → 100
-    # Penalize extreme trade rates (either too few or too many)
-    if trades_per_day > 20:
-        consistency *= 0.7
-    elif trades_per_day < 0.5:
-        consistency *= 0.5
+    # Penalize extreme trade rates only when configured.
+    if high_trades_per_day_threshold > 0 and trades_per_day > high_trades_per_day_threshold:
+        consistency *= high_trades_per_day_penalty
+    elif low_trades_per_day_threshold > 0 and trades_per_day < low_trades_per_day_threshold:
+        consistency *= low_trades_per_day_penalty
 
     # Drawdown quality: inverse of max drawdown
     dd_score = max(0.0, (1.0 - drawdown.max_drawdown_pct) * 100)
@@ -817,8 +847,12 @@ def _compute_quality_score(
     else:
         temporal_score = 40.0
 
-    # Niche focus: reward diversification rather than crypto-only
-    niche_score = min(100.0, (1.0 - abs(crypto_weight - 0.5)) * 100)
+    # Niche focus: default is balanced diversification, but bot-hunt mode should
+    # reward crypto specialization because split bot leaves are often highly niche.
+    if niche_score_mode == "specialized":
+        niche_score = min(100.0, max(0.0, crypto_weight * 100.0))
+    else:
+        niche_score = min(100.0, (1.0 - abs(crypto_weight - 0.5)) * 100)
 
     # Risk profile: payoff proxy
     risk_score = min(100.0, max(0.0, (win_rate * 100 - 30)))
@@ -838,6 +872,35 @@ def _compute_quality_score(
     composite *= red_flag_penalty
 
     return round(max(0.0, min(100.0, composite)), 1)
+
+
+def _compute_ranking_score(
+    *,
+    cfg: CrawlerConfig,
+    quality_score: float,
+    trades_per_day: float,
+    crypto_weight: float,
+    total_trades: int,
+    total_pnl: float,
+    red_flag_penalty: float,
+) -> float:
+    """Return the candidate ranking score used for final ordering."""
+    if cfg.sort_mode != "bot_hunt":
+        return round(quality_score, 1)
+
+    freq_score = min(100.0, trades_per_day * 2.0)
+    volume_score = min(100.0, (total_trades / max(cfg.min_trades, 1)) * 40.0)
+    crypto_score = min(100.0, crypto_weight * 100.0)
+    pnl_score = min(100.0, (max(total_pnl, 0.0) / max(cfg.pnl_min_usd, 1.0)) * 10.0)
+
+    ranking = (
+        0.35 * quality_score
+        + 0.30 * freq_score
+        + 0.20 * crypto_score
+        + 0.10 * volume_score
+        + 0.05 * pnl_score
+    ) * red_flag_penalty
+    return round(max(0.0, min(100.0, ranking)), 1)
 
 
 def _grade(score: float) -> str:
@@ -885,7 +948,13 @@ def main() -> int:
     if args.categories is not None:
         cfg.leaderboard_categories = [c.strip() for c in args.categories.split(",")]
 
-    logger.info("starting crawler cycle: categories=%s max=%d", cfg.leaderboard_categories, cfg.max_candidates_per_cycle)
+    logger.info(
+        "starting crawler cycle: categories=%s max=%d sort_mode=%s niche_mode=%s",
+        cfg.leaderboard_categories,
+        cfg.max_candidates_per_cycle,
+        cfg.sort_mode,
+        cfg.niche_score_mode,
+    )
 
     result = run_crawler(cfg)
 

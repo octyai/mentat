@@ -22,6 +22,13 @@ DEFAULT_NICHE = "mixed"
 DEFAULT_CRYPTO_WEIGHT_MIN = 0.0  # No crypto-only gate — diversified traders welcome
 DEFAULT_MEDIAN_LIQUIDITY_MIN_USD = 50_000.0
 DEFAULT_ONE_HIT_WONDER_THRESHOLD = 0.60
+DEFAULT_SPREAD_BOT_VOL_PNL_PREFILTER_MAX = 500.0  # 0 disables prefilter entirely
+DEFAULT_HIGH_TRADES_PER_DAY_THRESHOLD = 20.0
+DEFAULT_HIGH_TRADES_PER_DAY_PENALTY = 0.70
+DEFAULT_LOW_TRADES_PER_DAY_THRESHOLD = 0.5
+DEFAULT_LOW_TRADES_PER_DAY_PENALTY = 0.50
+DEFAULT_NICHE_SCORE_MODE = "balanced"  # balanced|specialized
+DEFAULT_SORT_MODE = "quality"  # quality|bot_hunt
 
 # Red flag thresholds
 SPREAD_BOT_WIN_RATE = 0.99
@@ -96,6 +103,15 @@ class CrawlerConfig:
     seed_slice_start: int = 0
     fixed_hour_seed: int = 0
 
+    # Optional scoring / ranking knobs
+    spread_bot_vol_pnl_prefilter_max: float = DEFAULT_SPREAD_BOT_VOL_PNL_PREFILTER_MAX
+    high_trades_per_day_threshold: float = DEFAULT_HIGH_TRADES_PER_DAY_THRESHOLD
+    high_trades_per_day_penalty: float = DEFAULT_HIGH_TRADES_PER_DAY_PENALTY
+    low_trades_per_day_threshold: float = DEFAULT_LOW_TRADES_PER_DAY_THRESHOLD
+    low_trades_per_day_penalty: float = DEFAULT_LOW_TRADES_PER_DAY_PENALTY
+    niche_score_mode: str = DEFAULT_NICHE_SCORE_MODE
+    sort_mode: str = DEFAULT_SORT_MODE
+
     # Dragonfly output
     dragonfly_candidates_key: str = "crank:crawler:candidates"
     dragonfly_pipeline_key: str = "crank:crawler:pipeline_status"
@@ -137,7 +153,17 @@ class CrawlerConfig:
             val = os.environ.get(key)
             return val.strip() if val and val.strip() else default
 
-        return cls(
+        def _liquidity_or_none(key: str, default: float) -> float:
+            val = os.environ.get(key)
+            if val is None:
+                return default
+            try:
+                return float(val)
+            except ValueError:
+                logger.warning("invalid float for %s=%r, using default %s", key, val, default)
+                return default
+
+        cfg = cls(
             data_api_base_url=os.environ.get(
                 "MENTAT_POLYMARKET_DATA_API_URL", cls.data_api_base_url
             ),
@@ -166,6 +192,16 @@ class CrawlerConfig:
             min_trades=_int("MENTAT_CRAWLER_MIN_TRADES", DEFAULT_MIN_TRADES),
             min_active_positions=_int("MENTAT_CRAWLER_MIN_ACTIVE_POS", DEFAULT_MIN_ACTIVE_POSITIONS),
             min_track_record_months=_float("MENTAT_CRAWLER_MIN_TRACK_MONTHS", DEFAULT_MIN_TRACK_RECORD_MONTHS),
+            niche=_str("MENTAT_CRAWLER_NICHE", DEFAULT_NICHE),
+            crypto_weight_min=_float("MENTAT_CRAWLER_CRYPTO_WEIGHT_MIN", DEFAULT_CRYPTO_WEIGHT_MIN),
+            median_liquidity_min_usd=_liquidity_or_none("MENTAT_CRAWLER_MEDIAN_LIQUIDITY_MIN", DEFAULT_MEDIAN_LIQUIDITY_MIN_USD),
+            spread_bot_vol_pnl_prefilter_max=_float("MENTAT_CRAWLER_SPREAD_PREFILTER_VOL_PNL_MAX", DEFAULT_SPREAD_BOT_VOL_PNL_PREFILTER_MAX),
+            high_trades_per_day_threshold=_float("MENTAT_CRAWLER_HIGH_TPD_THRESHOLD", DEFAULT_HIGH_TRADES_PER_DAY_THRESHOLD),
+            high_trades_per_day_penalty=_float("MENTAT_CRAWLER_HIGH_TPD_PENALTY", DEFAULT_HIGH_TRADES_PER_DAY_PENALTY),
+            low_trades_per_day_threshold=_float("MENTAT_CRAWLER_LOW_TPD_THRESHOLD", DEFAULT_LOW_TRADES_PER_DAY_THRESHOLD),
+            low_trades_per_day_penalty=_float("MENTAT_CRAWLER_LOW_TPD_PENALTY", DEFAULT_LOW_TRADES_PER_DAY_PENALTY),
+            niche_score_mode=_str("MENTAT_CRAWLER_NICHE_SCORE_MODE", DEFAULT_NICHE_SCORE_MODE),
+            sort_mode=_str("MENTAT_CRAWLER_SORT_MODE", DEFAULT_SORT_MODE),
             candidate_stream_path=_str("MENTAT_CRAWLER_CANDIDATE_STREAM_PATH", ""),
             final_snapshot_path=_str("MENTAT_CRAWLER_FINAL_SNAPSHOT_PATH", ""),
             checked_wallets_path=_str("MENTAT_CRAWLER_CHECKED_WALLETS_PATH", ""),
@@ -176,3 +212,27 @@ class CrawlerConfig:
             fixed_hour_seed=_int("MENTAT_CRAWLER_FIXED_HOUR_SEED", 0),
             dragonfly_ttl_secs=_int("MENTAT_CRAWLER_DRAGONFLY_TTL", 7200),
         )
+
+        bot_hunt_mode = os.environ.get("MENTAT_CRAWLER_BOT_HUNT_MODE", "0") in ("1", "true", "yes")
+        if bot_hunt_mode:
+            cfg.spread_bot_vol_pnl_prefilter_max = 0.0
+            cfg.high_trades_per_day_penalty = 1.0
+            cfg.low_trades_per_day_penalty = 1.0
+            cfg.niche_score_mode = "specialized"
+            cfg.sort_mode = "bot_hunt"
+            cfg.leaderboard_categories = ["CRYPTO", "OVERALL"]
+            cfg.holders_scan_enabled = True
+            if "MENTAT_CRAWLER_PNL_MIN" not in os.environ:
+                cfg.pnl_min_usd = 250.0
+            if "MENTAT_CRAWLER_MIN_TRADES" not in os.environ:
+                cfg.min_trades = 250
+            if "MENTAT_CRAWLER_MIN_TRACK_MONTHS" not in os.environ:
+                cfg.min_track_record_months = 0.25
+            if "MENTAT_CRAWLER_MAX_CANDIDATES" not in os.environ:
+                cfg.max_candidates_per_cycle = 1500
+            if "MENTAT_CRAWLER_LEADERBOARD_MAX_OFFSET" not in os.environ:
+                cfg.leaderboard_max_offset = 5000
+            if "MENTAT_CRAWLER_CRYPTO_WEIGHT_MIN" not in os.environ:
+                cfg.crypto_weight_min = 0.60
+
+        return cfg
